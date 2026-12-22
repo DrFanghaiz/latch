@@ -1,0 +1,9 @@
+[package]
+name = "das-cli"
+version = "0.1.0"
+edition = "2021"
+description = "DefaultAppSelect CLI for scanning, profiles, diffing, snapshots, and tiered restore"
+
+[dependencies]
+das-core = { path = "../das-core" }
+serde_json = "1"

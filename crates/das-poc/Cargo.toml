@@ -1,0 +1,8 @@
+[package]
+name = "das-poc"
+version = "0.1.0"
+edition = "2021"
+description = "Phase 0 PoC CLI for Windows 11 default file association verification"
+
+[dependencies]
+das-core = { path = "../das-core" }

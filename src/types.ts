@@ -1,0 +1,220 @@
+export interface UcpdStatus {
+  installed: boolean;
+  running: boolean;
+  start_type: number | null;
+  feature_v2: number | null;
+}
+
+export interface SystemEnv {
+  product_name: string;
+  display_version: string;
+  current_build: string;
+  ubr: number | null;
+  user_sid: string;
+  machine_id_raw: string | null;
+  machine_id_trimmed: string | null;
+  hash_version: number | null;
+  ucpd: UcpdStatus;
+}
+
+export type AssocCategory =
+  | "documents"
+  | "images"
+  | "video"
+  | "audio"
+  | "archives"
+  | "code"
+  | "web_protocols"
+  | "other";
+
+export interface DeepLinkResult {
+  kind:
+    | { RegisteredAumid: string }
+    | { RegisteredAppUser: string }
+    | { RegisteredAppMachine: string }
+    | "GenericSettings";
+  uri: string;
+}
+
+export interface AssocSummary {
+  target: string;
+  category: AssocCategory;
+  is_protocol: boolean;
+  likely_ucpd_protected: boolean;
+  effective_prog_id: string | null;
+  display_name: string | null;
+  executable: string | null;
+  resolved_icon: string | null;
+  deeplink: DeepLinkResult | null;
+}
+
+export interface ProgIdCandidate {
+  prog_id: string;
+  display_name: string;
+  executable: string | null;
+  default_icon: string | null;
+  resolved_icon: string | null;
+  is_current: boolean;
+  is_uwp: boolean;
+  is_custom: boolean;
+  source: string;
+  deeplink: DeepLinkResult;
+}
+
+export type GuardMode = "notify" | "auto_restore" | "record_only";
+
+export interface AssociationRule {
+  prog_id: string;
+  display_name: string;
+  executable_hint: string | null;
+  guard_mode: GuardMode;
+  notes?: string | null;
+}
+
+export interface AssocProfile {
+  schema_version: number;
+  id: string;
+  name: string;
+  description: string;
+  created_at: string;
+  updated_at: string;
+  rules: Record<string, AssociationRule>;
+}
+
+export type DiffStatus = "matched" | "drifted" | "target_missing" | "unset";
+
+export interface DiffItem {
+  target: string;
+  category: AssocCategory;
+  likely_ucpd_protected: boolean;
+  status: DiffStatus;
+  expected_prog_id: string;
+  expected_display_name: string;
+  actual_prog_id: string | null;
+  actual_display_name: string | null;
+  guard_mode: GuardMode;
+  deeplink: DeepLinkResult;
+  fallback_suggestions: string[];
+}
+
+export interface DiffReport {
+  profile_name: string;
+  checked_at: string;
+  matched_count: number;
+  drifted_count: number;
+  missing_target_count: number;
+  unset_count: number;
+  items: DiffItem[];
+}
+
+export type ApplyOutcome =
+  | {
+      kind: "applied";
+      assoc: string;
+      target_prog_id: string;
+      verified_prog_id: string | null;
+      verified_match: boolean;
+      mechanism: string;
+      computed_hash: string;
+    }
+  | {
+      kind: "already_matched";
+      assoc: string;
+      target_prog_id: string;
+    }
+  | {
+      kind: "target_prog_id_missing";
+      assoc: string;
+      target_prog_id: string;
+    }
+  | {
+      kind: "ucpd_protected";
+      assoc: string;
+      target_prog_id: string;
+      deeplink: DeepLinkResult;
+      reason: string;
+    }
+  | {
+      kind: "unsupported_hash_version";
+      assoc: string;
+      target_prog_id: string;
+      hash_version: number;
+      deeplink: DeepLinkResult;
+    };
+
+export interface SingleApplyResult {
+  outcome: ApplyOutcome;
+  snapshot_path: string | null;
+  updated_active_profile: boolean;
+}
+
+export interface BatchApplyItem {
+  target: string;
+  expected_prog_id: string;
+  previous_prog_id: string | null;
+  outcome: { Ok: ApplyOutcome } | { Err: string };
+}
+
+export interface BatchApplyReport {
+  profile_name: string;
+  dry_run: boolean;
+  snapshot_path: string | null;
+  applied_count: number;
+  skipped_matched_count: number;
+  ucpd_protected_count: number;
+  missing_target_count: number;
+  failed_count: number;
+  items: BatchApplyItem[];
+}
+
+export interface SnapshotMeta {
+  id: string;
+  path: string;
+  created_at: string;
+  reason: string;
+  source_profile_name: string;
+  entry_count: number;
+}
+
+export interface CustomAppRequest {
+  exe_path: string;
+  display_name: string;
+  extensions: string[];
+  args_template: string | null;
+  id_suffix: string | null;
+}
+
+export interface CustomAppInfo {
+  prog_id: string;
+  display_name: string;
+  exe_path: string;
+  command: string;
+  default_icon: string;
+}
+
+export interface AppSettings {
+  active_profile_id: string | null;
+  close_to_tray: boolean;
+  watchdog_enabled: boolean;
+  autostart_enabled: boolean;
+}
+
+export interface AuditEvent {
+  id: string;
+  timestamp: string;
+  kind: string;
+  target: string;
+  detail: string;
+}
+
+export const CATEGORY_LABELS: Record<AssocCategory | "all", string> = {
+  all: "全部",
+  documents: "文档",
+  images: "图片",
+  video: "视频",
+  audio: "音频",
+  archives: "压缩",
+  code: "代码",
+  web_protocols: "网页",
+  other: "其他",
+};

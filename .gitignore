@@ -1,0 +1,27 @@
+# Rust / Cargo
+/target/
+**/target/
+**/*.rs.bk
+
+# Node / pnpm / Vite
+/node_modules/
+/dist/
+*.tsbuildinfo
+
+# Tauri generated / local artifacts
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+
+# Local logs & temp files
+*.log
+.latch/

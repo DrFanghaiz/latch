@@ -1,0 +1,14 @@
+[workspace]
+members = [
+    "crates/das-core",
+    "crates/das-poc",
+    "crates/das-cli",
+    "src-tauri",
+]
+resolver = "2"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
+opt-level = "s"
