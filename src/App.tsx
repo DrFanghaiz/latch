@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   FolderPlus,
   History,
@@ -14,10 +14,10 @@ import type {
   AppSettings,
   AssocProfile,
   AssocSummary,
+  BatchApplyReport,
   DiffReport,
   SystemEnv,
 } from "./types";
-import { BrandMark } from "./components/BrandMark";
 import { Toaster, toast } from "./components/ui";
 import { CandidateDrawer } from "./components/CandidateDrawer";
 import { DefaultsPage } from "./pages/DefaultsPage";
@@ -51,6 +51,8 @@ export default function App() {
     watchdog_enabled: true,
     autostart_enabled: false,
   });
+  const [snoozeSecs, setSnoozeSecs] = useState(0);
+  const [stateVersion, setStateVersion] = useState(0);
 
   const [associations, setAssociations] = useState<AssocSummary[]>([]);
   const [includeAllUser, setIncludeAllUser] = useState(false);
@@ -60,6 +62,8 @@ export default function App() {
   const [profiles, setProfiles] = useState<AssocProfile[]>([]);
   const [activeDiff, setActiveDiff] = useState<DiffReport | null>(null);
   const [restoringAll, setRestoringAll] = useState(false);
+  const [pendingProfileReport, setPendingProfileReport] = useState<BatchApplyReport | null>(null);
+  const [captureRequestSeq, setCaptureRequestSeq] = useState(0);
 
   const [drawerTarget, setDrawerTarget] = useState<string | null>(null);
   const [portablePrefillExt, setPortablePrefillExt] = useState<string | null>(null);
@@ -82,68 +86,203 @@ export default function App() {
     }
   }, [themeMode]);
 
+  const includeAllUserRef = useRef(includeAllUser);
+  includeAllUserRef.current = includeAllUser;
+
+  const iconsRef = useRef<Record<string, string>>({});
+  const assocReqSeqRef = useRef(0);
+  const assocInFlightRef = useRef<{ allUser: boolean } | null>(null);
+  const assocPendingRef = useRef<{ allUser: boolean } | null>(null);
+
+  const profileReqSeqRef = useRef(0);
+  const profileInFlightRef = useRef(false);
+  const profilePendingRef = useRef(false);
+
   const loadAssociations = useCallback(async (allUser: boolean) => {
+    const inFlight = assocInFlightRef.current;
+    if (inFlight && inFlight.allUser === allUser) {
+      // Coalesce concurrent triggers for the same mode into at most one trailing refresh
+      // so changes arriving mid-scan are never lost without spawning duplicate backend scans.
+      assocPendingRef.current = { allUser };
+      return;
+    }
+
+    assocPendingRef.current = null;
+    const seq = ++assocReqSeqRef.current;
+    assocInFlightRef.current = { allUser };
     setLoadingAssoc(true);
     try {
       const list = await api.scanAssociations("all", allUser);
+      if (seq !== assocReqSeqRef.current) return;
       setAssociations(list);
-      const specs = Array.from(
-        new Set(list.map((a) => a.resolved_icon).filter((s): s is string => Boolean(s)))
+      const missingSpecs = Array.from(
+        new Set(
+          list
+            .map((a) => a.resolved_icon)
+            .filter(
+              (s): s is string =>
+                typeof s === "string" && s.length > 0 && !(s in iconsRef.current)
+            )
+        )
       );
-      if (specs.length > 0) {
-        api.getIconsBatch(specs).then((map) => {
-          setIcons((prev) => ({ ...prev, ...map }));
-        });
+      if (missingSpecs.length > 0) {
+        api
+          .getIconsBatch(missingSpecs)
+          .then((map) => {
+            if (Object.keys(map).length === 0) return;
+            setIcons((prev) => {
+              const next = { ...prev, ...map };
+              iconsRef.current = next;
+              return next;
+            });
+          })
+          .catch((err) => console.error("getIconsBatch", err));
       }
     } catch (err) {
-      toast.error(`读取默认应用失败：${String(err)}`);
+      if (seq === assocReqSeqRef.current) {
+        toast.error(`读取默认应用失败：${String(err)}`);
+      }
     } finally {
-      setLoadingAssoc(false);
+      if (seq === assocReqSeqRef.current) {
+        assocInFlightRef.current = null;
+        setLoadingAssoc(false);
+        const pending = assocPendingRef.current as { allUser: boolean } | null;
+        if (pending) {
+          assocPendingRef.current = null;
+          void loadAssociations(pending.allUser);
+        }
+      }
     }
   }, []);
 
   const loadProfilesAndDiff = useCallback(async () => {
+    if (profileInFlightRef.current) {
+      profilePendingRef.current = true;
+      return;
+    }
+
+    profilePendingRef.current = false;
+    const seq = ++profileReqSeqRef.current;
+    profileInFlightRef.current = true;
     try {
-      const [profs, curSettings] = await Promise.all([
+      const [profs, curSettings, snooze] = await Promise.all([
         api.listProfiles(),
         api.getAppSettings(),
+        api.getWatchdogSnoozeRemaining(),
       ]);
+      if (seq !== profileReqSeqRef.current) return;
       setProfiles(profs);
       setSettings(curSettings);
+      setSnoozeSecs(snooze);
       if (
         curSettings.active_profile_id &&
         profs.some((p) => p.id === curSettings.active_profile_id)
       ) {
         const diff = await api.diffProfileById(curSettings.active_profile_id);
+        if (seq !== profileReqSeqRef.current) return;
         setActiveDiff(diff);
       } else {
         setActiveDiff(null);
       }
     } catch (err) {
-      toast.error(`加载配置失败：${String(err)}`);
+      if (seq === profileReqSeqRef.current) {
+        toast.error(`加载配置失败：${String(err)}`);
+      }
+    } finally {
+      if (seq === profileReqSeqRef.current) {
+        profileInFlightRef.current = false;
+        if (profilePendingRef.current) {
+          profilePendingRef.current = false;
+          void loadProfilesAndDiff();
+        }
+      }
     }
   }, []);
 
-  useEffect(() => {
-    api.getSystemEnv().then(setEnv).catch(() => {});
-    loadAssociations(includeAllUser);
-    loadProfilesAndDiff();
-  }, [includeAllUser, loadAssociations, loadProfilesAndDiff]);
+  const syncFromSystem = useCallback(() => {
+    setStateVersion((v) => v + 1);
+    void loadAssociations(includeAllUserRef.current);
+    void loadProfilesAndDiff();
+  }, [loadAssociations, loadProfilesAndDiff]);
 
   useEffect(() => {
-    let unlisten: (() => void) | null = null;
-    api
-      .onBackendStateChanged(() => {
-        loadAssociations(includeAllUser);
-        loadProfilesAndDiff();
-      })
-      .then((fn) => {
-        unlisten = fn;
-      });
-    return () => {
-      unlisten?.();
+    api.getSystemEnv().then(setEnv).catch(() => {});
+    void loadProfilesAndDiff();
+  }, [loadProfilesAndDiff]);
+
+  useEffect(() => {
+    void loadAssociations(includeAllUser);
+  }, [includeAllUser, loadAssociations]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlistenState: (() => void) | null = null;
+    let unlistenFocus: (() => void) | null = null;
+    let hadBlur = false;
+    let lastFocusSyncAt = 0;
+
+    const triggerFocusSync = () => {
+      const now = Date.now();
+      if (now - lastFocusSyncAt < 250) return;
+      lastFocusSyncAt = now;
+      syncFromSystem();
     };
-  }, [includeAllUser, loadAssociations, loadProfilesAndDiff]);
+
+    api.onBackendStateChanged(syncFromSystem).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlistenState = fn;
+      }
+    });
+
+    api.onWindowFocused(triggerFocusSync).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlistenFocus = fn;
+      }
+    });
+
+    const onBlur = () => {
+      hadBlur = true;
+    };
+    const onFocus = () => {
+      if (!hadBlur) return;
+      hadBlur = false;
+      triggerFocusSync();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        hadBlur = true;
+      } else if (document.visibilityState === "visible" && hadBlur) {
+        hadBlur = false;
+        triggerFocusSync();
+      }
+    };
+
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      disposed = true;
+      unlistenState?.();
+      unlistenFocus?.();
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [syncFromSystem]);
+
+  // Keep snooze countdown roughly updated while snoozed
+  useEffect(() => {
+    if (snoozeSecs <= 0) return;
+    const t = window.setInterval(() => {
+      setSnoozeSecs((prev) => (prev <= 15 ? 0 : prev - 15));
+    }, 15000);
+    return () => window.clearInterval(t);
+  }, [snoozeSecs > 0]);
 
   const activeProfile =
     profiles.find((p) => p.id === settings.active_profile_id) ?? null;
@@ -157,6 +296,7 @@ export default function App() {
         toast.success(`已恢复 ${rep.applied_count} 项`);
       } else if (rep.ucpd_protected_count > 0) {
         toast.warning(`已恢复 ${rep.applied_count} 项，另有 ${rep.ucpd_protected_count} 项需在系统设置确认`);
+        setPendingProfileReport(rep);
         setNav("profiles");
       } else {
         toast.info("当前已一致");
@@ -175,38 +315,22 @@ export default function App() {
     toast.success("已保存");
   };
 
-  const driftedCount = activeDiff?.drifted_count ?? 0;
+  const handleSnoozeChange = async (minutes: number) => {
+    const secs = await api.snoozeWatchdog(minutes);
+    setSnoozeSecs(secs);
+    if (secs > 0) {
+      toast.info(`已临时暂停守护 ${minutes} 分钟`);
+    } else {
+      toast.success("已恢复实时守护");
+    }
+  };
+
+  const abnormalCount = (activeDiff?.drifted_count ?? 0) + (activeDiff?.unset_count ?? 0);
+  const snoozeMins = Math.ceil(snoozeSecs / 60);
 
   return (
     <div className="das-shell">
       <aside className="das-sidebar">
-        <div className="das-brand">
-          <BrandMark size={30} />
-          <div className="das-brand-meta">
-            <div className="das-brand-name">Latch</div>
-            <div className="das-brand-status">
-              <span
-                className={`das-dot ${
-                  driftedCount > 0
-                    ? "alert"
-                    : settings.watchdog_enabled && activeProfile
-                    ? "active"
-                    : "paused"
-                }`}
-              />
-              <span>
-                {driftedCount > 0
-                  ? `${driftedCount} 项已变更`
-                  : settings.watchdog_enabled && activeProfile
-                  ? "守护中"
-                  : activeProfile
-                  ? "已暂停"
-                  : "未守护"}
-              </span>
-            </div>
-          </div>
-        </div>
-
         <nav className="das-nav" aria-label="导航">
           <button
             type="button"
@@ -228,7 +352,7 @@ export default function App() {
               <ShieldCheck size={16} strokeWidth={1.85} />
               <span>配置</span>
             </span>
-            {driftedCount > 0 && <span className="das-nav-badge">{driftedCount}</span>}
+            {abnormalCount > 0 && <span className="das-nav-badge">{abnormalCount}</span>}
           </button>
 
           <button
@@ -254,6 +378,30 @@ export default function App() {
           </button>
         </nav>
 
+        <div className="das-guard-status">
+          <span
+            className={`das-dot ${
+              abnormalCount > 0
+                ? "alert"
+                : snoozeSecs > 0
+                ? "paused"
+                : settings.watchdog_enabled && activeProfile
+                ? "active"
+                : "paused"
+            }`}
+          />
+          <span>
+            {abnormalCount > 0
+              ? `${abnormalCount} 项异常`
+              : snoozeSecs > 0
+              ? `暂停中 (${snoozeMins}m)`
+              : settings.watchdog_enabled && activeProfile
+              ? "守护中"
+              : activeProfile
+              ? "已暂停"
+              : "未守护"}
+          </span>
+        </div>
         <div className="das-sidebar-footer">
           <button
             type="button"
@@ -311,9 +459,11 @@ export default function App() {
               icons={icons}
               activeProfile={activeProfile}
               activeDiff={activeDiff}
+              stateVersion={stateVersion}
+              openCaptureSignal={captureRequestSeq}
               onRefresh={() => {
-                loadAssociations(includeAllUser);
-                loadProfilesAndDiff();
+                void loadAssociations(includeAllUserRef.current);
+                void loadProfilesAndDiff();
               }}
               onSelectTarget={(t) => setDrawerTarget(t)}
               onQuickRestoreAll={handleQuickRestoreAll}
@@ -326,11 +476,19 @@ export default function App() {
         {nav === "profiles" && (
           <div key="profiles" className="das-view">
             <ProfilesPage
+              associations={associations}
+              icons={icons}
               profiles={profiles}
               activeProfileId={settings.active_profile_id}
+              stateVersion={stateVersion}
+              externalReport={pendingProfileReport}
+              onConsumedExternalReport={() => setPendingProfileReport(null)}
               onRefreshProfiles={loadProfilesAndDiff}
               onRefreshSystem={() => loadAssociations(includeAllUser)}
-              onCreateNewRequest={() => setNav("defaults")}
+              onCreateNewRequest={() => {
+                setCaptureRequestSeq((s) => s + 1);
+                setNav("defaults");
+              }}
             />
           </div>
         )}
@@ -338,6 +496,7 @@ export default function App() {
         {nav === "snapshots" && (
           <div key="snapshots" className="das-view">
             <SnapshotsPage
+              stateVersion={stateVersion}
               onRollbackDone={() => {
                 loadAssociations(includeAllUser);
                 loadProfilesAndDiff();
@@ -350,8 +509,17 @@ export default function App() {
           <div key="portable" className="das-view">
             <PortableAppsPage
               prefillExtension={portablePrefillExt}
+              hasActiveProfile={Boolean(activeProfile)}
               onConsumedPrefill={() => setPortablePrefillExt(null)}
-              onRegistered={() => loadAssociations(includeAllUser)}
+              onRegistered={() => {
+                loadAssociations(includeAllUser);
+                loadProfilesAndDiff();
+              }}
+              onAppliedAndReturn={() => {
+                loadAssociations(includeAllUser);
+                loadProfilesAndDiff();
+                setNav("defaults");
+              }}
             />
           </div>
         )}
@@ -361,9 +529,16 @@ export default function App() {
             <SettingsPage
               settings={settings}
               env={env}
+              hasActiveProfile={Boolean(activeProfile)}
+              snoozeSecs={snoozeSecs}
               themeMode={themeMode}
               onThemeModeChange={setThemeMode}
               onUpdateSettings={handleUpdateSettings}
+              onSnoozeChange={handleSnoozeChange}
+              onCheckCompleted={() => {
+                loadAssociations(includeAllUser);
+                loadProfilesAndDiff();
+              }}
             />
           </div>
         )}
@@ -371,11 +546,13 @@ export default function App() {
 
       <CandidateDrawer
         target={drawerTarget}
+        activeProfileId={settings.active_profile_id}
         hasActiveProfile={Boolean(activeProfile)}
+        stateVersion={stateVersion}
         onClose={() => setDrawerTarget(null)}
         onApplied={() => {
-          loadAssociations(includeAllUser);
-          loadProfilesAndDiff();
+          void loadAssociations(includeAllUserRef.current);
+          void loadProfilesAndDiff();
         }}
         onOpenPortableRegister={(ext) => {
           setPortablePrefillExt(ext);

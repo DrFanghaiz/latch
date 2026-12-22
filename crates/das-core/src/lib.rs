@@ -1,5 +1,6 @@
 pub mod applier;
 pub mod assoc;
+pub mod batch;
 pub mod catalog;
 pub mod crypto;
 pub mod custom_app;

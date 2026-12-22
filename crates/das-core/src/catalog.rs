@@ -1,14 +1,13 @@
 //! Curated association categories, UCPD risk hints, and system-wide user association scanning.
 
 use crate::assoc::{
-    assoc_query_string, is_protocol, normalize_target, query_current_default,
-    resolve_prog_id_display_name, resolve_prog_id_icon,
+    is_protocol, normalize_target, query_current_default, resolve_prog_id_display_name_with_exe,
+    resolve_prog_id_executable, resolve_prog_id_icon_with_exe, AssocQuerySession, ProgIdMetaCache,
 };
-use crate::deeplink::{resolve_settings_deeplink, DeepLinkResult};
-use crate::reg::{key_exists, RegKey, HKEY_CURRENT_USER};
+use crate::deeplink::{resolve_settings_deeplink, DeepLinkIndex, DeepLinkResult};
+use crate::reg::{RegKey, HKEY_CURRENT_USER};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
-use windows::Win32::UI::Shell::ASSOCSTR_EXECUTABLE;
+use std::collections::{BTreeSet, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -74,7 +73,7 @@ impl AssocCategory {
                 ".tiff", ".psd",
             ],
             Self::Video => &[
-                ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".ts", ".m4v",
+                ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m2ts", ".m4v",
             ],
             Self::Audio => &[
                 ".mp3", ".flac", ".wav", ".aac", ".ogg", ".m4a", ".wma", ".opus",
@@ -114,8 +113,6 @@ pub fn is_likely_ucpd_protected(target: &str) -> bool {
         "http"
             | "https"
             | ".pdf"
-            | ".htm"
-            | ".html"
             | ".doc"
             | ".docx"
             | ".xls"
@@ -141,15 +138,15 @@ pub struct AssocSummary {
 pub fn build_summary(target: &str) -> AssocSummary {
     let norm = normalize_target(target);
     let effective_prog_id = query_current_default(&norm).ok().flatten();
-    let display_name = effective_prog_id
-        .as_deref()
-        .map(resolve_prog_id_display_name);
     let executable = effective_prog_id
         .as_deref()
-        .and_then(|pid| assoc_query_string(pid, ASSOCSTR_EXECUTABLE));
+        .and_then(resolve_prog_id_executable);
+    let display_name = effective_prog_id
+        .as_deref()
+        .map(|pid| resolve_prog_id_display_name_with_exe(pid, Some(executable.as_deref())));
     let resolved_icon = effective_prog_id
         .as_deref()
-        .and_then(|pid| resolve_prog_id_icon(pid).1);
+        .and_then(|pid| resolve_prog_id_icon_with_exe(pid, Some(executable.as_deref())).1);
     let deeplink = effective_prog_id
         .as_deref()
         .map(|pid| resolve_settings_deeplink(pid, Some(&norm)));
@@ -167,22 +164,97 @@ pub fn build_summary(target: &str) -> AssocSummary {
     }
 }
 
+fn build_summary_with_ctx(
+    target: &str,
+    session: Option<&AssocQuerySession>,
+    deeplink_index: &mut DeepLinkIndex,
+    meta_cache: &mut ProgIdMetaCache,
+) -> AssocSummary {
+    let norm = normalize_target(target);
+    let effective_prog_id = match session {
+        Some(s) => s.query_current_default(&norm).ok().flatten(),
+        None => query_current_default(&norm).ok().flatten(),
+    };
+    let (display_name, executable, resolved_icon, deeplink) = match effective_prog_id.as_deref() {
+        Some(pid) => {
+            let exe = meta_cache.executable(pid);
+            let disp = meta_cache.display_name(pid);
+            let (_, icon) = meta_cache.icon(pid);
+            let dl = deeplink_index.resolve_with_exe(pid, Some(&norm), Some(exe.as_deref()));
+            (Some(disp), exe, icon, Some(dl))
+        }
+        None => (None, None, None, None),
+    };
+
+    AssocSummary {
+        category: categorize_target(&norm),
+        is_protocol: is_protocol(&norm),
+        likely_ucpd_protected: is_likely_ucpd_protected(&norm),
+        target: norm,
+        effective_prog_id,
+        display_name,
+        executable,
+        resolved_icon,
+        deeplink,
+    }
+}
+
+pub fn scan_targets(targets: &[String]) -> Vec<AssocSummary> {
+    let session = AssocQuerySession::new().ok();
+    let mut deeplink_index = DeepLinkIndex::build();
+    let mut meta_cache = ProgIdMetaCache::default();
+    targets
+        .iter()
+        .map(|t| build_summary_with_ctx(t, session.as_ref(), &mut deeplink_index, &mut meta_cache))
+        .collect()
+}
+
 pub fn scan_curated(category_filter: Option<AssocCategory>) -> Vec<AssocSummary> {
-    let mut targets: Vec<&str> = Vec::new();
+    scan_associations(category_filter, false)
+}
+
+pub fn scan_associations(
+    category_filter: Option<AssocCategory>,
+    include_all_user: bool,
+) -> Vec<AssocSummary> {
+    let mut targets: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
     match category_filter {
-        Some(cat) => targets.extend_from_slice(cat.preset_targets()),
+        Some(cat) => {
+            for &t in cat.preset_targets() {
+                if seen.insert(t.to_string()) {
+                    targets.push(t.to_string());
+                }
+            }
+        }
         None => {
             for cat in AssocCategory::all_curated() {
-                targets.extend_from_slice(cat.preset_targets());
+                for &t in cat.preset_targets() {
+                    if seen.insert(t.to_string()) {
+                        targets.push(t.to_string());
+                    }
+                }
             }
         }
     }
-    let mut seen = BTreeSet::new();
-    targets
-        .into_iter()
-        .filter(|t| seen.insert(*t))
-        .map(build_summary)
-        .collect()
+
+    if include_all_user {
+        for target in discover_user_configured_targets() {
+            if seen.contains(&target) {
+                continue;
+            }
+            if category_filter
+                .map(|c| categorize_target(&target) == c)
+                .unwrap_or(true)
+            {
+                seen.insert(target.clone());
+                targets.push(target);
+            }
+        }
+    }
+
+    scan_targets(&targets)
 }
 
 /// Discovers every extension and URL protocol under HKCU that has an explicit
@@ -199,8 +271,8 @@ pub fn discover_user_configured_targets() -> Vec<String> {
                 continue;
             }
             let base = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{ext}");
-            if key_exists(HKEY_CURRENT_USER, &format!(r"{base}\UserChoiceLatest"))
-                || key_exists(HKEY_CURRENT_USER, &format!(r"{base}\UserChoice"))
+            if RegKey::open_read(HKEY_CURRENT_USER, &format!(r"{base}\UserChoiceLatest")).is_ok()
+                || RegKey::open_read(HKEY_CURRENT_USER, &format!(r"{base}\UserChoice")).is_ok()
             {
                 found.insert(ext.to_lowercase());
             }
@@ -213,8 +285,8 @@ pub fn discover_user_configured_targets() -> Vec<String> {
     ) {
         for proto in root.enum_subkeys() {
             let base = format!(r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\{proto}");
-            if key_exists(HKEY_CURRENT_USER, &format!(r"{base}\UserChoiceLatest"))
-                || key_exists(HKEY_CURRENT_USER, &format!(r"{base}\UserChoice"))
+            if RegKey::open_read(HKEY_CURRENT_USER, &format!(r"{base}\UserChoiceLatest")).is_ok()
+                || RegKey::open_read(HKEY_CURRENT_USER, &format!(r"{base}\UserChoice")).is_ok()
             {
                 found.insert(proto.to_lowercase());
             }
@@ -222,4 +294,33 @@ pub fn discover_user_configured_targets() -> Vec<String> {
     }
 
     found.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_indexed_deeplink_matches_standalone() {
+        let mut idx = DeepLinkIndex::build();
+        for target in [".pdf", ".docx", ".txt", ".png", ".mp4", ".zip", "https", ".md"] {
+            if let Ok(Some(pid)) = query_current_default(target) {
+                let standalone = resolve_settings_deeplink(&pid, Some(target));
+                let exe = resolve_prog_id_executable(&pid);
+                let indexed = idx.resolve_with_exe(&pid, Some(target), Some(exe.as_deref()));
+                assert_eq!(
+                    indexed.uri, standalone.uri,
+                    "DeepLink mismatch for {target} ({pid})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_scans_preserve_target_order() {
+        let targets = || scan_curated(None).into_iter().map(|row| row.target).collect::<Vec<_>>();
+        let first = targets();
+        assert!(!first.is_empty());
+        assert_eq!(first, targets());
+    }
 }

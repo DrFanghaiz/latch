@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Radar } from "lucide-react";
+import { PauseCircle, PlayCircle, Radar } from "lucide-react";
 import { api } from "../api";
 import type { AppSettings, SystemEnv } from "../types";
 import type { ThemeMode } from "../App";
@@ -8,17 +8,25 @@ import { Button, SegmentedControl, Switch, toast } from "../components/ui";
 interface SettingsPageProps {
   settings: AppSettings;
   env: SystemEnv | null;
+  hasActiveProfile: boolean;
+  snoozeSecs: number;
   themeMode: ThemeMode;
   onThemeModeChange: (mode: ThemeMode) => void;
   onUpdateSettings: (next: AppSettings) => Promise<void>;
+  onSnoozeChange: (minutes: number) => Promise<void>;
+  onCheckCompleted: () => void;
 }
 
 export function SettingsPage({
   settings,
   env,
+  hasActiveProfile,
+  snoozeSecs,
   themeMode,
   onThemeModeChange,
   onUpdateSettings,
+  onSnoozeChange,
+  onCheckCompleted,
 }: SettingsPageProps) {
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -37,14 +45,29 @@ export function SettingsPage({
   const handleCheckNow = async () => {
     setChecking(true);
     try {
-      await api.triggerWatchdogCheckNow();
-      toast.success("已完成检查");
+      const res = await api.triggerWatchdogCheckNow();
+      onCheckCompleted();
+      if (!res.has_active_profile) {
+        toast.warning("尚未启用守护配置，请先在「默认应用」中保存配置");
+      } else if (res.auto_restored_count > 0 && res.abnormal_count === 0) {
+        toast.success(`已自动恢复 ${res.auto_restored_count} 项关联`);
+      } else if (res.abnormal_count > 0) {
+        const extra =
+          res.ucpd_blocked_count > 0
+            ? `（含 ${res.ucpd_blocked_count} 项需在系统设置确认）`
+            : "";
+        toast.warning(`检测到 ${res.abnormal_count} 项异常${extra}`);
+      } else {
+        toast.success(`检查完成：全部 ${res.matched_count} 项保持一致`);
+      }
     } catch (err) {
       toast.error(`检查失败：${String(err)}`);
     } finally {
       setChecking(false);
     }
   };
+
+  const snoozeMins = Math.ceil(snoozeSecs / 60);
 
   return (
     <>
@@ -106,6 +129,38 @@ export function SettingsPage({
                 />
               </div>
 
+              {hasActiveProfile && settings.watchdog_enabled && (
+                <div className="das-setting-row">
+                  <div className="das-setting-text">
+                    <span className="das-setting-title">临时暂停守护</span>
+                    <span className="das-setting-sub">
+                      {snoozeSecs > 0
+                        ? `临时暂停中（约剩 ${snoozeMins} 分钟），期间手动调整不会触发自动恢复`
+                        : "临时在系统里测试或更换打开方式时，避免被自动恢复顶回"}
+                    </span>
+                  </div>
+                  {snoozeSecs > 0 ? (
+                    <Button
+                      size="sm"
+                      variant="soft"
+                      icon={<PlayCircle size={14} />}
+                      onClick={() => onSnoozeChange(0)}
+                    >
+                      立即恢复
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon={<PauseCircle size={14} />}
+                      onClick={() => onSnoozeChange(15)}
+                    >
+                      暂停 15 分钟
+                    </Button>
+                  )}
+                </div>
+              )}
+
               <div className="das-setting-row">
                 <div className="das-setting-text">
                   <span className="das-setting-title">关闭时驻留托盘</span>
@@ -122,7 +177,7 @@ export function SettingsPage({
               <div className="das-setting-row">
                 <div className="das-setting-text">
                   <span className="das-setting-title">开机自启</span>
-                  <span className="das-setting-sub">登录 Windows 时静默启动到托盘</span>
+                  <span className="das-setting-sub">登录 Windows 时静默启动到托盘并执行一次自检</span>
                 </div>
                 <Switch
                   disabled={saving}

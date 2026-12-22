@@ -61,6 +61,18 @@ export interface ProgIdCandidate {
   deeplink: DeepLinkResult;
 }
 
+export interface CategoryAppOption {
+  app_key: string;
+  display_name: string;
+  executable: string | null;
+  resolved_icon: string | null;
+  is_uwp: boolean;
+  is_custom: boolean;
+  target_prog_ids: Record<string, string>;
+  already_current_targets: string[];
+  ucpd_targets: string[];
+}
+
 export type GuardMode = "notify" | "auto_restore" | "record_only";
 
 export interface AssociationRule {
@@ -167,6 +179,12 @@ export interface BatchApplyReport {
   items: BatchApplyItem[];
 }
 
+export interface SnapshotEntryPreview {
+  target: string;
+  prog_id: string | null;
+  display_name: string | null;
+}
+
 export interface SnapshotMeta {
   id: string;
   path: string;
@@ -174,6 +192,7 @@ export interface SnapshotMeta {
   reason: string;
   source_profile_name: string;
   entry_count: number;
+  entries?: SnapshotEntryPreview[];
 }
 
 export interface CustomAppRequest {
@@ -190,6 +209,18 @@ export interface CustomAppInfo {
   exe_path: string;
   command: string;
   default_icon: string;
+  extensions?: string[];
+}
+
+export interface WatchdogCheckResult {
+  has_active_profile: boolean;
+  profile_name: string | null;
+  matched_count: number;
+  abnormal_count: number;
+  auto_restored_count: number;
+  recorded_only_count: number;
+  ucpd_blocked_count: number;
+  snoozed: boolean;
 }
 
 export interface AppSettings {

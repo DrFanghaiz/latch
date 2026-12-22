@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
   ExternalLink,
@@ -13,7 +13,9 @@ import { Button, Sheet, Switch, toast } from "./ui";
 
 interface CandidateDrawerProps {
   target: string | null;
+  activeProfileId: string | null;
   hasActiveProfile: boolean;
+  stateVersion: number;
   onClose: () => void;
   onApplied: () => void;
   onOpenPortableRegister: (ext: string) => void;
@@ -30,7 +32,9 @@ function shortSub(cand: ProgIdCandidate): string {
 
 export function CandidateDrawer({
   target,
+  activeProfileId,
   hasActiveProfile,
+  stateVersion,
   onClose,
   onApplied,
   onOpenPortableRegister,
@@ -43,38 +47,77 @@ export function CandidateDrawer({
   const [ucpdBlock, setUcpdBlock] = useState<{
     progId: string;
     displayName: string;
+    executable: string | null;
     deeplink: DeepLinkResult;
   } | null>(null);
 
+  const reqSeqRef = useRef(0);
+  const iconsRef = useRef<Record<string, string>>({});
+  const lastStateVersionRef = useRef(stateVersion);
+
+  const loadCandidates = useCallback(async (targetName: string, silent: boolean) => {
+    const seq = ++reqSeqRef.current;
+    if (!silent) {
+      setLoading(true);
+      setUcpdBlock(null);
+    }
+    try {
+      const list = await api.getCandidates(targetName);
+      if (seq !== reqSeqRef.current) return;
+      setCandidates(list);
+      setLoading(false);
+      setUcpdBlock((prev) => {
+        if (!prev) return null;
+        const nowCurrent = list.find(
+          (c) => c.is_current && c.prog_id.toLowerCase() === prev.progId.toLowerCase()
+        );
+        return nowCurrent ? null : prev;
+      });
+      const missingSpecs = Array.from(
+        new Set(
+          list
+            .map((c) => c.resolved_icon)
+            .filter(
+              (s): s is string =>
+                typeof s === "string" && s.length > 0 && !(s in iconsRef.current)
+            )
+        )
+      );
+      if (missingSpecs.length > 0) {
+        const map = await api.getIconsBatch(missingSpecs);
+        if (Object.keys(map).length > 0) {
+          setIcons((prev) => {
+            const next = { ...prev, ...map };
+            iconsRef.current = next;
+            return next;
+          });
+        }
+      }
+    } catch (err) {
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+        toast.error(`加载候选失败：${String(err)}`);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!target) {
+      reqSeqRef.current += 1;
+      setLoading(false);
+      return;
+    }
+    lastStateVersionRef.current = stateVersion;
+    void loadCandidates(target, false);
+  }, [target, loadCandidates]);
+
   useEffect(() => {
     if (!target) return;
-    let cancelled = false;
-    setLoading(true);
-    setUcpdBlock(null);
-    api
-      .getCandidates(target)
-      .then(async (list) => {
-        if (cancelled) return;
-        setCandidates(list);
-        setLoading(false);
-        const specs = list
-          .map((c) => c.resolved_icon)
-          .filter((s): s is string => Boolean(s));
-        if (specs.length > 0) {
-          const map = await api.getIconsBatch(specs);
-          if (!cancelled) setIcons(map);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setLoading(false);
-          toast.error(`加载候选失败：${String(err)}`);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [target]);
+    if (stateVersion !== lastStateVersionRef.current) {
+      lastStateVersionRef.current = stateVersion;
+      void loadCandidates(target, true);
+    }
+  }, [stateVersion, target, loadCandidates]);
 
   const handleSelect = async (cand: ProgIdCandidate) => {
     if (!target || cand.is_current) return;
@@ -101,6 +144,7 @@ export function CandidateDrawer({
         setUcpdBlock({
           progId: cand.prog_id,
           displayName: cand.display_name,
+          executable: cand.executable,
           deeplink: res.outcome.deeplink,
         });
       } else if (res.outcome.kind === "target_prog_id_missing") {
@@ -111,6 +155,27 @@ export function CandidateDrawer({
     } finally {
       setApplyingProgId(null);
     }
+  };
+
+  const handleOpenUcpdSettings = async (updateRuleFirst: boolean) => {
+    if (!ucpdBlock || !target) return;
+    if (updateRuleFirst && activeProfileId) {
+      try {
+        await api.upsertRuleInProfile(activeProfileId, target, {
+          prog_id: ucpdBlock.progId,
+          display_name: ucpdBlock.displayName,
+          executable_hint: ucpdBlock.executable
+            ? ucpdBlock.executable.split(/[\\/]/).pop() ?? null
+            : null,
+          guard_mode: "notify",
+        });
+        toast.info(`已先更新配置期望为 ${ucpdBlock.displayName}，请在系统设置中确认`);
+        onApplied();
+      } catch (err) {
+        toast.error(`更新配置失败：${String(err)}`);
+      }
+    }
+    await api.openSettingsDeeplink(ucpdBlock.deeplink.uri);
   };
 
   return (
@@ -170,14 +235,16 @@ export function CandidateDrawer({
             <ShieldAlert size={15} style={{ flexShrink: 0 }} />
             <span>此项受 Windows 保护，需在系统设置中确认。</span>
           </div>
-          <div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             <Button
               variant="secondary"
               size="sm"
               icon={<ExternalLink size={13} />}
-              onClick={() => api.openSettingsDeeplink(ucpdBlock.deeplink.uri)}
+              onClick={() => handleOpenUcpdSettings(Boolean(hasActiveProfile && syncActiveProfile))}
             >
-              打开系统设置 · {ucpdBlock.displayName}
+              {hasActiveProfile && syncActiveProfile
+                ? `更新期望并打开系统设置 · ${ucpdBlock.displayName}`
+                : `打开系统设置 · ${ucpdBlock.displayName}`}
             </Button>
           </div>
         </div>

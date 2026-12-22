@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { History, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronUp, History, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { AuditEvent, SnapshotMeta } from "../types";
 import {
@@ -10,6 +10,7 @@ import {
 } from "../components/ui";
 
 interface SnapshotsPageProps {
+  stateVersion: number;
   onRollbackDone: () => void;
 }
 
@@ -45,35 +46,50 @@ function auditKindBadge(kind: string) {
   }
 }
 
-export function SnapshotsPage({ onRollbackDone }: SnapshotsPageProps) {
+export function SnapshotsPage({ stateVersion, onRollbackDone }: SnapshotsPageProps) {
   const [tab, setTab] = useState<RecordTab>("snapshots");
   const [snapshots, setSnapshots] = useState<SnapshotMeta[]>([]);
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [loading, setLoading] = useState(false);
   const [rollingBack, setRollingBack] = useState<string | null>(null);
+  const [expandedSnapId, setExpandedSnapId] = useState<string | null>(null);
 
-  const loadAll = async () => {
+  const reqSeqRef = useRef(0);
+
+  const loadAll = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     try {
       const [snaps, logs] = await Promise.all([api.listSnapshots(), api.getAuditLog()]);
+      if (seq !== reqSeqRef.current) return;
       setSnapshots(snaps);
       setAudit(logs);
     } catch (err) {
-      toast.error(`加载失败：${String(err)}`);
+      if (seq === reqSeqRef.current) {
+        toast.error(`加载失败：${String(err)}`);
+      }
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadAll();
-  }, []);
+    void loadAll();
+  }, [stateVersion, loadAll]);
 
   const handleRollback = async (snap: SnapshotMeta) => {
     setRollingBack(snap.id);
     try {
       const rep = await api.rollbackSnapshot(snap.path);
-      toast.success(`已还原 ${rep.applied_count} 项`);
+      if (rep.applied_count > 0 && rep.ucpd_protected_count === 0) {
+        toast.success(`已还原 ${rep.applied_count} 项`);
+      } else if (rep.ucpd_protected_count > 0) {
+        toast.warning(`已还原 ${rep.applied_count} 项，另有 ${rep.ucpd_protected_count} 项受系统保护`);
+      } else {
+        toast.info("当前已与该还原点一致");
+      }
       onRollbackDone();
       await loadAll();
     } catch (err) {
@@ -138,7 +154,7 @@ export function SnapshotsPage({ onRollbackDone }: SnapshotsPageProps) {
             <div className="das-card">
               <div className="das-list-head das-grid-snapshots">
                 <span>时间</span>
-                <span>说明</span>
+                <span>说明与还原内容</span>
                 <span style={{ textAlign: "right" }}>项数</span>
                 <span style={{ textAlign: "right" }}>操作</span>
               </div>
@@ -154,40 +170,90 @@ export function SnapshotsPage({ onRollbackDone }: SnapshotsPageProps) {
                   </div>
                 </div>
               ) : (
-                snapshots.map((snap) => (
-                  <div key={snap.id} className="das-list-row das-grid-snapshots">
-                    <span className="das-mono das-tabular" style={{ color: "var(--text-secondary)" }}>
-                      {formatLocalTime(snap.created_at)}
-                    </span>
-                    <div className="das-app-info">
-                      <span className="das-app-name">{snap.source_profile_name}</span>
-                      <span className="das-app-sub">{snap.reason}</span>
-                    </div>
-                    <span
-                      className="das-tabular"
-                      style={{ textAlign: "right", fontSize: 12.5, color: "var(--text-secondary)" }}
-                    >
-                      {snap.entry_count} 项
-                    </span>
-                    <div className="das-row-ops" style={{ minWidth: 74 }}>
-                      <ConfirmPopover
-                        message={`还原这 ${snap.entry_count} 项到修改前的状态？`}
-                        confirmLabel="还原"
-                        danger={false}
-                        onConfirm={() => handleRollback(snap)}
+                snapshots.map((snap) => {
+                  const entries = snap.entries ?? [];
+                  const expanded = expandedSnapId === snap.id;
+                  const visibleEntries = expanded ? entries : entries.slice(0, 3);
+                  return (
+                    <div key={snap.id} className="das-list-row das-grid-snapshots">
+                      <span className="das-mono das-tabular" style={{ color: "var(--text-secondary)" }}>
+                        {formatLocalTime(snap.created_at)}
+                      </span>
+                      <div className="das-app-info" style={{ gap: 4 }}>
+                        <span className="das-app-name">{snap.source_profile_name}</span>
+                        <span className="das-app-sub">{snap.reason}</span>
+                        {visibleEntries.length > 0 && (
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 2 }}>
+                            {visibleEntries.map((e) => (
+                              <span
+                                key={e.target}
+                                className="das-pill neutral"
+                                title={
+                                  e.prog_id
+                                    ? `${e.target} → ${e.display_name ?? e.prog_id}`
+                                    : `${e.target} → 恢复为未设置`
+                                }
+                              >
+                                <span className="das-mono">{e.target}</span>
+                                <span>→ {e.display_name ?? "未设置"}</span>
+                              </span>
+                            ))}
+                            {entries.length > 3 && (
+                              <button
+                                type="button"
+                                onClick={() => setExpandedSnapId(expanded ? null : snap.id)}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: 2,
+                                  border: 0,
+                                  background: "transparent",
+                                  color: "var(--accent-text)",
+                                  fontSize: 11.5,
+                                  cursor: "pointer",
+                                  padding: "0 4px",
+                                }}
+                              >
+                                {expanded ? (
+                                  <>
+                                    收起 <ChevronUp size={12} />
+                                  </>
+                                ) : (
+                                  <>
+                                    展开其余 {entries.length - 3} 项 <ChevronDown size={12} />
+                                  </>
+                                )}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <span
+                        className="das-tabular"
+                        style={{ textAlign: "right", fontSize: 12.5, color: "var(--text-secondary)" }}
                       >
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          loading={rollingBack === snap.id}
-                          icon={<RotateCcw size={12} />}
+                        {snap.entry_count} 项
+                      </span>
+                      <div className="das-row-ops" style={{ minWidth: 74 }}>
+                        <ConfirmPopover
+                          message={`还原这 ${snap.entry_count} 项到修改前的状态？`}
+                          confirmLabel="还原"
+                          danger={false}
+                          onConfirm={() => handleRollback(snap)}
                         >
-                          还原
-                        </Button>
-                      </ConfirmPopover>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            loading={rollingBack === snap.id}
+                            icon={<RotateCcw size={12} />}
+                          >
+                            还原
+                          </Button>
+                        </ConfirmPopover>
+                      </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           ) : (

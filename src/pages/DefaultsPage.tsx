@@ -3,13 +3,13 @@ import {
   AlertTriangle,
   BookmarkPlus,
   Check,
-  ChevronRight,
-  ExternalLink,
+  Layers,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
   Shield,
+  ShieldCheck,
   X,
 } from "lucide-react";
 import { api } from "../api";
@@ -22,6 +22,7 @@ import {
   type DiffReport,
 } from "../types";
 import { AppIcon } from "../components/AppIcon";
+import { CategoryBatchSheet } from "../components/CategoryBatchSheet";
 import {
   Button,
   Modal,
@@ -38,6 +39,8 @@ interface DefaultsPageProps {
   icons: Record<string, string>;
   activeProfile: AssocProfile | null;
   activeDiff: DiffReport | null;
+  stateVersion: number;
+  openCaptureSignal: number;
   onRefresh: () => void;
   onSelectTarget: (target: string) => void;
   onQuickRestoreAll: () => Promise<void>;
@@ -56,14 +59,6 @@ const FILTER_CATEGORIES: (AssocCategory | "all")[] = [
   "web_protocols",
 ];
 
-function shortExe(path: string | null, fallback: string | null): string {
-  if (path) {
-    const parts = path.split(/[\\/]/);
-    return parts[parts.length - 1] || path;
-  }
-  return fallback ?? "";
-}
-
 export function DefaultsPage({
   associations,
   loading,
@@ -72,6 +67,8 @@ export function DefaultsPage({
   icons,
   activeProfile,
   activeDiff,
+  stateVersion,
+  openCaptureSignal,
   onRefresh,
   onSelectTarget,
   onQuickRestoreAll,
@@ -83,12 +80,34 @@ export function DefaultsPage({
   const [onlyDrifted, setOnlyDrifted] = useState(false);
 
   const [captureOpen, setCaptureOpen] = useState(false);
-  const [captureName, setCaptureName] = useState("我的配置");
+  const [captureMode, setCaptureMode] = useState<"update" | "new">("new");
+  const [captureScope, setCaptureScope] = useState<"all" | "category">("all");
+  const [captureSetActive, setCaptureSetActive] = useState(true);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [captureName, setCaptureName] = useState("日常配置");
   const [captureDesc, setCaptureDesc] = useState("");
   const [capturing, setCapturing] = useState(false);
   const [restoringOne, setRestoringOne] = useState<string | null>(null);
+  const [dismissOnboarding, setDismissOnboarding] = useState(false);
 
   const searchRef = useRef<HTMLInputElement>(null);
+  const lastCaptureSignalRef = useRef(openCaptureSignal);
+
+  const openCaptureModal = (forceAll = false) => {
+    setCaptureMode(activeProfile ? "update" : "new");
+    setCaptureScope(forceAll || selectedCat === "all" ? "all" : "category");
+    setCaptureSetActive(!activeProfile);
+    setCaptureName(activeProfile ? `${activeProfile.name} 备份` : "日常配置");
+    setCaptureDesc("");
+    setCaptureOpen(true);
+  };
+
+  useEffect(() => {
+    if (openCaptureSignal > lastCaptureSignalRef.current) {
+      lastCaptureSignalRef.current = openCaptureSignal;
+      openCaptureModal(true);
+    }
+  }, [openCaptureSignal]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -124,7 +143,7 @@ export function DefaultsPage({
       if (selectedCat !== "all" && a.category !== selectedCat) return false;
       if (onlyDrifted) {
         const d = diffMap.get(a.target);
-        if (!d || d.status !== "drifted") return false;
+        if (!d || (d.status !== "drifted" && d.status !== "unset")) return false;
       }
       if (!q) return true;
       return (
@@ -136,24 +155,73 @@ export function DefaultsPage({
     });
   }, [associations, selectedCat, search, onlyDrifted, diffMap]);
 
+  const sections = useMemo(() => {
+    const categories = new Map<AssocCategory, Map<string, AssocSummary[]>>();
+    for (const row of filtered) {
+      const apps = categories.get(row.category) ?? new Map<string, AssocSummary[]>();
+      const key = row.executable?.toLowerCase() ?? row.display_name ?? row.effective_prog_id ?? "";
+      const formats = apps.get(key) ?? [];
+      formats.push(row);
+      apps.set(key, formats);
+      categories.set(row.category, apps);
+    }
+    return Array.from(categories);
+  }, [filtered]);
+
+  const validAllTargets = useMemo(
+    () => associations.filter((a) => Boolean(a.effective_prog_id)).map((a) => a.target),
+    [associations]
+  );
+
+  const validCategoryTargets = useMemo(
+    () =>
+      selectedCat === "all"
+        ? validAllTargets
+        : associations
+            .filter((a) => a.category === selectedCat && Boolean(a.effective_prog_id))
+            .map((a) => a.target),
+    [associations, selectedCat, validAllTargets]
+  );
+
   const handleCaptureSubmit = async () => {
+    const targets = captureScope === "all" ? validAllTargets : validCategoryTargets;
+    if (targets.length === 0) {
+      toast.warning("所选范围内没有已设置的默认应用");
+      return;
+    }
+
+    if (captureMode === "update" && activeProfile) {
+      setCapturing(true);
+      try {
+        await api.mergeCaptureIntoProfile(activeProfile.id, targets);
+        toast.success(`已将 ${targets.length} 项更新至「${activeProfile.name}」`);
+        setCaptureOpen(false);
+        await onProfileChanged();
+      } catch (err) {
+        toast.error(`更新失败：${String(err)}`);
+      } finally {
+        setCapturing(false);
+      }
+      return;
+    }
+
     if (!captureName.trim()) {
       toast.warning("请输入配置名称");
       return;
     }
     setCapturing(true);
     try {
-      const targets =
-        selectedCat === "all"
-          ? associations.map((a) => a.target)
-          : associations.filter((a) => a.category === selectedCat).map((a) => a.target);
       const created = await api.captureProfile(
         captureName.trim(),
         captureDesc.trim(),
         targets,
-        true
+        captureSetActive
       );
-      toast.success(`已保存配置「${created.name}」并设为守护`);
+      toast.success(
+        captureSetActive
+          ? `已保存配置「${created.name}」并设为守护`
+          : `已另存配置「${created.name}」`
+      );
       setCaptureOpen(false);
       await onProfileChanged();
     } catch (err) {
@@ -195,7 +263,6 @@ export function DefaultsPage({
       const report = await api.applyProfileById(activeProfile.id, true, [row.target]);
       if (report.applied_count > 0) {
         toast.success(`${row.target} 已恢复为 ${diff.expected_display_name}`);
-        await onProfileChanged();
         onRefresh();
       } else if (report.ucpd_protected_count > 0) {
         toast.warning(`${row.target} 受系统保护，正在打开 Windows 设置`);
@@ -210,18 +277,16 @@ export function DefaultsPage({
     }
   };
 
-  const driftedCount = activeDiff?.drifted_count ?? 0;
-  const driftedTargets =
+  const abnormalCount = (activeDiff?.drifted_count ?? 0) + (activeDiff?.unset_count ?? 0);
+  const abnormalTargets =
     activeDiff?.items
-      .filter((i) => i.status === "drifted")
+      .filter((i) => i.status === "drifted" || i.status === "unset")
       .slice(0, 5)
       .map((i) => i.target)
       .join(" · ") ?? "";
 
   const captureScopeCount =
-    selectedCat === "all"
-      ? associations.length
-      : associations.filter((a) => a.category === selectedCat).length;
+    captureScope === "all" ? validAllTargets.length : validCategoryTargets.length;
 
   return (
     <>
@@ -240,11 +305,18 @@ export function DefaultsPage({
               aria-label="刷新"
             />
             <Button
+              variant="secondary"
+              icon={<Layers size={14} />}
+              onClick={() => setBatchOpen(true)}
+            >
+              批量设置
+            </Button>
+            <Button
               variant="primary"
               icon={<BookmarkPlus size={14} />}
-              onClick={() => setCaptureOpen(true)}
+              onClick={() => openCaptureModal(false)}
             >
-              保存配置
+              {activeProfile ? "保存 / 更新配置" : "保存配置"}
             </Button>
           </div>
         </div>
@@ -252,14 +324,42 @@ export function DefaultsPage({
 
       <div className="das-scroll">
         <div className="das-stack">
-          {driftedCount > 0 && activeProfile && (
+          {!activeProfile && !loading && !dismissOnboarding && associations.length > 0 && (
+            <div className="das-banner info">
+              <div className="das-banner-main">
+                <ShieldCheck size={15} style={{ flexShrink: 0 }} />
+                <span>
+                  尚未开启守护。可在「配置」页预览日常办公推荐，或保存当前打开方式。
+                </span>
+              </div>
+              <div className="das-banner-actions">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setDismissOnboarding(true)}
+                >
+                  稍后
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon={<BookmarkPlus size={13} />}
+                  onClick={() => openCaptureModal(true)}
+                >
+                  立即保存全部 ({validAllTargets.length})
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {abnormalCount > 0 && activeProfile && (
             <div className="das-banner">
               <div className="das-banner-main">
                 <AlertTriangle size={15} style={{ flexShrink: 0 }} />
                 <span style={{ fontWeight: 600 }}>
-                  <span className="das-tabular">{driftedCount}</span> 项已变更
+                  <span className="das-tabular">{abnormalCount}</span> 项异常
                 </span>
-                <span className="das-banner-targets">{driftedTargets}</span>
+                <span className="das-banner-targets">{abnormalTargets}</span>
               </div>
               <div className="das-banner-actions">
                 <Button
@@ -268,7 +368,7 @@ export function DefaultsPage({
                   style={{ color: "var(--danger)" }}
                   onClick={() => setOnlyDrifted((v) => !v)}
                 >
-                  {onlyDrifted ? "显示全部" : "仅看变更"}
+                  {onlyDrifted ? "显示全部" : "仅看异常"}
                 </Button>
                 <Button
                   size="sm"
@@ -342,213 +442,211 @@ export function DefaultsPage({
             </div>
           </div>
 
-          <div className="das-card">
-            <div className="das-list-head das-grid-defaults">
-              <span>类型</span>
-              <span>当前默认</span>
-              <span>状态</span>
-              <span style={{ textAlign: "right" }}>操作</span>
-            </div>
-
-            {loading && associations.length === 0 ? (
-              <div>
-                {[0, 1, 2, 3, 4].map((i) => (
-                  <div key={i} className="das-skeleton-row">
-                    <div className="das-skel" style={{ width: 52, height: 22 }} />
-                    <div className="das-skel" style={{ width: 24, height: 24, borderRadius: 6 }} />
-                    <div className="das-skel" style={{ width: "32%", height: 14 }} />
-                    <div style={{ marginLeft: "auto" }} className="das-skel" />
-                  </div>
-                ))}
-              </div>
-            ) : filtered.length === 0 ? (
-              <div className="das-empty">
-                <div className="das-empty-title">无匹配项</div>
-                <div className="das-empty-desc">
-                  调整筛选条件，或开启“全部后缀”查看更多类型。
+          {loading && associations.length === 0 ? (
+            <div>
+              {[0, 1, 2, 3, 4].map((i) => (
+                <div key={i} className="das-skeleton-row">
+                  <div className="das-skel" style={{ width: 52, height: 22 }} />
+                  <div className="das-skel" style={{ width: 24, height: 24, borderRadius: 6 }} />
+                  <div className="das-skel" style={{ width: "32%", height: 14 }} />
+                  <div style={{ marginLeft: "auto" }} className="das-skel" />
                 </div>
+              ))}
+            </div>
+          ) : filtered.length === 0 ? (
+            <div className="das-empty">
+              <div className="das-empty-title">无匹配项</div>
+              <div className="das-empty-desc">
+                调整筛选条件，或开启“全部后缀”查看更多类型。
               </div>
-            ) : (
-              filtered.map((row) => {
-                const diff = diffMap.get(row.target);
-                const isDrifted = diff?.status === "drifted";
-                const exeSub = shortExe(row.executable, row.effective_prog_id);
-
-                return (
-                  <div
-                    key={row.target}
-                    className={`das-list-row das-grid-defaults clickable ${
-                      isDrifted ? "drifted" : ""
-                    }`}
-                    onClick={() => onSelectTarget(row.target)}
-                  >
-                    <div>
-                      <span className="das-ext">{row.target}</span>
-                    </div>
-
-                    <div className="das-app">
-                      <AppIcon
-                        dataUrl={row.resolved_icon ? icons[row.resolved_icon] : undefined}
-                        alt={row.display_name ?? ""}
-                      />
-                      <div className="das-app-info">
-                        <span className="das-app-name">
-                          {row.display_name ?? (
-                            <span style={{ color: "var(--text-muted)" }}>未设置</span>
-                          )}
-                        </span>
-                        {exeSub && (
-                          <span
-                            className="das-app-sub das-mono"
-                            title={row.executable ?? row.effective_prog_id ?? ""}
-                          >
-                            {exeSub}
-                          </span>
-                        )}
+            </div>
+          ) : (
+            sections.map(([category, apps]) => (
+              <section key={category} className="das-format-section">
+                <h2>{CATEGORY_LABELS[category]} <span>{Array.from(apps.values()).reduce((n, rows) => n + rows.length, 0)}</span></h2>
+                <div className="das-card das-format-grid">
+                  {Array.from(apps, ([key, rows]) => {
+                    const first = rows[0];
+                    const name = first.display_name ?? first.effective_prog_id ?? "未设置";
+                    return (
+                      <div className={`das-format-group${rows.length >= 5 ? " wide" : ""}`} key={key}>
+                        <div className="das-app" title={first.executable ?? name}>
+                          <AppIcon size={22} dataUrl={first.resolved_icon ? icons[first.resolved_icon] : undefined} />
+                          <span className="das-app-name">{name}</span>
+                        </div>
+                        <div className="das-formats">
+                          {rows.map((row) => {
+                            const diff = diffMap.get(row.target);
+                            const abnormal = diff?.status === "drifted" || diff?.status === "unset";
+                            const missing = diff?.status === "target_missing";
+                            const status = abnormal ? `${diff.status === "unset" ? "已清空" : "已变更"}，期望 ${diff.expected_display_name}`
+                              : missing ? "程序缺失" : diff ? "已守护" : "";
+                            return (
+                              <div key={row.target} className={`das-format${abnormal ? " changed" : missing ? " missing" : ""}`}>
+                                <button type="button" className="das-format-name"
+                                  title={[`${row.target} · ${name}`, status, row.effective_prog_id, "点击更改默认应用"].filter(Boolean).join("\n")}
+                                  onClick={() => onSelectTarget(row.target)}>
+                                  {diff?.status === "matched" && <Check size={12} aria-label="已守护" />}
+                                  {row.target}
+                                  {missing && " · 程序缺失"}
+                                </button>
+                                {abnormal && diff && (
+                                  <button type="button" disabled={restoringOne === row.target}
+                                    title={status} aria-label={`恢复 ${row.target} 为 ${diff.expected_display_name}`}
+                                    onClick={() => handleRestoreSingle(row, diff)}>
+                                    <RotateCcw size={12} /> 恢复为 {diff.expected_display_name}
+                                  </button>
+                                )}
+                                {!diff && activeProfile && row.effective_prog_id && (
+                                  <button type="button" title={`将 ${row.target} 加入「${activeProfile.name}」守护`}
+                                    onClick={() => handleAddRuleToActive(row)}><Plus size={13} /></button>
+                                )}
+                                {row.likely_ucpd_protected && (
+                                  <button type="button" className="das-format-shield" disabled={!row.deeplink}
+                                    title={`${row.target} 可能受系统保护${row.deeplink ? "，在 Windows 设置中打开" : ""}`}
+                                    onClick={() => row.deeplink && api.openSettingsDeeplink(row.deeplink.uri)}>
+                                    <Shield size={12} />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
-                    </div>
-
-                    <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
-                        {isDrifted && (
-                          <span className="das-pill danger">
-                            <AlertTriangle size={11} /> 已变更
-                          </span>
-                        )}
-                        {diff?.status === "matched" && (
-                          <span
-                            style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: 4,
-                              fontSize: 12,
-                              color: "var(--success)",
-                            }}
-                          >
-                            <Check size={13} strokeWidth={2.2} /> 已守护
-                          </span>
-                        )}
-                        {diff?.status === "target_missing" && (
-                          <span className="das-pill warning">程序缺失</span>
-                        )}
-                        {!diff && (
-                          <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                            {CATEGORY_LABELS[row.category]}
-                          </span>
-                        )}
-                        {row.likely_ucpd_protected && (
-                          <span
-                            className="das-pill warning"
-                            title="Windows UCPD 保护项，需在系统设置确认"
-                          >
-                            <Shield size={11} /> 系统保护
-                          </span>
-                        )}
-                      </div>
-
-                      {isDrifted && diff && (
-                        <span
-                          className="das-app-sub"
-                          style={{ color: "var(--danger)" }}
-                          title={`期望：${diff.expected_display_name}`}
-                        >
-                          期望 {diff.expected_display_name}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="das-row-ops" onClick={(e) => e.stopPropagation()}>
-                      {isDrifted && diff ? (
-                        <Button
-                          size="sm"
-                          variant="danger-soft"
-                          loading={restoringOne === row.target}
-                          icon={<RotateCcw size={12} />}
-                          onClick={() => handleRestoreSingle(row, diff)}
-                        >
-                          恢复
-                        </Button>
-                      ) : !diff && activeProfile ? (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          icon={<Plus size={13} />}
-                          onClick={() => handleAddRuleToActive(row)}
-                          title={`加入「${activeProfile.name}」守护`}
-                        >
-                          守护
-                        </Button>
-                      ) : null}
-
-                      {row.likely_ucpd_protected && row.deeplink && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          icon={<ExternalLink size={13} />}
-                          onClick={() => api.openSettingsDeeplink(row.deeplink!.uri)}
-                          title="在 Windows 设置中打开"
-                          aria-label="打开 Windows 设置"
-                        />
-                      )}
-
-                      <span
-                        className="das-row-chevron"
-                        onClick={() => onSelectTarget(row.target)}
-                        aria-hidden="true"
-                      >
-                        <ChevronRight size={15} />
-                      </span>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
+                    );
+                  })}
+                </div>
+              </section>
+            ))
+          )}
         </div>
       </div>
+
+      <CategoryBatchSheet
+        open={batchOpen}
+        initialCategory={selectedCat === "all" ? "documents" : selectedCat}
+        associations={associations}
+        activeProfileId={activeProfile?.id ?? null}
+        hasActiveProfile={Boolean(activeProfile)}
+        stateVersion={stateVersion}
+        onClose={() => setBatchOpen(false)}
+        onApplied={onRefresh}
+      />
 
       <Modal
         open={captureOpen}
         onClose={() => setCaptureOpen(false)}
-        title="保存当前为配置"
+        title={activeProfile ? "保存或更新配置" : "保存当前为守护配置"}
         footer={
           <>
             <Button variant="ghost" onClick={() => setCaptureOpen(false)}>
               取消
             </Button>
-            <Button variant="primary" loading={capturing} onClick={handleCaptureSubmit}>
-              保存并守护
+            <Button
+              variant="primary"
+              loading={capturing}
+              disabled={captureScopeCount === 0}
+              onClick={handleCaptureSubmit}
+            >
+              {captureMode === "update" && activeProfile
+                ? `更新 ${captureScopeCount} 项`
+                : captureSetActive
+                ? `保存并守护 (${captureScopeCount})`
+                : `另存配置 (${captureScopeCount})`}
             </Button>
           </>
         }
       >
-        <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
-          保存当前视图中的 <strong className="das-tabular">{captureScopeCount}</strong> 项关联，用于备份或防止更改。
-        </div>
+        {activeProfile && (
+          <div className="das-field">
+            <span className="das-field-label">方式</span>
+            <SegmentedControl<"update" | "new">
+              value={captureMode}
+              ariaLabel="保存方式"
+              onChange={setCaptureMode}
+              options={[
+                { value: "update", label: `更新「${activeProfile.name}」` },
+                { value: "new", label: "另存为新配置" },
+              ]}
+            />
+          </div>
+        )}
+
         <div className="das-field">
-          <label className="das-field-label" htmlFor="das-capture-name">
-            名称
-          </label>
-          <input
-            id="das-capture-name"
-            className="das-input"
-            value={captureName}
-            onChange={(e) => setCaptureName(e.target.value)}
-            placeholder="例如：日常配置"
-          />
+          <span className="das-field-label">范围（仅包含已设置默认应用的格式）</span>
+          {selectedCat === "all" ? (
+            <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+              全部已配置的 <strong className="das-tabular">{validAllTargets.length}</strong> 项关联（自动跳过未设置项）。
+            </div>
+          ) : (
+            <SegmentedControl<"all" | "category">
+              value={captureScope}
+              ariaLabel="保存范围"
+              onChange={setCaptureScope}
+              options={[
+                { value: "all", label: "全部常用", count: validAllTargets.length },
+                {
+                  value: "category",
+                  label: `仅${CATEGORY_LABELS[selectedCat]}`,
+                  count: validCategoryTargets.length,
+                },
+              ]}
+            />
+          )}
         </div>
-        <div className="das-field">
-          <label className="das-field-label" htmlFor="das-capture-desc">
-            备注（可选）
-          </label>
-          <input
-            id="das-capture-desc"
-            className="das-input"
-            value={captureDesc}
-            onChange={(e) => setCaptureDesc(e.target.value)}
-            placeholder="简短说明用途"
-          />
-        </div>
+
+        {captureMode === "update" && activeProfile ? (
+          <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+            将所选范围内的当前系统默认合并写入「<strong>{activeProfile.name}</strong>」，保留其他分类已有规则及守护策略。
+          </div>
+        ) : (
+          <>
+            <div className="das-field">
+              <label className="das-field-label" htmlFor="das-capture-name">
+                名称
+              </label>
+              <input
+                id="das-capture-name"
+                className="das-input"
+                value={captureName}
+                onChange={(e) => setCaptureName(e.target.value)}
+                placeholder="例如：日常配置"
+              />
+            </div>
+            <div className="das-field">
+              <label className="das-field-label" htmlFor="das-capture-desc">
+                备注（可选）
+              </label>
+              <input
+                id="das-capture-desc"
+                className="das-input"
+                value={captureDesc}
+                onChange={(e) => setCaptureDesc(e.target.value)}
+                placeholder="简短说明用途"
+              />
+            </div>
+            {activeProfile && (
+              <label
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  fontSize: 12.5,
+                  color: "var(--text-secondary)",
+                  cursor: "pointer",
+                  paddingTop: 2,
+                }}
+              >
+                <span>保存后切换为当前守护配置</span>
+                <Switch
+                  checked={captureSetActive}
+                  onChange={setCaptureSetActive}
+                  ariaLabel="切换为当前守护配置"
+                />
+              </label>
+            )}
+          </>
+        )}
       </Modal>
     </>
   );

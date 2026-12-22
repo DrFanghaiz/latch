@@ -1,20 +1,19 @@
 //! Profile management (JSON), tamper diffing, pre-apply snapshots, rollback, and DISM XML export.
 
 use crate::applier::{
-    apply_association_with_options, notify_shell_assoc_changed, ApplyOutcome,
+    apply_association_with_options, clear_association, notify_shell_assoc_changed, ApplyOutcome,
 };
 use crate::assoc::{
-    assoc_query_string, is_prog_id_valid, list_prog_id_candidates, normalize_target,
-    query_current_default, resolve_prog_id_display_name, RegisteredAppIndex,
+    is_prog_id_valid, list_prog_id_candidates_with_ctx, normalize_target, query_current_default,
+    resolve_prog_id_display_name, AssocQuerySession, ProgIdMetaCache, RegisteredAppIndex,
 };
 use crate::catalog::{categorize_target, is_likely_ucpd_protected, AssocCategory};
-use crate::deeplink::{resolve_settings_deeplink, DeepLinkResult};
+use crate::deeplink::{DeepLinkIndex, DeepLinkResult};
 use crate::env::SystemEnv;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use windows::Win32::System::SystemInformation::GetSystemTime;
-use windows::Win32::UI::Shell::ASSOCSTR_EXECUTABLE;
 
 pub const PROFILE_SCHEMA_VERSION: u32 = 1;
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
@@ -107,34 +106,54 @@ impl AssocProfile {
         let name_str = name.into();
         let id = format!("profile-{}", utc_now_compact());
         let mut profile = Self::new(id, name_str);
+        profile.merge_from_system(targets, default_guard);
+        profile
+    }
 
+    /// Merges live system defaults for the given targets into this profile, preserving existing
+    /// rules outside `targets` and keeping each existing rule's `guard_mode`.
+    pub fn merge_from_system(&mut self, targets: &[String], default_guard: GuardMode) -> usize {
+        let session = AssocQuerySession::new().ok();
+        let mut meta_cache = ProgIdMetaCache::default();
+        let mut updated = 0usize;
         for raw in targets {
             let target = normalize_target(raw);
             if target.is_empty() {
                 continue;
             }
-            if let Ok(Some(prog_id)) = query_current_default(&target) {
-                let display_name = resolve_prog_id_display_name(&prog_id);
-                let executable_hint = assoc_query_string(&prog_id, ASSOCSTR_EXECUTABLE).map(|p| {
+            let current = match &session {
+                Some(s) => s.query_current_default(&target).ok().flatten(),
+                None => query_current_default(&target).ok().flatten(),
+            };
+            if let Some(prog_id) = current {
+                let executable_hint = meta_cache.executable(&prog_id).map(|p| {
                     Path::new(&p)
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or(&p)
                         .to_string()
                 });
-                profile.rules.insert(
+                let display_name = meta_cache.display_name(&prog_id);
+                let guard_mode = self
+                    .rules
+                    .get(&target)
+                    .map(|r| r.guard_mode)
+                    .unwrap_or(default_guard);
+                let notes = self.rules.get(&target).and_then(|r| r.notes.clone());
+                self.rules.insert(
                     target,
                     AssociationRule {
                         prog_id,
                         display_name,
                         executable_hint,
-                        guard_mode: default_guard,
-                        notes: None,
+                        guard_mode,
+                        notes,
                     },
                 );
+                updated += 1;
             }
         }
-        profile
+        updated
     }
 
     pub fn load_from_file(path: &Path) -> Result<Self, String> {
@@ -209,15 +228,20 @@ pub fn diff_profile(profile: &AssocProfile) -> DiffReport {
     let mut missing_target_count = 0usize;
     let mut unset_count = 0usize;
 
+    let session = AssocQuerySession::new().ok();
+    let mut deeplink_index = DeepLinkIndex::build();
+    let mut meta_cache = ProgIdMetaCache::default();
     let mut reg_index: Option<RegisteredAppIndex> = None;
 
     for (target, rule) in &profile.rules {
-        let actual_prog_id = query_current_default(target).ok().flatten();
+        let actual_prog_id = match &session {
+            Some(s) => s.query_current_default(target).ok().flatten(),
+            None => query_current_default(target).ok().flatten(),
+        };
         let actual_display_name = actual_prog_id
             .as_deref()
-            .map(resolve_prog_id_display_name);
+            .map(|pid| meta_cache.display_name(pid));
 
-        let target_valid = is_prog_id_valid(&rule.prog_id);
         let is_match = actual_prog_id
             .as_deref()
             .map(|a| a.eq_ignore_ascii_case(&rule.prog_id))
@@ -227,12 +251,18 @@ pub fn diff_profile(profile: &AssocProfile) -> DiffReport {
         let status = if is_match {
             matched_count += 1;
             DiffStatus::Matched
-        } else if !target_valid {
+        } else if !meta_cache.is_valid(&rule.prog_id) {
             missing_target_count += 1;
             // Cross-machine hint: search local candidates matching executable_hint filename
             if let Some(hint) = &rule.executable_hint {
                 let idx = reg_index.get_or_insert_with(RegisteredAppIndex::build);
-                if let Ok(cands) = list_prog_id_candidates(target, Some(idx)) {
+                if let Ok(cands) = list_prog_id_candidates_with_ctx(
+                    target,
+                    Some(idx),
+                    session.as_ref(),
+                    &mut deeplink_index,
+                    &mut meta_cache,
+                ) {
                     for c in cands {
                         if let Some(exe) = &c.executable {
                             let file_name = Path::new(exe)
@@ -255,7 +285,12 @@ pub fn diff_profile(profile: &AssocProfile) -> DiffReport {
             DiffStatus::Drifted
         };
 
-        let deeplink = resolve_settings_deeplink(&rule.prog_id, Some(target));
+        let expected_exe = meta_cache.executable(&rule.prog_id);
+        let deeplink = deeplink_index.resolve_with_exe(
+            &rule.prog_id,
+            Some(target),
+            Some(expected_exe.as_deref()),
+        );
 
         items.push(DiffItem {
             target: target.clone(),
@@ -300,6 +335,13 @@ pub struct RestoreSnapshot {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SnapshotEntryPreview {
+    pub target: String,
+    pub prog_id: Option<String>,
+    pub display_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotMeta {
     pub id: String,
     pub path: String,
@@ -307,6 +349,8 @@ pub struct SnapshotMeta {
     pub reason: String,
     pub source_profile_name: String,
     pub entry_count: usize,
+    #[serde(default)]
+    pub entries: Vec<SnapshotEntryPreview>,
 }
 
 impl RestoreSnapshot {
@@ -342,6 +386,15 @@ pub fn list_snapshots(snapshot_dir: &Path) -> Result<Vec<SnapshotMeta>, String> 
             continue;
         }
         if let Ok(snap) = RestoreSnapshot::load_from_file(&path) {
+            let entries: Vec<SnapshotEntryPreview> = snap
+                .previous_states
+                .iter()
+                .map(|(target, entry)| SnapshotEntryPreview {
+                    target: target.clone(),
+                    prog_id: entry.prog_id.clone(),
+                    display_name: entry.display_name.clone(),
+                })
+                .collect();
             metas.push(SnapshotMeta {
                 id: snap.id,
                 path: path.to_string_lossy().to_string(),
@@ -349,6 +402,7 @@ pub fn list_snapshots(snapshot_dir: &Path) -> Result<Vec<SnapshotMeta>, String> 
                 reason: snap.reason,
                 source_profile_name: snap.source_profile_name,
                 entry_count: snap.previous_states.len(),
+                entries,
             });
         }
     }
@@ -521,6 +575,10 @@ pub fn apply_profile(
 
     if any_written {
         notify_shell_assoc_changed();
+    } else if let Some(ref sp) = snapshot_path {
+        // Nothing actually changed (e.g. all targets were UCPD-protected or missing); drop unused snapshot.
+        let _ = std::fs::remove_file(sp);
+        snapshot_path = None;
     }
 
     Ok(BatchApplyReport {
@@ -541,32 +599,79 @@ pub fn rollback_snapshot(
     snapshot_path: &Path,
 ) -> Result<BatchApplyReport, String> {
     let snap = RestoreSnapshot::load_from_file(snapshot_path)?;
-    let mut synthetic = AssocProfile::new(
-        format!("rollback-{}", snap.id),
-        format!("Rollback({})", snap.id),
-    );
-    for (target, entry) in snap.previous_states {
-        if let Some(pid) = entry.prog_id {
-            synthetic.rules.insert(
-                target,
-                AssociationRule {
-                    display_name: entry.display_name.unwrap_or_else(|| pid.clone()),
-                    prog_id: pid,
-                    executable_hint: None,
-                    guard_mode: GuardMode::RecordOnly,
-                    notes: None,
-                },
-            );
+    let mut applied_count = 0usize;
+    let mut skipped_matched_count = 0usize;
+    let mut ucpd_protected_count = 0usize;
+    let mut missing_target_count = 0usize;
+    let mut failed_count = 0usize;
+    let mut any_written = false;
+    let mut items = Vec::with_capacity(snap.previous_states.len());
+
+    for (raw_target, entry) in snap.previous_states {
+        let target = normalize_target(&raw_target);
+        let current = query_current_default(&target).ok().flatten();
+
+        let (expected_prog_id, outcome) = match entry.prog_id {
+            Some(pid) => {
+                if current
+                    .as_deref()
+                    .map(|c| c.eq_ignore_ascii_case(&pid))
+                    .unwrap_or(false)
+                {
+                    (
+                        pid.clone(),
+                        Ok(ApplyOutcome::AlreadyMatched {
+                            assoc: target.clone(),
+                            target_prog_id: pid,
+                        }),
+                    )
+                } else {
+                    let res = apply_association_with_options(env, &target, &pid, false, true);
+                    (pid, res)
+                }
+            }
+            None => {
+                // Previous state was unset: clear UserChoiceLatest / UserChoice so it returns to unset.
+                let res = clear_association(env, &target, false);
+                (String::new(), res)
+            }
+        };
+
+        match &outcome {
+            Ok(ApplyOutcome::Applied { .. }) => {
+                applied_count += 1;
+                any_written = true;
+            }
+            Ok(ApplyOutcome::AlreadyMatched { .. }) => skipped_matched_count += 1,
+            Ok(ApplyOutcome::UcpdProtected { .. })
+            | Ok(ApplyOutcome::UnsupportedHashVersion { .. }) => ucpd_protected_count += 1,
+            Ok(ApplyOutcome::TargetProgIdMissing { .. }) => missing_target_count += 1,
+            Err(_) => failed_count += 1,
         }
+
+        items.push(BatchApplyItem {
+            target,
+            expected_prog_id,
+            previous_prog_id: current,
+            outcome,
+        });
     }
 
-    let opts = ApplyOptions {
-        only_drifted: true,
+    if any_written {
+        notify_shell_assoc_changed();
+    }
+
+    Ok(BatchApplyReport {
+        profile_name: format!("Rollback({})", snap.id),
         dry_run: false,
-        target_filter: None,
-        snapshot_dir: None,
-    };
-    apply_profile(env, &synthetic, &opts)
+        snapshot_path: None,
+        applied_count,
+        skipped_matched_count,
+        ucpd_protected_count,
+        missing_target_count,
+        failed_count,
+        items,
+    })
 }
 
 fn xml_escape(input: &str) -> String {

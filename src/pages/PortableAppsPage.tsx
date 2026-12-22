@@ -2,18 +2,22 @@ import { useEffect, useState } from "react";
 import { FolderOpen, FolderPlus, Plus, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { CustomAppInfo } from "../types";
-import { Button, ConfirmPopover, Modal, toast } from "../components/ui";
+import { Button, ConfirmPopover, Modal, Switch, toast } from "../components/ui";
 
 interface PortableAppsPageProps {
   prefillExtension?: string | null;
+  hasActiveProfile?: boolean;
   onConsumedPrefill?: () => void;
   onRegistered?: () => void;
+  onAppliedAndReturn?: () => void;
 }
 
 export function PortableAppsPage({
   prefillExtension,
+  hasActiveProfile = false,
   onConsumedPrefill,
   onRegistered,
+  onAppliedAndReturn,
 }: PortableAppsPageProps) {
   const [apps, setApps] = useState<CustomAppInfo[]>([]);
   const [loading, setLoading] = useState(false);
@@ -23,6 +27,8 @@ export function PortableAppsPage({
   const [displayName, setDisplayName] = useState("");
   const [extText, setExtText] = useState("");
   const [argsTemplate, setArgsTemplate] = useState('"%1"');
+  const [applyTargetExt, setApplyTargetExt] = useState<string | null>(null);
+  const [applyImmediately, setApplyImmediately] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
   const loadApps = async () => {
@@ -44,6 +50,8 @@ export function PortableAppsPage({
   useEffect(() => {
     if (prefillExtension) {
       setExtText(prefillExtension);
+      setApplyTargetExt(prefillExtension);
+      setApplyImmediately(true);
       setDialogOpen(true);
       onConsumedPrefill?.();
     }
@@ -79,12 +87,37 @@ export function PortableAppsPage({
         args_template: argsTemplate.trim() || null,
         id_suffix: null,
       });
-      toast.success(`已添加「${info.display_name}」`);
+
+      const targetToApply =
+        applyImmediately && applyTargetExt && extensions.includes(applyTargetExt.toLowerCase())
+          ? applyTargetExt
+          : null;
+
       setDialogOpen(false);
       setExePath("");
       setDisplayName("");
       setExtText("");
+      setApplyTargetExt(null);
       await loadApps();
+
+      if (targetToApply) {
+        try {
+          const applied = await api.applySingle(targetToApply, info.prog_id, hasActiveProfile);
+          if (applied.outcome.kind === "applied" && applied.outcome.verified_match) {
+            toast.success(`已添加「${info.display_name}」并设为 ${targetToApply} 默认应用`);
+            onAppliedAndReturn?.();
+            return;
+          } else if (applied.outcome.kind === "ucpd_protected") {
+            toast.warning(`已添加「${info.display_name}」，${targetToApply} 受系统保护需在设置中确认`);
+            onAppliedAndReturn?.();
+            return;
+          }
+        } catch {
+          // fall through to registered toast
+        }
+      }
+
+      toast.success(`已添加「${info.display_name}」`);
       onRegistered?.();
     } catch (err) {
       toast.error(`添加失败：${String(err)}`);
@@ -95,7 +128,7 @@ export function PortableAppsPage({
 
   const handleUnregister = async (app: CustomAppInfo) => {
     try {
-      await api.unregisterCustomApp(app.prog_id, []);
+      await api.unregisterCustomApp(app.prog_id, app.extensions ?? []);
       toast.success(`已移除「${app.display_name}」`);
       await loadApps();
       onRegistered?.();
@@ -113,7 +146,14 @@ export function PortableAppsPage({
             {apps.length > 0 && <span className="das-page-count">{apps.length}</span>}
           </div>
           <div className="das-header-actions">
-            <Button variant="primary" icon={<Plus size={14} />} onClick={() => setDialogOpen(true)}>
+            <Button
+              variant="primary"
+              icon={<Plus size={14} />}
+              onClick={() => {
+                setApplyTargetExt(null);
+                setDialogOpen(true);
+              }}
+            >
               添加程序
             </Button>
           </div>
@@ -125,7 +165,7 @@ export function PortableAppsPage({
           <div className="das-card">
             {apps.length > 0 && (
               <div className="das-list-head das-grid-portable">
-                <span>名称</span>
+                <span>名称与关联后缀</span>
                 <span>程序路径</span>
                 <span style={{ textAlign: "right" }}>操作</span>
               </div>
@@ -146,7 +186,14 @@ export function PortableAppsPage({
                   添加免安装 .exe 程序，使其出现在默认应用候选列表中。
                 </div>
                 <div style={{ marginTop: 8 }}>
-                  <Button variant="soft" size="sm" onClick={() => setDialogOpen(true)}>
+                  <Button
+                    variant="soft"
+                    size="sm"
+                    onClick={() => {
+                      setApplyTargetExt(null);
+                      setDialogOpen(true);
+                    }}
+                  >
                     选择本地 .exe
                   </Button>
                 </div>
@@ -154,9 +201,19 @@ export function PortableAppsPage({
             ) : (
               apps.map((app) => (
                 <div key={app.prog_id} className="das-list-row das-grid-portable">
-                  <div className="das-app-info">
+                  <div className="das-app-info" style={{ gap: 3 }}>
                     <span className="das-app-name">{app.display_name}</span>
-                    <span className="das-app-sub das-mono">{app.prog_id}</span>
+                    {app.extensions && app.extensions.length > 0 ? (
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                        {app.extensions.map((ext) => (
+                          <span key={ext} className="das-pill neutral das-mono">
+                            {ext}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="das-app-sub das-mono">{app.prog_id}</span>
+                    )}
                   </div>
                   <span
                     className="das-mono"
@@ -172,7 +229,7 @@ export function PortableAppsPage({
                   </span>
                   <div className="das-row-ops" style={{ minWidth: 68 }}>
                     <ConfirmPopover
-                      message={`移除「${app.display_name}」的注册记录？`}
+                      message={`移除「${app.display_name}」并清理其扩展名注册？`}
                       confirmLabel="移除"
                       onConfirm={() => handleUnregister(app)}
                     >
@@ -198,7 +255,7 @@ export function PortableAppsPage({
               取消
             </Button>
             <Button variant="primary" loading={submitting} onClick={handleRegister}>
-              添加
+              {applyImmediately && applyTargetExt ? `添加并设为 ${applyTargetExt} 默认` : "添加"}
             </Button>
           </>
         }
@@ -260,6 +317,27 @@ export function PortableAppsPage({
             placeholder='"%1"'
           />
         </div>
+
+        {applyTargetExt && (
+          <label
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              fontSize: 12.5,
+              color: "var(--text-secondary)",
+              cursor: "pointer",
+              paddingTop: 2,
+            }}
+          >
+            <span>添加后立即设为 {applyTargetExt} 默认应用并返回</span>
+            <Switch
+              checked={applyImmediately}
+              onChange={setApplyImmediately}
+              ariaLabel="添加后立即设为默认应用"
+            />
+          </label>
+        )}
       </Modal>
     </>
   );

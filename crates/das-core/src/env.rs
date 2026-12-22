@@ -121,13 +121,21 @@ fn probe_ucpd() -> UcpdStatus {
 
 pub fn probe_system_env() -> Result<SystemEnv, String> {
     let cv_key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
-    let product_name =
+    let raw_product_name =
         query_string(HKEY_LOCAL_MACHINE, cv_key, "ProductName").unwrap_or_else(|_| "Windows".into());
     let display_version =
         query_string(HKEY_LOCAL_MACHINE, cv_key, "DisplayVersion").unwrap_or_default();
     let current_build =
         query_string(HKEY_LOCAL_MACHINE, cv_key, "CurrentBuildNumber").unwrap_or_default();
     let ubr = query_dword(HKEY_LOCAL_MACHINE, cv_key, "UBR").ok();
+
+    // Windows 11 keeps "Windows 10 ..." in CurrentVersion\ProductName for legacy compat.
+    let build_num = current_build.trim().parse::<u32>().unwrap_or(0);
+    let product_name = if build_num >= 22000 && raw_product_name.starts_with("Windows 10") {
+        raw_product_name.replacen("Windows 10", "Windows 11", 1)
+    } else {
+        raw_product_name
+    };
 
     let user_sid = get_current_user_sid()?;
     let machine_id_raw = query_string(

@@ -8,13 +8,16 @@ import type {
   AssocSummary,
   AuditEvent,
   BatchApplyReport,
+  CategoryAppOption,
   CustomAppInfo,
   CustomAppRequest,
   DiffReport,
+  GuardMode,
   ProgIdCandidate,
   SingleApplyResult,
   SnapshotMeta,
   SystemEnv,
+  WatchdogCheckResult,
 } from "./types";
 
 export function isTauriRuntime(): boolean {
@@ -22,6 +25,27 @@ export function isTauriRuntime(): boolean {
 }
 
 // Browser-only realistic fallback dataset so Vite preview & visual inspection work seamlessly outside Tauri.
+function makeMockIcon(bg: string, label: string, fg = "#ffffff"): string {
+  const fontSize = label.length >= 3 ? 9.5 : label.length === 2 ? 11.5 : 13.5;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="${bg}"/><text x="16" y="16.5" fill="${fg}" font-family="Segoe UI,system-ui,sans-serif" font-size="${fontSize}" font-weight="700" text-anchor="middle" dominant-baseline="central">${label}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+const MOCK_ICONS: Record<string, string> = {
+  "mock:word": makeMockIcon("#2B579A", "W"),
+  "mock:excel": makeMockIcon("#217346", "X"),
+  "mock:ppt": makeMockIcon("#C43E1C", "P"),
+  "mock:acrobat": makeMockIcon("#D92D20", "PDF"),
+  "mock:wps": makeMockIcon("#EA580C", "WPS"),
+  "mock:photos": makeMockIcon("#0284C7", "图"),
+  "mock:potplayer": makeMockIcon("#D97706", "▶"),
+  "mock:qqmusic": makeMockIcon("#16A34A", "♪"),
+  "mock:winrar": makeMockIcon("#7C3AED", "ZIP"),
+  "mock:vscode": makeMockIcon("#007ACC", "&lt;/&gt;"),
+  "mock:chrome": makeMockIcon("#2563EB", "◎"),
+  "mock:notepad": makeMockIcon("#475569", "T"),
+};
+
 const MOCK_ENV: SystemEnv = {
   product_name: "Windows 11 Pro",
   display_version: "24H2",
@@ -43,26 +67,81 @@ const mockState = {
   } as AppSettings,
   associations: [
     {
-      target: ".mp4",
-      category: "video",
+      target: ".doc",
+      category: "documents",
       is_protocol: false,
-      likely_ucpd_protected: false,
-      effective_prog_id: "QQMusic.mp4",
-      display_name: "QQ 音乐",
-      executable: "C:\\Program Files\\Tencent\\QQMusic\\QQMusic.exe",
-      resolved_icon: null,
-      deeplink: { kind: "GenericSettings", uri: "ms-settings:defaultapps" },
+      likely_ucpd_protected: true,
+      effective_prog_id: "Word.Document.8",
+      display_name: "Microsoft Word",
+      executable: "C:\\Program Files\\Microsoft Office\\Root\\Office16\\WINWORD.EXE",
+      resolved_icon: "mock:word",
+      deeplink: { kind: { RegisteredAppMachine: "Word.Application.16" }, uri: "ms-settings:defaultapps?registeredAppMachine=Word.Application.16" },
     },
     {
-      target: ".mkv",
-      category: "video",
+      target: ".docx",
+      category: "documents",
+      is_protocol: false,
+      likely_ucpd_protected: true,
+      effective_prog_id: "Word.Document.12",
+      display_name: "Microsoft Word",
+      executable: "C:\\Program Files\\Microsoft Office\\Root\\Office16\\WINWORD.EXE",
+      resolved_icon: "mock:word",
+      deeplink: { kind: { RegisteredAppMachine: "Word.Application.16" }, uri: "ms-settings:defaultapps?registeredAppMachine=Word.Application.16" },
+    },
+    {
+      target: ".xls",
+      category: "documents",
+      is_protocol: false,
+      likely_ucpd_protected: true,
+      effective_prog_id: "Excel.Sheet.8",
+      display_name: "Microsoft Excel",
+      executable: "C:\\Program Files\\Microsoft Office\\Root\\Office16\\EXCEL.EXE",
+      resolved_icon: "mock:excel",
+      deeplink: { kind: { RegisteredAppMachine: "Excel.Application.16" }, uri: "ms-settings:defaultapps?registeredAppMachine=Excel.Application.16" },
+    },
+    {
+      target: ".xlsx",
+      category: "documents",
+      is_protocol: false,
+      likely_ucpd_protected: true,
+      effective_prog_id: "Excel.Sheet.12",
+      display_name: "Microsoft Excel",
+      executable: "C:\\Program Files\\Microsoft Office\\Root\\Office16\\EXCEL.EXE",
+      resolved_icon: "mock:excel",
+      deeplink: { kind: { RegisteredAppMachine: "Excel.Application.16" }, uri: "ms-settings:defaultapps?registeredAppMachine=Excel.Application.16" },
+    },
+    {
+      target: ".csv",
+      category: "documents",
       is_protocol: false,
       likely_ucpd_protected: false,
-      effective_prog_id: "PotPlayerMini64.mkv",
-      display_name: "PotPlayer 专用播放（64 位版）",
-      executable: "C:\\Program Files\\DAUM\\PotPlayer\\PotPlayerMini64.exe",
-      resolved_icon: null,
-      deeplink: { kind: { RegisteredAppMachine: "PotPlayerMini64" }, uri: "ms-settings:defaultapps?registeredAppMachine=PotPlayerMini64" },
+      effective_prog_id: "Excel.CSV",
+      display_name: "Microsoft Excel",
+      executable: "C:\\Program Files\\Microsoft Office\\Root\\Office16\\EXCEL.EXE",
+      resolved_icon: "mock:excel",
+      deeplink: { kind: { RegisteredAppMachine: "Excel.Application.16" }, uri: "ms-settings:defaultapps?registeredAppMachine=Excel.Application.16" },
+    },
+    {
+      target: ".ppt",
+      category: "documents",
+      is_protocol: false,
+      likely_ucpd_protected: true,
+      effective_prog_id: "PowerPoint.Show.8",
+      display_name: "Microsoft PowerPoint",
+      executable: "C:\\Program Files\\Microsoft Office\\Root\\Office16\\POWERPNT.EXE",
+      resolved_icon: "mock:ppt",
+      deeplink: { kind: { RegisteredAppMachine: "PowerPoint.Application.16" }, uri: "ms-settings:defaultapps?registeredAppMachine=PowerPoint.Application.16" },
+    },
+    {
+      target: ".pptx",
+      category: "documents",
+      is_protocol: false,
+      likely_ucpd_protected: true,
+      effective_prog_id: "WPP.PPTX.6",
+      display_name: "WPS Office",
+      executable: "C:\\Program Files\\Kingsoft\\WPS Office\\office6\\wps.exe",
+      resolved_icon: "mock:wps",
+      deeplink: { kind: { RegisteredAppMachine: "WPS Office" }, uri: "ms-settings:defaultapps?registeredAppMachine=WPS%20Office" },
     },
     {
       target: ".pdf",
@@ -72,19 +151,8 @@ const mockState = {
       effective_prog_id: "Acrobat.Document.DC",
       display_name: "Adobe Acrobat DC",
       executable: "C:\\Program Files (x86)\\Adobe\\Acrobat DC\\Acrobat\\Acrobat.exe",
-      resolved_icon: null,
+      resolved_icon: "mock:acrobat",
       deeplink: { kind: { RegisteredAppMachine: "Adobe Acrobat DC" }, uri: "ms-settings:defaultapps?registeredAppMachine=Adobe%20Acrobat%20DC" },
-    },
-    {
-      target: ".png",
-      category: "images",
-      is_protocol: false,
-      likely_ucpd_protected: false,
-      effective_prog_id: "WPS.PIC.png",
-      display_name: "WPS 图片",
-      executable: "C:\\Program Files\\Kingsoft\\WPS Office\\office6\\photolaunch.exe",
-      resolved_icon: null,
-      deeplink: { kind: { RegisteredAppMachine: "WPS Office" }, uri: "ms-settings:defaultapps?registeredAppMachine=WPS%20Office" },
     },
     {
       target: ".txt",
@@ -94,8 +162,107 @@ const mockState = {
       effective_prog_id: "AppX4ztfk9wxr86nxmzzq47px0nh0e58b8fw",
       display_name: "记事本",
       executable: "C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad\\Notepad.exe",
-      resolved_icon: null,
+      resolved_icon: "mock:notepad",
       deeplink: { kind: { RegisteredAumid: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App" }, uri: "ms-settings:defaultapps?registeredAUMID=Microsoft.WindowsNotepad_8wekyb3d8bbwe%21App" },
+    },
+    {
+      target: ".jpg",
+      category: "images",
+      is_protocol: false,
+      likely_ucpd_protected: false,
+      effective_prog_id: "AppX4mntx4h978m1v9gtzv0ewksfd6pmwsre",
+      display_name: "照片查看器",
+      executable: null,
+      resolved_icon: "mock:photos",
+      deeplink: { kind: { RegisteredAumid: "Microsoft.Windows.Photos_8wekyb3d8bbwe!App" }, uri: "ms-settings:defaultapps?registeredAUMID=Microsoft.Windows.Photos_8wekyb3d8bbwe%21App" },
+    },
+    {
+      target: ".jpeg",
+      category: "images",
+      is_protocol: false,
+      likely_ucpd_protected: false,
+      effective_prog_id: "AppX4mntx4h978m1v9gtzv0ewksfd6pmwsre",
+      display_name: "照片查看器",
+      executable: null,
+      resolved_icon: "mock:photos",
+      deeplink: { kind: { RegisteredAumid: "Microsoft.Windows.Photos_8wekyb3d8bbwe!App" }, uri: "ms-settings:defaultapps?registeredAUMID=Microsoft.Windows.Photos_8wekyb3d8bbwe%21App" },
+    },
+    {
+      target: ".webp",
+      category: "images",
+      is_protocol: false,
+      likely_ucpd_protected: false,
+      effective_prog_id: "AppX4mntx4h978m1v9gtzv0ewksfd6pmwsre",
+      display_name: "照片查看器",
+      executable: null,
+      resolved_icon: "mock:photos",
+      deeplink: { kind: { RegisteredAumid: "Microsoft.Windows.Photos_8wekyb3d8bbwe!App" }, uri: "ms-settings:defaultapps?registeredAUMID=Microsoft.Windows.Photos_8wekyb3d8bbwe%21App" },
+    },
+    {
+      target: ".gif",
+      category: "images",
+      is_protocol: false,
+      likely_ucpd_protected: false,
+      effective_prog_id: "AppX4mntx4h978m1v9gtzv0ewksfd6pmwsre",
+      display_name: "照片查看器",
+      executable: null,
+      resolved_icon: "mock:photos",
+      deeplink: { kind: { RegisteredAumid: "Microsoft.Windows.Photos_8wekyb3d8bbwe!App" }, uri: "ms-settings:defaultapps?registeredAUMID=Microsoft.Windows.Photos_8wekyb3d8bbwe%21App" },
+    },
+    {
+      target: ".png",
+      category: "images",
+      is_protocol: false,
+      likely_ucpd_protected: false,
+      effective_prog_id: "WPS.PIC.png",
+      display_name: "WPS 图片",
+      executable: "C:\\Program Files\\Kingsoft\\WPS Office\\office6\\photolaunch.exe",
+      resolved_icon: "mock:wps",
+      deeplink: { kind: { RegisteredAppMachine: "WPS Office" }, uri: "ms-settings:defaultapps?registeredAppMachine=WPS%20Office" },
+    },
+    {
+      target: ".mp4",
+      category: "video",
+      is_protocol: false,
+      likely_ucpd_protected: false,
+      effective_prog_id: "QQMusic.mp4",
+      display_name: "QQ 音乐",
+      executable: "C:\\Program Files\\Tencent\\QQMusic\\QQMusic.exe",
+      resolved_icon: "mock:qqmusic",
+      deeplink: { kind: "GenericSettings", uri: "ms-settings:defaultapps" },
+    },
+    {
+      target: ".mkv",
+      category: "video",
+      is_protocol: false,
+      likely_ucpd_protected: false,
+      effective_prog_id: "PotPlayerMini64.mkv",
+      display_name: "PotPlayer",
+      executable: "C:\\Program Files\\DAUM\\PotPlayer\\PotPlayerMini64.exe",
+      resolved_icon: "mock:potplayer",
+      deeplink: { kind: { RegisteredAppMachine: "PotPlayerMini64" }, uri: "ms-settings:defaultapps?registeredAppMachine=PotPlayerMini64" },
+    },
+    {
+      target: ".avi",
+      category: "video",
+      is_protocol: false,
+      likely_ucpd_protected: false,
+      effective_prog_id: "PotPlayerMini64.avi",
+      display_name: "PotPlayer",
+      executable: "C:\\Program Files\\DAUM\\PotPlayer\\PotPlayerMini64.exe",
+      resolved_icon: "mock:potplayer",
+      deeplink: { kind: { RegisteredAppMachine: "PotPlayerMini64" }, uri: "ms-settings:defaultapps?registeredAppMachine=PotPlayerMini64" },
+    },
+    {
+      target: ".mov",
+      category: "video",
+      is_protocol: false,
+      likely_ucpd_protected: false,
+      effective_prog_id: "PotPlayerMini64.mov",
+      display_name: "PotPlayer",
+      executable: "C:\\Program Files\\DAUM\\PotPlayer\\PotPlayerMini64.exe",
+      resolved_icon: "mock:potplayer",
+      deeplink: { kind: { RegisteredAppMachine: "PotPlayerMini64" }, uri: "ms-settings:defaultapps?registeredAppMachine=PotPlayerMini64" },
     },
     {
       target: ".zip",
@@ -103,21 +270,32 @@ const mockState = {
       is_protocol: false,
       likely_ucpd_protected: false,
       effective_prog_id: "WinRAR.ZIP",
-      display_name: "WinRAR 压缩文件管理器",
+      display_name: "WinRAR",
       executable: "C:\\Program Files\\WinRAR\\WinRAR.exe",
-      resolved_icon: null,
+      resolved_icon: "mock:winrar",
       deeplink: { kind: { RegisteredAppMachine: "WinRAR" }, uri: "ms-settings:defaultapps?registeredAppMachine=WinRAR" },
     },
     {
-      target: "https",
-      category: "web_protocols",
-      is_protocol: true,
-      likely_ucpd_protected: true,
-      effective_prog_id: "ChromeHTML",
-      display_name: "Google Chrome",
-      executable: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-      resolved_icon: null,
-      deeplink: { kind: { RegisteredAppMachine: "Google Chrome" }, uri: "ms-settings:defaultapps?registeredAppMachine=Google%20Chrome" },
+      target: ".rar",
+      category: "archives",
+      is_protocol: false,
+      likely_ucpd_protected: false,
+      effective_prog_id: "WinRAR",
+      display_name: "WinRAR",
+      executable: "C:\\Program Files\\WinRAR\\WinRAR.exe",
+      resolved_icon: "mock:winrar",
+      deeplink: { kind: { RegisteredAppMachine: "WinRAR" }, uri: "ms-settings:defaultapps?registeredAppMachine=WinRAR" },
+    },
+    {
+      target: ".7z",
+      category: "archives",
+      is_protocol: false,
+      likely_ucpd_protected: false,
+      effective_prog_id: "WinRAR.7Z",
+      display_name: "WinRAR",
+      executable: "C:\\Program Files\\WinRAR\\WinRAR.exe",
+      resolved_icon: "mock:winrar",
+      deeplink: { kind: { RegisteredAppMachine: "WinRAR" }, uri: "ms-settings:defaultapps?registeredAppMachine=WinRAR" },
     },
     {
       target: ".json",
@@ -127,61 +305,98 @@ const mockState = {
       effective_prog_id: "VSCode.json",
       display_name: "Visual Studio Code",
       executable: "C:\\Users\\demo\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe",
-      resolved_icon: null,
+      resolved_icon: "mock:vscode",
       deeplink: { kind: "GenericSettings", uri: "ms-settings:defaultapps" },
+    },
+    {
+      target: ".ts",
+      category: "code",
+      is_protocol: false,
+      likely_ucpd_protected: false,
+      effective_prog_id: "VSCode.ts",
+      display_name: "Visual Studio Code",
+      executable: "C:\\Users\\demo\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe",
+      resolved_icon: "mock:vscode",
+      deeplink: { kind: "GenericSettings", uri: "ms-settings:defaultapps" },
+    },
+    {
+      target: ".py",
+      category: "code",
+      is_protocol: false,
+      likely_ucpd_protected: false,
+      effective_prog_id: "VSCode.py",
+      display_name: "Visual Studio Code",
+      executable: "C:\\Users\\demo\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe",
+      resolved_icon: "mock:vscode",
+      deeplink: { kind: "GenericSettings", uri: "ms-settings:defaultapps" },
+    },
+    {
+      target: ".html",
+      category: "web_protocols",
+      is_protocol: false,
+      likely_ucpd_protected: false,
+      effective_prog_id: "ChromeHTML",
+      display_name: "Google Chrome",
+      executable: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      resolved_icon: "mock:chrome",
+      deeplink: { kind: { RegisteredAppMachine: "Google Chrome" }, uri: "ms-settings:defaultapps?registeredAppMachine=Google%20Chrome" },
+    },
+    {
+      target: "http",
+      category: "web_protocols",
+      is_protocol: true,
+      likely_ucpd_protected: true,
+      effective_prog_id: "ChromeHTML",
+      display_name: "Google Chrome",
+      executable: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      resolved_icon: "mock:chrome",
+      deeplink: { kind: { RegisteredAppMachine: "Google Chrome" }, uri: "ms-settings:defaultapps?registeredAppMachine=Google%20Chrome" },
+    },
+    {
+      target: "https",
+      category: "web_protocols",
+      is_protocol: true,
+      likely_ucpd_protected: true,
+      effective_prog_id: "ChromeHTML",
+      display_name: "Google Chrome",
+      executable: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      resolved_icon: "mock:chrome",
+      deeplink: { kind: { RegisteredAppMachine: "Google Chrome" }, uri: "ms-settings:defaultapps?registeredAppMachine=Google%20Chrome" },
     },
   ] as AssocSummary[],
   profiles: [
     {
       schema_version: 1,
       id: "profile-work-default",
-      name: "日常主力配置",
-      description: "防国产软件抢占播放器、看图与压缩包关联",
+      name: "日常办公",
+      description: "保护 Office 文档、看图、视频播放与压缩包默认关联",
       created_at: "2026-12-22T09:10:00Z",
       updated_at: "2026-12-22T11:20:00Z",
       rules: {
-        ".mp4": {
-          prog_id: "PotPlayerMini64.mp4",
-          display_name: "PotPlayer 专用播放（64 位版）",
-          executable_hint: "PotPlayerMini64.exe",
-          guard_mode: "notify",
-        },
-        ".mkv": {
-          prog_id: "PotPlayerMini64.mkv",
-          display_name: "PotPlayer 专用播放（64 位版）",
-          executable_hint: "PotPlayerMini64.exe",
-          guard_mode: "auto_restore",
-        },
-        ".png": {
-          prog_id: "AppX4mntx4h978m1v9gtzv0ewksfd6pmwsre",
-          display_name: "照片查看器",
-          executable_hint: null,
-          guard_mode: "notify",
-        },
-        ".pdf": {
-          prog_id: "Acrobat.Document.DC",
-          display_name: "Adobe Acrobat DC",
-          executable_hint: "Acrobat.exe",
-          guard_mode: "notify",
-        },
-        ".zip": {
-          prog_id: "WinRAR.ZIP",
-          display_name: "WinRAR 压缩文件管理器",
-          executable_hint: "WinRAR.exe",
-          guard_mode: "notify",
-        },
-        ".json": {
-          prog_id: "VSCode.json",
-          display_name: "Visual Studio Code",
-          executable_hint: "Code.exe",
-          guard_mode: "notify",
-        },
-        https: {
-          prog_id: "ChromeHTML",
-          display_name: "Google Chrome",
-          executable_hint: "chrome.exe",
-          guard_mode: "notify",
-        },
+        ".doc": { prog_id: "Word.Document.8", display_name: "Microsoft Word", executable_hint: "WINWORD.EXE", guard_mode: "notify" },
+        ".docx": { prog_id: "Word.Document.12", display_name: "Microsoft Word", executable_hint: "WINWORD.EXE", guard_mode: "notify" },
+        ".xls": { prog_id: "Excel.Sheet.8", display_name: "Microsoft Excel", executable_hint: "EXCEL.EXE", guard_mode: "notify" },
+        ".xlsx": { prog_id: "Excel.Sheet.12", display_name: "Microsoft Excel", executable_hint: "EXCEL.EXE", guard_mode: "notify" },
+        ".csv": { prog_id: "Excel.CSV", display_name: "Microsoft Excel", executable_hint: "EXCEL.EXE", guard_mode: "notify" },
+        ".ppt": { prog_id: "PowerPoint.Show.8", display_name: "Microsoft PowerPoint", executable_hint: "POWERPNT.EXE", guard_mode: "notify" },
+        ".pptx": { prog_id: "PowerPoint.Show.12", display_name: "Microsoft PowerPoint", executable_hint: "POWERPNT.EXE", guard_mode: "notify" },
+        ".pdf": { prog_id: "Acrobat.Document.DC", display_name: "Adobe Acrobat DC", executable_hint: "Acrobat.exe", guard_mode: "notify" },
+        ".png": { prog_id: "AppX4mntx4h978m1v9gtzv0ewksfd6pmwsre", display_name: "照片查看器", executable_hint: null, guard_mode: "notify" },
+        ".jpg": { prog_id: "AppX4mntx4h978m1v9gtzv0ewksfd6pmwsre", display_name: "照片查看器", executable_hint: null, guard_mode: "notify" },
+        ".jpeg": { prog_id: "AppX4mntx4h978m1v9gtzv0ewksfd6pmwsre", display_name: "照片查看器", executable_hint: null, guard_mode: "notify" },
+        ".webp": { prog_id: "AppX4mntx4h978m1v9gtzv0ewksfd6pmwsre", display_name: "照片查看器", executable_hint: null, guard_mode: "notify" },
+        ".gif": { prog_id: "AppX4mntx4h978m1v9gtzv0ewksfd6pmwsre", display_name: "照片查看器", executable_hint: null, guard_mode: "notify" },
+        ".mp4": { prog_id: "PotPlayerMini64.mp4", display_name: "PotPlayer", executable_hint: "PotPlayerMini64.exe", guard_mode: "auto_restore" },
+        ".mkv": { prog_id: "PotPlayerMini64.mkv", display_name: "PotPlayer", executable_hint: "PotPlayerMini64.exe", guard_mode: "auto_restore" },
+        ".avi": { prog_id: "PotPlayerMini64.avi", display_name: "PotPlayer", executable_hint: "PotPlayerMini64.exe", guard_mode: "auto_restore" },
+        ".mov": { prog_id: "PotPlayerMini64.mov", display_name: "PotPlayer", executable_hint: "PotPlayerMini64.exe", guard_mode: "auto_restore" },
+        ".zip": { prog_id: "WinRAR.ZIP", display_name: "WinRAR", executable_hint: "WinRAR.exe", guard_mode: "notify" },
+        ".rar": { prog_id: "WinRAR", display_name: "WinRAR", executable_hint: "WinRAR.exe", guard_mode: "notify" },
+        ".7z": { prog_id: "WinRAR.7Z", display_name: "WinRAR", executable_hint: "WinRAR.exe", guard_mode: "notify" },
+        ".json": { prog_id: "VSCode.json", display_name: "Visual Studio Code", executable_hint: "Code.exe", guard_mode: "notify" },
+        ".ts": { prog_id: "VSCode.ts", display_name: "Visual Studio Code", executable_hint: "Code.exe", guard_mode: "notify" },
+        ".py": { prog_id: "VSCode.py", display_name: "Visual Studio Code", executable_hint: "Code.exe", guard_mode: "notify" },
+        https: { prog_id: "ChromeHTML", display_name: "Google Chrome", executable_hint: "chrome.exe", guard_mode: "notify" },
       },
     },
   ] as AssocProfile[],
@@ -193,8 +408,13 @@ const mockState = {
       reason: "一键应用配置「日常主力配置」前的自动备份",
       source_profile_name: "日常主力配置",
       entry_count: 2,
+      entries: [
+        { target: ".mp4", prog_id: "QQMusic.mp4", display_name: "QQ 音乐" },
+        { target: ".png", prog_id: "WPS.PIC.png", display_name: "WPS 图片" },
+      ],
     },
   ] as SnapshotMeta[],
+  snoozeSecs: 0,
   customApps: [] as CustomAppInfo[],
   audit: [
     {
@@ -275,8 +495,120 @@ export const api = {
     return invoke<ProgIdCandidate[]>("get_candidates", { target });
   },
 
+  async getCategoryCandidates(targets: string[]): Promise<CategoryAppOption[]> {
+    if (!isTauriRuntime()) {
+      const hasDocs = targets.some((t) => [".doc", ".docx", ".pdf", ".txt"].includes(t));
+      if (hasDocs) {
+        return [
+          {
+            app_key: "exe:wps.exe",
+            display_name: "WPS Office",
+            executable: "C:\\Program Files\\Kingsoft\\WPS Office\\office6\\wps.exe",
+            resolved_icon: "mock:wps",
+            is_uwp: false,
+            is_custom: false,
+            target_prog_ids: {
+              ".doc": "WPS.Doc.6",
+              ".docx": "WPS.Docx.6",
+              ".xlsx": "ET.Xlsx.6",
+              ".pptx": "WPP.PPTX.6",
+              ".pdf": "KWPS.PDF.9",
+            },
+            already_current_targets: [".pptx"],
+            ucpd_targets: [".pdf", ".doc", ".docx", ".xlsx", ".pptx"],
+          },
+          {
+            app_key: "exe:winword.exe",
+            display_name: "Microsoft Word",
+            executable: "C:\\Program Files\\Microsoft Office\\Root\\Office16\\WINWORD.EXE",
+            resolved_icon: "mock:word",
+            is_uwp: false,
+            is_custom: false,
+            target_prog_ids: {
+              ".doc": "Word.Document.8",
+              ".docx": "Word.Document.12",
+              ".rtf": "Word.RTF.8",
+            },
+            already_current_targets: [".doc", ".docx"],
+            ucpd_targets: [".doc", ".docx"],
+          },
+          {
+            app_key: "exe:acrobat.exe",
+            display_name: "Adobe Acrobat DC",
+            executable: "C:\\Program Files (x86)\\Adobe\\Acrobat DC\\Acrobat\\Acrobat.exe",
+            resolved_icon: "mock:acrobat",
+            is_uwp: false,
+            is_custom: false,
+            target_prog_ids: { ".pdf": "Acrobat.Document.DC" },
+            already_current_targets: [".pdf"],
+            ucpd_targets: [".pdf"],
+          },
+        ];
+      }
+      return [
+        {
+          app_key: "exe:potplayer.exe",
+          display_name: "PotPlayer",
+          executable: "C:\\Program Files\\DAUM\\PotPlayer\\PotPlayerMini64.exe",
+          resolved_icon: "mock:potplayer",
+          is_uwp: false,
+          is_custom: false,
+          target_prog_ids: { ".mp4": "PotPlayerMini64.mp4", ".mkv": "PotPlayerMini64.mkv", ".avi": "PotPlayerMini64.avi", ".mov": "PotPlayerMini64.mov" },
+          already_current_targets: [".mkv", ".avi", ".mov"],
+          ucpd_targets: [],
+        },
+      ];
+    }
+    return invoke<CategoryAppOption[]>("get_category_candidates", { targets });
+  },
+
+  async applyCategoryBatch(
+    label: string,
+    mappings: Record<string, string>,
+    alsoUpdateActiveProfile: boolean
+  ): Promise<BatchApplyReport> {
+    if (!isTauriRuntime()) {
+      let applied = 0;
+      let skipped = 0;
+      for (const [target, progId] of Object.entries(mappings)) {
+        const cur = mockState.associations.find((a) => a.target === target);
+        if (cur) {
+          if (cur.effective_prog_id === progId) {
+            skipped++;
+          } else {
+            cur.effective_prog_id = progId;
+            applied++;
+          }
+        }
+      }
+      return {
+        profile_name: label,
+        dry_run: false,
+        snapshot_path: "mock-batch-snapshot.json",
+        applied_count: applied,
+        skipped_matched_count: skipped,
+        ucpd_protected_count: 0,
+        missing_target_count: 0,
+        failed_count: 0,
+        items: [],
+      };
+    }
+    return invoke<BatchApplyReport>("apply_category_batch", {
+      label,
+      mappings,
+      alsoUpdateActiveProfile,
+    });
+  },
+
   async getIconsBatch(specs: string[]): Promise<Record<string, string>> {
-    if (!isTauriRuntime() || specs.length === 0) return {};
+    if (!isTauriRuntime()) {
+      const out: Record<string, string> = {};
+      for (const s of specs) {
+        if (MOCK_ICONS[s]) out[s] = MOCK_ICONS[s];
+      }
+      return out;
+    }
+    if (specs.length === 0) return {};
     return invoke<Record<string, string>>("get_icons_batch", { specs });
   },
 
@@ -330,6 +662,14 @@ export const api = {
     return invoke<AssocProfile[]>("list_profiles");
   },
 
+  async saveProfile(profile: AssocProfile): Promise<AssocProfile> {
+    if (!isTauriRuntime()) {
+      mockState.profiles.unshift(profile);
+      return profile;
+    }
+    return invoke<AssocProfile>("save_profile", { profile });
+  },
+
   async captureProfile(
     name: string,
     description: string,
@@ -362,6 +702,60 @@ export const api = {
       return prof;
     }
     return invoke<AssocProfile>("capture_profile", { name, description, targets, setActive });
+  },
+
+  async mergeCaptureIntoProfile(profileId: string, targets: string[]): Promise<AssocProfile> {
+    if (!isTauriRuntime()) {
+      const p = mockState.profiles.find((x) => x.id === profileId)!;
+      for (const a of mockState.associations) {
+        if ((targets.length === 0 || targets.includes(a.target)) && a.effective_prog_id) {
+          const prev = p.rules[a.target];
+          p.rules[a.target] = {
+            prog_id: a.effective_prog_id,
+            display_name: a.display_name ?? a.effective_prog_id,
+            executable_hint: null,
+            guard_mode: prev?.guard_mode ?? "notify",
+          };
+        }
+      }
+      return structuredClone(p);
+    }
+    return invoke<AssocProfile>("merge_capture_into_profile", { profileId, targets });
+  },
+
+  async updateProfileMeta(
+    id: string,
+    name: string,
+    description: string
+  ): Promise<AssocProfile> {
+    if (!isTauriRuntime()) {
+      const p = mockState.profiles.find((x) => x.id === id)!;
+      p.name = name;
+      p.description = description;
+      return structuredClone(p);
+    }
+    return invoke<AssocProfile>("update_profile_meta", { id, name, description });
+  },
+
+  async batchUpdateGuardMode(
+    profileId: string,
+    guardMode: GuardMode,
+    targets?: string[]
+  ): Promise<AssocProfile> {
+    if (!isTauriRuntime()) {
+      const p = mockState.profiles.find((x) => x.id === profileId)!;
+      for (const [t, r] of Object.entries(p.rules)) {
+        if (!targets || targets.includes(t)) {
+          r.guard_mode = guardMode;
+        }
+      }
+      return structuredClone(p);
+    }
+    return invoke<AssocProfile>("batch_update_guard_mode", {
+      profileId,
+      guardMode,
+      targets: targets ?? null,
+    });
   },
 
   async upsertRuleInProfile(
@@ -537,9 +931,36 @@ export const api = {
     return invoke<void>("clear_audit_log");
   },
 
-  async triggerWatchdogCheckNow(): Promise<void> {
-    if (!isTauriRuntime()) return;
-    return invoke<void>("trigger_watchdog_check_now");
+  async snoozeWatchdog(minutes: number): Promise<number> {
+    if (!isTauriRuntime()) {
+      mockState.snoozeSecs = minutes * 60;
+      return mockState.snoozeSecs;
+    }
+    return invoke<number>("snooze_watchdog", { minutes });
+  },
+
+  async getWatchdogSnoozeRemaining(): Promise<number> {
+    if (!isTauriRuntime()) return mockState.snoozeSecs;
+    return invoke<number>("get_watchdog_snooze_remaining");
+  },
+
+  async triggerWatchdogCheckNow(): Promise<WatchdogCheckResult> {
+    if (!isTauriRuntime()) {
+      const active = mockState.profiles.find(
+        (p) => p.id === mockState.settings.active_profile_id
+      );
+      return {
+        has_active_profile: Boolean(active),
+        profile_name: active?.name ?? null,
+        matched_count: active ? Object.keys(active.rules).length : 0,
+        abnormal_count: 0,
+        auto_restored_count: 0,
+        recorded_only_count: 0,
+        ucpd_blocked_count: 0,
+        snoozed: mockState.snoozeSecs > 0,
+      };
+    }
+    return invoke<WatchdogCheckResult>("trigger_watchdog_check_now");
   },
 
   async pickFile(title: string, extensions: string[]): Promise<string | null> {
@@ -564,5 +985,10 @@ export const api = {
   async onBackendStateChanged(cb: () => void): Promise<() => void> {
     if (!isTauriRuntime()) return () => {};
     return listen("latch://state-changed", () => cb());
+  },
+
+  async onWindowFocused(cb: () => void): Promise<() => void> {
+    if (!isTauriRuntime()) return () => {};
+    return listen("latch://window-focused", () => cb());
   },
 };

@@ -29,6 +29,8 @@ pub struct CustomAppInfo {
     pub exe_path: String,
     pub command: String,
     pub default_icon: String,
+    #[serde(default)]
+    pub extensions: Vec<String>,
 }
 
 fn sanitize_prog_id_suffix(raw: &str) -> String {
@@ -113,16 +115,21 @@ pub fn register_custom_app(req: &CustomAppRequest) -> Result<CustomAppInfo, Stri
         .set_string("", &command)
         .map_err(|e| format!("set command: {e}"))?;
 
+    let mut normalized_exts: Vec<String> = Vec::new();
     for ext in &req.extensions {
         let ext_norm = ext.trim().to_lowercase();
         if !ext_norm.starts_with('.') {
             continue;
+        }
+        if !normalized_exts.contains(&ext_norm) {
+            normalized_exts.push(ext_norm.clone());
         }
         let owp = format!(r"Software\Classes\{ext_norm}\OpenWithProgids");
         if let Ok(k) = RegKey::create_write(HKEY_CURRENT_USER, &owp) {
             let _ = k.set_string(&prog_id, "");
         }
     }
+    let _ = root.set_string("DASExtensions", &normalized_exts.join(";"));
 
     notify_shell_assoc_changed();
 
@@ -132,6 +139,7 @@ pub fn register_custom_app(req: &CustomAppRequest) -> Result<CustomAppInfo, Stri
         exe_path: req.exe_path.clone(),
         command,
         default_icon,
+        extensions: normalized_exts,
     })
 }
 
@@ -152,12 +160,19 @@ pub fn list_custom_apps() -> Vec<CustomAppInfo> {
             .unwrap_or_default();
         let default_icon = query_string(HKEY_CURRENT_USER, &format!(r"{base}\DefaultIcon"), "")
             .unwrap_or_default();
+        let extensions = query_string(HKEY_CURRENT_USER, &base, "DASExtensions")
+            .unwrap_or_default()
+            .split(';')
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| s.starts_with('.'))
+            .collect();
         apps.push(CustomAppInfo {
             prog_id: sub,
             display_name,
             exe_path,
             command,
             default_icon,
+            extensions,
         });
     }
     apps.sort_by(|a, b| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()));
@@ -171,15 +186,25 @@ pub fn unregister_custom_app(prog_id: &str, extensions: &[String]) -> Result<(),
         ));
     }
 
-    delete_tree(HKEY_CURRENT_USER, &format!(r"Software\Classes\{prog_id}"))
+    let base = format!(r"Software\Classes\{prog_id}");
+    let mut all_exts: Vec<String> = query_string(HKEY_CURRENT_USER, &base, "DASExtensions")
+        .unwrap_or_default()
+        .split(';')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| s.starts_with('.'))
+        .collect();
+    for ext in extensions {
+        let ext_norm = ext.trim().to_lowercase();
+        if ext_norm.starts_with('.') && !all_exts.contains(&ext_norm) {
+            all_exts.push(ext_norm);
+        }
+    }
+
+    delete_tree(HKEY_CURRENT_USER, &base)
         .map_err(|e| format!("Failed removing Software\\Classes\\{prog_id}: {e}"))?;
 
     let wide_prog = to_wide_null(prog_id);
-    for ext in extensions {
-        let ext_norm = ext.trim().to_lowercase();
-        if !ext_norm.starts_with('.') {
-            continue;
-        }
+    for ext_norm in all_exts {
         let owp = format!(r"Software\Classes\{ext_norm}\OpenWithProgids");
         if let Ok(k) = RegKey::open_write(HKEY_CURRENT_USER, &owp) {
             unsafe {

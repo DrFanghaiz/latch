@@ -5,7 +5,7 @@
 use das_core::applier::{apply_association, notify_shell_assoc_changed, ApplyOutcome};
 use das_core::assoc::{list_prog_id_candidates, query_current_default, RegisteredAppIndex};
 use das_core::catalog::{
-    build_summary, discover_user_configured_targets, scan_curated, AssocCategory,
+    build_summary, discover_user_configured_targets, scan_curated, scan_targets, AssocCategory,
 };
 use das_core::custom_app::{
     list_custom_apps, register_custom_app, unregister_custom_app, CustomAppRequest,
@@ -64,11 +64,11 @@ fn cmd_scan(args: &[String]) -> Result<(), String> {
     };
 
     let items = if all_user {
-        discover_user_configured_targets()
+        let user_targets: Vec<String> = discover_user_configured_targets()
             .into_iter()
-            .map(|t| build_summary(&t))
-            .filter(|s| cat_filter.map(|c| s.category == c).unwrap_or(true))
-            .collect()
+            .filter(|t| cat_filter.map(|c| das_core::catalog::categorize_target(t) == c).unwrap_or(true))
+            .collect();
+        scan_targets(&user_targets)
     } else {
         scan_curated(cat_filter)
     };
