@@ -1,0 +1,42 @@
+name: Bug 反馈 / Bug Report
+description: 反馈程序崩溃、切换失败、守护异常或界面显示问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 简明描述发生了什么，以及你预期的正常行为。
+    validations:
+      required: true
+  - type: input
+    id: latch-version
+    attributes:
+      label: Latch 版本
+      placeholder: "例如：v0.1.0（便携版 / NSIS 安装版）"
+    validations:
+      required: true
+  - type: input
+    id: windows-env
+    attributes:
+      label: Windows 版本与写入模式
+      description: 可在 Latch「设置 → 系统」中查看（请勿粘贴个人 SID 或 MachineId）
+      placeholder: "例如：Windows 11 Pro 24H2 (26100.xxxx) / V1 / UCPD 已启用"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开 Latch，点击扩展名（如 .docx / .mp4）...
+        2. 选择目标应用...
+        3. 观察到的现象或错误提示...
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充信息 / 截图（可选）
+      description: 涉及的第三方软件名称、截图或守护日志文字。
