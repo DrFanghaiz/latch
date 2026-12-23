@@ -1,34 +1,53 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  FileUp,
   FolderPlus,
   History,
-  LayoutGrid,
-  Monitor,
-  Moon,
+  Layers,
+  RefreshCw,
+  Search,
   Settings,
-  ShieldCheck,
-  Sun,
+  X,
 } from "lucide-react";
-import { api } from "./api";
-import type {
-  AppSettings,
-  AssocProfile,
-  AssocSummary,
-  BatchApplyReport,
-  DiffReport,
-  SystemEnv,
+import { api, isTauriRuntime } from "./api";
+import { useI18n } from "./i18n";
+import {
+  allRecommendedTargets,
+  buildPresetProfile,
+  PRESET_LIST,
+  PRESET_TEMPLATES,
+  recommendForPreset,
+  type PresetKey,
+} from "./recommended";
+import {
+  type AppSettings,
+  type AssocCategory,
+  type AssocProfile,
+  type AssociationRule,
+  type AssocSummary,
+  type BatchApplyReport,
+  type CategoryAppOption,
+  type DiffItem,
+  type DiffReport,
+  type GuardMode,
+  type SystemEnv,
 } from "./types";
-import { Toaster, toast } from "./components/ui";
-import { CandidateDrawer } from "./components/CandidateDrawer";
-import { DefaultsPage } from "./pages/DefaultsPage";
-import { ProfilesPage } from "./pages/ProfilesPage";
-import { SnapshotsPage } from "./pages/SnapshotsPage";
-import { PortableAppsPage } from "./pages/PortableAppsPage";
-import { SettingsPage } from "./pages/SettingsPage";
+import { Button, Modal, SegmentedControl, Switch, Toaster, toast } from "./components/ui";
+import { ProfilePopover } from "./components/ProfilePopover";
+import { InterceptionStage } from "./components/InterceptionStage";
+import { LatchLedger, type LatchFilter } from "./components/LatchLedger";
+import { LatchInspector } from "./components/LatchInspector";
+import { AppActionsSheet, type AppGroupRef } from "./components/AppActionsSheet";
+import { ApplyPreviewModal } from "./components/ApplyPreviewModal";
+import { MissingAppsModal } from "./components/MissingAppsModal";
+import { ImportMergeModal } from "./components/ImportMergeModal";
+import { CleanupSheet } from "./components/CleanupSheet";
+import { CategoryBatchSheet } from "./components/CategoryBatchSheet";
+import { RecordsSheet } from "./components/RecordsSheet";
+import { PortableSheet } from "./components/PortableSheet";
+import { SettingsSheet } from "./components/SettingsSheet";
 
-type NavKey = "defaults" | "profiles" | "snapshots" | "portable" | "settings";
 export type ThemeMode = "system" | "light" | "dark";
-
 const THEME_STORAGE_KEY = "latch-theme-mode";
 
 function readStoredTheme(): ThemeMode {
@@ -42,7 +61,7 @@ function readStoredTheme(): ThemeMode {
 }
 
 export default function App() {
-  const [nav, setNav] = useState<NavKey>("defaults");
+  const { tr, categoryLabel } = useI18n();
   const [themeMode, setThemeMode] = useState<ThemeMode>(readStoredTheme);
   const [env, setEnv] = useState<SystemEnv | null>(null);
   const [settings, setSettings] = useState<AppSettings>({
@@ -50,6 +69,7 @@ export default function App() {
     close_to_tray: true,
     watchdog_enabled: true,
     autostart_enabled: false,
+    popup_alert_enabled: true,
   });
   const [snoozeSecs, setSnoozeSecs] = useState(0);
   const [stateVersion, setStateVersion] = useState(0);
@@ -61,12 +81,62 @@ export default function App() {
 
   const [profiles, setProfiles] = useState<AssocProfile[]>([]);
   const [activeDiff, setActiveDiff] = useState<DiffReport | null>(null);
-  const [restoringAll, setRestoringAll] = useState(false);
-  const [pendingProfileReport, setPendingProfileReport] = useState<BatchApplyReport | null>(null);
-  const [captureRequestSeq, setCaptureRequestSeq] = useState(0);
 
-  const [drawerTarget, setDrawerTarget] = useState<string | null>(null);
+  // Canvas filters & selection
+  const [selectedCat, setSelectedCat] = useState<AssocCategory | "all">("all");
+  const [latchFilter, setLatchFilter] = useState<LatchFilter>("all");
+  const [search, setSearch] = useState("");
+  const [inspectorTarget, setInspectorTarget] = useState<string | null>(null);
+  const [selectedApp, setSelectedApp] = useState<AppGroupRef | null>(null);
+
+  // Recovery states
+  const [applyPreviewOpen, setApplyPreviewOpen] = useState(false);
+  const [missingWizardOpen, setMissingWizardOpen] = useState(false);
+  const [restoringAll, setRestoringAll] = useState(false);
+  const [restoringOne, setRestoringOne] = useState<string | null>(null);
+  const [ucpdReport, setUcpdReport] = useState<BatchApplyReport | null>(null);
+
+  // Drag & drop file overlay state
+  const [dragPaths, setDragPaths] = useState<string[] | null>(null);
+
+  // Secondary tool sheets
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [recordsOpen, setRecordsOpen] = useState(false);
+  const [portableOpen, setPortableOpen] = useState(false);
   const [portablePrefillExt, setPortablePrefillExt] = useState<string | null>(null);
+  const [portablePrefillExe, setPortablePrefillExe] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+
+  // Import & merge preview modal
+  const [importPreviewPath, setImportPreviewPath] = useState<string | null>(null);
+  const [importPreviewProfile, setImportPreviewProfile] = useState<AssocProfile | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+
+  // Profile modals (Capture, Built-in Preset Preview, Rename, Delete)
+  const [captureOpen, setCaptureOpen] = useState(false);
+  const [captureMode, setCaptureMode] = useState<"update" | "new">("new");
+  const [captureScope, setCaptureScope] = useState<"all" | "category">("all");
+  const [captureSetActive, setCaptureSetActive] = useState(true);
+  const [captureName, setCaptureName] = useState("日常配置");
+  const [captureDesc, setCaptureDesc] = useState("");
+  const [capturing, setCapturing] = useState(false);
+
+  const [presetOpen, setPresetOpen] = useState(false);
+  const [presetKey, setPresetKey] = useState<PresetKey>("office");
+  const [presetPool, setPresetPool] = useState<CategoryAppOption[] | null>(null);
+  const [presetExcluded, setPresetExcluded] = useState<string[]>([]);
+  const [presetBusy, setPresetBusy] = useState(false);
+
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editDesc, setEditDesc] = useState("");
+  const [savingMeta, setSavingMeta] = useState(false);
+
+  const [deleteOpen, setDeleteOpen] = useState(false);
+
+  const searchRef = useRef<HTMLInputElement>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     try {
@@ -86,6 +156,24 @@ export default function App() {
     }
   }, [themeMode]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchRef.current?.focus();
+      } else if (
+        e.key === "/" &&
+        document.activeElement?.tagName !== "INPUT" &&
+        document.activeElement?.tagName !== "TEXTAREA"
+      ) {
+        e.preventDefault();
+        searchRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const includeAllUserRef = useRef(includeAllUser);
   includeAllUserRef.current = includeAllUser;
 
@@ -101,8 +189,6 @@ export default function App() {
   const loadAssociations = useCallback(async (allUser: boolean) => {
     const inFlight = assocInFlightRef.current;
     if (inFlight && inFlight.allUser === allUser) {
-      // Coalesce concurrent triggers for the same mode into at most one trailing refresh
-      // so changes arriving mid-scan are never lost without spawning duplicate backend scans.
       assocPendingRef.current = { allUser };
       return;
     }
@@ -136,7 +222,7 @@ export default function App() {
               return next;
             });
           })
-          .catch((err) => console.error("getIconsBatch", err));
+          .catch(() => {});
       }
     } catch (err) {
       if (seq === assocReqSeqRef.current) {
@@ -186,7 +272,7 @@ export default function App() {
       }
     } catch (err) {
       if (seq === profileReqSeqRef.current) {
-        toast.error(`加载配置失败：${String(err)}`);
+        toast.error(`加载方案失败：${String(err)}`);
       }
     } finally {
       if (seq === profileReqSeqRef.current) {
@@ -229,19 +315,13 @@ export default function App() {
     };
 
     api.onBackendStateChanged(syncFromSystem).then((fn) => {
-      if (disposed) {
-        fn();
-      } else {
-        unlistenState = fn;
-      }
+      if (disposed) fn();
+      else unlistenState = fn;
     });
 
     api.onWindowFocused(triggerFocusSync).then((fn) => {
-      if (disposed) {
-        fn();
-      } else {
-        unlistenFocus = fn;
-      }
+      if (disposed) fn();
+      else unlistenFocus = fn;
     });
 
     const onBlur = () => {
@@ -275,7 +355,50 @@ export default function App() {
     };
   }, [syncFromSystem]);
 
-  // Keep snooze countdown roughly updated while snoozed
+  // Native file drag-and-drop: drop any file to change its default app, or drop `.exe` to add portable app
+  useEffect(() => {
+    let disposed = false;
+    let unlistenDrop: (() => void) | null = null;
+
+    const handleDroppedPaths = (paths: string[]) => {
+      setDragPaths(null);
+      const first = paths.find((p) => p && p.trim().length > 0);
+      if (!first) return;
+      const base = first.split(/[\\/]/).pop() ?? "";
+      const dotIdx = base.lastIndexOf(".");
+      if (dotIdx <= 0 || dotIdx === base.length - 1) {
+        toast.warning("拖入的文件没有可识别的扩展名（如 .pdf、.mp4 或 .exe）");
+        return;
+      }
+      const ext = base.slice(dotIdx).toLowerCase();
+      if (ext === ".exe") {
+        setPortablePrefillExt(null);
+        setPortablePrefillExe(first);
+        setPortableOpen(true);
+        toast.info(`已识别可执行文件 ${base}，可直接添加为便携软件`);
+      } else {
+        setSelectedApp(null);
+        setInspectorTarget(ext);
+      }
+    };
+
+    api
+      .onDragDropEvent({
+        onEnter: (paths) => setDragPaths(paths),
+        onDrop: handleDroppedPaths,
+        onLeave: () => setDragPaths(null),
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenDrop = fn;
+      });
+
+    return () => {
+      disposed = true;
+      unlistenDrop?.();
+    };
+  }, []);
+
   useEffect(() => {
     if (snoozeSecs <= 0) return;
     const t = window.setInterval(() => {
@@ -287,25 +410,403 @@ export default function App() {
   const activeProfile =
     profiles.find((p) => p.id === settings.active_profile_id) ?? null;
 
-  const handleQuickRestoreAll = async () => {
-    if (!activeProfile) return;
+  const diffMap = useMemo(() => {
+    const m = new Map<string, DiffItem>();
+    if (activeDiff) {
+      for (const it of activeDiff.items) {
+        m.set(it.target, it);
+      }
+    }
+    return m;
+  }, [activeDiff]);
+
+  const abnormalItems = useMemo(() => {
+    if (!activeDiff) return [];
+    const order: Record<DiffItem["status"], number> = {
+      drifted: 0,
+      unset: 1,
+      target_missing: 2,
+      matched: 3,
+    };
+    return activeDiff.items
+      .filter((i) => i.status !== "matched")
+      .sort((a, b) => order[a.status] - order[b.status] || a.target.localeCompare(b.target));
+  }, [activeDiff]);
+
+  const validAllTargets = useMemo(
+    () => associations.filter((a) => Boolean(a.effective_prog_id)).map((a) => a.target),
+    [associations]
+  );
+
+  const validCategoryTargets = useMemo(
+    () =>
+      selectedCat === "all"
+        ? validAllTargets
+        : associations
+            .filter((a) => a.category === selectedCat && Boolean(a.effective_prog_id))
+            .map((a) => a.target),
+    [associations, selectedCat, validAllTargets]
+  );
+
+  // Recovery handlers
+  const handleConfirmRestoreSelected = async (targets: string[]) => {
+    if (!activeProfile || targets.length === 0) return;
     setRestoringAll(true);
     try {
-      const rep = await api.applyProfileById(activeProfile.id, true);
+      const rep = await api.applyProfileById(activeProfile.id, true, targets);
+      setApplyPreviewOpen(false);
       if (rep.applied_count > 0 && rep.ucpd_protected_count === 0) {
-        toast.success(`已恢复 ${rep.applied_count} 项`);
+        toast.success(`已恢复 ${rep.applied_count} 项默认应用`);
+        setUcpdReport(null);
       } else if (rep.ucpd_protected_count > 0) {
-        toast.warning(`已恢复 ${rep.applied_count} 项，另有 ${rep.ucpd_protected_count} 项需在系统设置确认`);
-        setPendingProfileReport(rep);
-        setNav("profiles");
+        toast.warning(
+          `已恢复 ${rep.applied_count} 项，另有 ${rep.ucpd_protected_count} 项需在系统设置确认`
+        );
+        setUcpdReport(rep);
       } else {
-        toast.info("当前已一致");
+        toast.info("所有格式均已与配置一致");
       }
-      await Promise.all([loadAssociations(includeAllUser), loadProfilesAndDiff()]);
+      syncFromSystem();
     } catch (err) {
       toast.error(`恢复失败：${String(err)}`);
     } finally {
       setRestoringAll(false);
+    }
+  };
+
+  const handleRestoreOne = async (item: DiffItem) => {
+    if (!activeProfile) return;
+    setRestoringOne(item.target);
+    try {
+      const rep = await api.applyProfileById(activeProfile.id, true, [item.target]);
+      if (rep.applied_count > 0) {
+        toast.success(`${item.target} 已恢复为 ${item.expected_display_name}`);
+        syncFromSystem();
+      } else if (rep.ucpd_protected_count > 0) {
+        toast.warning(`${item.target} 需在系统设置确认，正在打开 Windows 设置`);
+        await api.openSettingsDeeplink(item.deeplink.uri);
+      } else {
+        toast.info("无需变更");
+      }
+    } catch (err) {
+      toast.error(`恢复失败：${String(err)}`);
+    } finally {
+      setRestoringOne(null);
+    }
+  };
+
+  const handleAcceptActual = async (item: DiffItem) => {
+    if (!activeProfile || !item.actual_prog_id) return;
+    try {
+      const assoc = associations.find((a) => a.target === item.target);
+      await api.upsertRuleInProfile(activeProfile.id, item.target, {
+        prog_id: item.actual_prog_id,
+        display_name: item.actual_display_name ?? item.actual_prog_id,
+        executable_hint: assoc?.executable
+          ? assoc.executable.split(/[\\/]/).pop() ?? null
+          : null,
+        guard_mode: item.guard_mode,
+      });
+      toast.success(`已更新配置：${item.target} 保留为 ${item.actual_display_name ?? item.actual_prog_id}`);
+      syncFromSystem();
+    } catch (err) {
+      toast.error(`更新失败：${String(err)}`);
+    }
+  };
+
+  const handleAcceptFallback = async (item: DiffItem, fallbackProgId: string) => {
+    if (!activeProfile) return;
+    try {
+      await api.upsertRuleInProfile(activeProfile.id, item.target, {
+        prog_id: fallbackProgId,
+        display_name: item.expected_display_name,
+        executable_hint: activeProfile.rules[item.target]?.executable_hint ?? null,
+        guard_mode: item.guard_mode,
+      });
+      toast.success(`已为 ${item.target} 匹配本机程序`);
+      syncFromSystem();
+    } catch (err) {
+      toast.error(`匹配失败：${String(err)}`);
+    }
+  };
+
+  // Profile management handlers
+  const handleSelectProfile = async (id: string | null) => {
+    try {
+      await api.setActiveProfile(id);
+      setUcpdReport(null);
+      if (id) {
+        const p = profiles.find((x) => x.id === id);
+        toast.success(`已启用配置「${p?.name ?? ""}」`);
+      } else {
+        toast.info("已停用当前配置，暂不监控变更");
+      }
+      await loadProfilesAndDiff();
+    } catch (err) {
+      toast.error(`切换失败：${String(err)}`);
+    }
+  };
+
+  const openCaptureModal = (forceAll = false) => {
+    setCaptureMode(activeProfile ? "update" : "new");
+    setCaptureScope(forceAll || selectedCat === "all" ? "all" : "category");
+    setCaptureSetActive(!activeProfile);
+    setCaptureName(activeProfile ? `${activeProfile.name} 备份` : "日常配置");
+    setCaptureDesc("");
+    setCaptureOpen(true);
+  };
+
+  const handleCaptureSubmit = async () => {
+    const targets = captureScope === "all" ? validAllTargets : validCategoryTargets;
+    if (targets.length === 0) {
+      toast.warning("所选范围内没有已设置的默认应用");
+      return;
+    }
+    if (captureMode === "update" && activeProfile) {
+      setCapturing(true);
+      try {
+        await api.mergeCaptureIntoProfile(activeProfile.id, targets);
+        toast.success(`已将 ${targets.length} 项合并更新至「${activeProfile.name}」`);
+        setCaptureOpen(false);
+        await loadProfilesAndDiff();
+      } catch (err) {
+        toast.error(`更新失败：${String(err)}`);
+      } finally {
+        setCapturing(false);
+      }
+      return;
+    }
+
+    if (!captureName.trim()) {
+      toast.warning("请输入配置名称");
+      return;
+    }
+    setCapturing(true);
+    try {
+      const created = await api.captureProfile(
+        captureName.trim(),
+        captureDesc.trim(),
+        targets,
+        captureSetActive
+      );
+      toast.success(
+        captureSetActive
+          ? `已保存配置「${created.name}」并开始保护`
+          : `已另存配置「${created.name}」`
+      );
+      setCaptureOpen(false);
+      await loadProfilesAndDiff();
+    } catch (err) {
+      toast.error(`保存失败：${String(err)}`);
+    } finally {
+      setCapturing(false);
+    }
+  };
+
+  const handleOpenPreset = async () => {
+    setPresetBusy(true);
+    try {
+      const pool = await api.getCategoryCandidates(allRecommendedTargets);
+      setPresetPool(pool);
+      setPresetKey("office");
+      setPresetExcluded([]);
+      setPresetOpen(true);
+    } catch (err) {
+      toast.error(`读取本机应用失败：${String(err)}`);
+    } finally {
+      setPresetBusy(false);
+    }
+  };
+
+  const presetPreview = useMemo(
+    () => (presetPool ? recommendForPreset(presetPool, presetKey) : []),
+    [presetPool, presetKey]
+  );
+
+  const chosenPresetGroups = presetPreview.filter(
+    ({ app }) => !presetExcluded.includes(app.app_key)
+  );
+  const chosenPresetCount = chosenPresetGroups.reduce((n, g) => n + g.targets.length, 0);
+
+  const handleSavePreset = async (activateImmediately: boolean) => {
+    setPresetBusy(true);
+    try {
+      const baseName = PRESET_TEMPLATES[presetKey].name;
+      let name = baseName;
+      for (let i = 2; profiles.some((p) => p.name === name); i++) {
+        name = `${baseName} (${i})`;
+      }
+      const saved = await api.saveProfile(
+        buildPresetProfile(chosenPresetGroups, presetKey, name)
+      );
+      if (activateImmediately) {
+        await api.setActiveProfile(saved.id);
+      }
+      setPresetOpen(false);
+      await loadProfilesAndDiff();
+      toast.success(
+        activateImmediately
+          ? `已保存并启用「${name}」配置`
+          : `已保存「${name}」，可在左上角配置菜单中随时启用`
+      );
+    } catch (err) {
+      toast.error(`创建配置失败：${String(err)}`);
+    } finally {
+      setPresetBusy(false);
+    }
+  };
+
+  const handleImportJson = async () => {
+    const path = isTauriRuntime()
+      ? await api.pickFile(tr("导入配置 JSON", "Import Profile JSON"), ["json"])
+      : "mock-import.json";
+    if (!path) return;
+    try {
+      const preview = await api.readProfilePreview(path);
+      setImportPreviewPath(path);
+      setImportPreviewProfile(preview);
+    } catch (err) {
+      toast.error(tr(`读取配置失败：${String(err)}`, `Failed to read profile: ${String(err)}`));
+    }
+  };
+
+  const handleConfirmMergeImport = async (selectedRules: Record<string, AssociationRule>) => {
+    if (!activeProfile) return;
+    setImportBusy(true);
+    try {
+      await api.mergeProfileRules(activeProfile.id, selectedRules);
+      setImportPreviewPath(null);
+      setImportPreviewProfile(null);
+      await loadProfilesAndDiff();
+      const diff = await api.diffProfileById(activeProfile.id);
+      const count = Object.keys(selectedRules).length;
+      if (diff.missing_target_count > 0) {
+        toast.warning(
+          tr(
+            `已合并 ${count} 项规则，检测到 ${diff.missing_target_count} 项原软件未安装`,
+            `Merged ${count} rules; ${diff.missing_target_count} apps are not installed`
+          )
+        );
+        setMissingWizardOpen(true);
+      } else {
+        toast.success(
+          tr(
+            `已将 ${count} 项规则合并至「${activeProfile.name}」`,
+            `Merged ${count} rules into "${activeProfile.name}"`
+          )
+        );
+      }
+    } catch (err) {
+      toast.error(tr(`合并失败：${String(err)}`, `Merge failed: ${String(err)}`));
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const handleConfirmSaveImportedNew = async (activate: boolean) => {
+    if (!importPreviewPath) return;
+    setImportBusy(true);
+    try {
+      const imported = await api.importProfileFile(importPreviewPath);
+      if (activate) {
+        await api.setActiveProfile(imported.id);
+      }
+      setImportPreviewPath(null);
+      setImportPreviewProfile(null);
+      await loadProfilesAndDiff();
+      if (activate) {
+        const diff = await api.diffProfileById(imported.id);
+        if (diff.missing_target_count > 0) {
+          toast.warning(
+            tr(
+              `已导入「${imported.name}」，${diff.missing_target_count} 项原软件未安装`,
+              `Imported "${imported.name}"; ${diff.missing_target_count} apps missing`
+            )
+          );
+          setMissingWizardOpen(true);
+          return;
+        }
+      }
+      toast.success(
+        activate
+          ? tr(`已导入并启用「${imported.name}」`, `Imported & activated "${imported.name}"`)
+          : tr(`已导入「${imported.name}」`, `Imported "${imported.name}"`)
+      );
+    } catch (err) {
+      toast.error(tr(`导入失败：${String(err)}`, `Import failed: ${String(err)}`));
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const handleExportJson = async () => {
+    if (!activeProfile) return;
+    const dest = await api.pickSaveFile("导出方案 JSON", `${activeProfile.name}.json`, ["json"]);
+    if (!dest) return;
+    try {
+      await api.exportProfileFile(activeProfile.id, dest);
+      toast.success("已导出 JSON");
+    } catch (err) {
+      toast.error(`导出失败：${String(err)}`);
+    }
+  };
+
+  const handleExportXml = async () => {
+    if (!activeProfile) return;
+    const dest = await api.pickSaveFile("导出 DISM XML", "DefaultAssociations.xml", ["xml"]);
+    if (!dest) return;
+    try {
+      await api.exportDismXmlFile(activeProfile.id, dest);
+      toast.success("已导出 DISM XML");
+    } catch (err) {
+      toast.error(`导出失败：${String(err)}`);
+    }
+  };
+
+  const handleRenameSubmit = async () => {
+    if (!activeProfile || !editName.trim()) {
+      toast.warning("请输入方案名称");
+      return;
+    }
+    setSavingMeta(true);
+    try {
+      await api.updateProfileMeta(activeProfile.id, editName.trim(), editDesc.trim());
+      toast.success("已更新方案信息");
+      setRenameOpen(false);
+      await loadProfilesAndDiff();
+    } catch (err) {
+      toast.error(`保存失败：${String(err)}`);
+    } finally {
+      setSavingMeta(false);
+    }
+  };
+
+  const handleBatchGuardMode = async (mode: GuardMode) => {
+    if (!activeProfile) return;
+    const labels: Record<GuardMode, string> = {
+      notify: "提醒",
+      auto_restore: "自动恢复",
+      record_only: "仅记录",
+    };
+    try {
+      await api.batchUpdateGuardMode(activeProfile.id, mode);
+      toast.success(`已将全部规则策略设为「${labels[mode]}」`);
+      await loadProfilesAndDiff();
+    } catch (err) {
+      toast.error(`更新失败：${String(err)}`);
+    }
+  };
+
+  const handleDeleteProfile = async () => {
+    if (!activeProfile) return;
+    try {
+      await api.deleteProfile(activeProfile.id);
+      toast.success(`已删除「${activeProfile.name}」`);
+      setDeleteOpen(false);
+      setUcpdReport(null);
+      await loadProfilesAndDiff();
+    } catch (err) {
+      toast.error(`删除失败：${String(err)}`);
     }
   };
 
@@ -325,240 +826,622 @@ export default function App() {
     }
   };
 
-  const abnormalCount = (activeDiff?.drifted_count ?? 0) + (activeDiff?.unset_count ?? 0);
+  const abnormalCount = abnormalItems.length;
+  const latchedRuleCount = activeProfile ? Object.keys(activeProfile.rules).length : 0;
   const snoozeMins = Math.ceil(snoozeSecs / 60);
 
+  const statusTone: "ok" | "alert" | "idle" =
+    abnormalCount > 0
+      ? "alert"
+      : snoozeSecs > 0
+      ? "idle"
+      : settings.watchdog_enabled && activeProfile
+      ? "ok"
+      : "idle";
+
+  const inspectorSummary = useMemo(
+    () => associations.find((a) => a.target === inspectorTarget) ?? null,
+    [associations, inspectorTarget]
+  );
+
+  const captureScopeCount =
+    captureScope === "all" ? validAllTargets.length : validCategoryTargets.length;
+
   return (
-    <div className="das-shell">
-      <aside className="das-sidebar">
-        <nav className="das-nav" aria-label="导航">
-          <button
-            type="button"
-            className={`das-nav-item ${nav === "defaults" ? "selected" : ""}`}
-            onClick={() => setNav("defaults")}
-          >
-            <span className="das-nav-left">
-              <LayoutGrid size={16} strokeWidth={1.85} />
-              <span>默认应用</span>
-            </span>
-          </button>
-
-          <button
-            type="button"
-            className={`das-nav-item ${nav === "profiles" ? "selected" : ""}`}
-            onClick={() => setNav("profiles")}
-          >
-            <span className="das-nav-left">
-              <ShieldCheck size={16} strokeWidth={1.85} />
-              <span>配置</span>
-            </span>
-            {abnormalCount > 0 && <span className="das-nav-badge">{abnormalCount}</span>}
-          </button>
-
-          <button
-            type="button"
-            className={`das-nav-item ${nav === "snapshots" ? "selected" : ""}`}
-            onClick={() => setNav("snapshots")}
-          >
-            <span className="das-nav-left">
-              <History size={16} strokeWidth={1.85} />
-              <span>记录</span>
-            </span>
-          </button>
-
-          <button
-            type="button"
-            className={`das-nav-item ${nav === "portable" ? "selected" : ""}`}
-            onClick={() => setNav("portable")}
-          >
-            <span className="das-nav-left">
-              <FolderPlus size={16} strokeWidth={1.85} />
-              <span>便携应用</span>
-            </span>
-          </button>
-        </nav>
-
-        <div className="das-guard-status">
-          <span
-            className={`das-dot ${
-              abnormalCount > 0
-                ? "alert"
-                : snoozeSecs > 0
-                ? "paused"
-                : settings.watchdog_enabled && activeProfile
-                ? "active"
-                : "paused"
-            }`}
-          />
-          <span>
-            {abnormalCount > 0
-              ? `${abnormalCount} 项异常`
-              : snoozeSecs > 0
-              ? `暂停中 (${snoozeMins}m)`
-              : settings.watchdog_enabled && activeProfile
-              ? "守护中"
-              : activeProfile
-              ? "已暂停"
-              : "未守护"}
-          </span>
-        </div>
-        <div className="das-sidebar-footer">
-          <button
-            type="button"
-            className={`das-nav-item ${nav === "settings" ? "selected" : ""}`}
-            onClick={() => setNav("settings")}
-          >
-            <span className="das-nav-left">
-              <Settings size={16} strokeWidth={1.85} />
-              <span>设置</span>
-            </span>
-          </button>
-
-          <div className="das-theme-row">
-            <div className="das-theme-switcher" role="group" aria-label="主题">
-              <button
-                type="button"
-                className={`das-theme-btn ${themeMode === "system" ? "active" : ""}`}
-                onClick={() => setThemeMode("system")}
-                title="跟随系统"
-              >
-                <Monitor size={13} />
-                <span>自动</span>
-              </button>
-              <button
-                type="button"
-                className={`das-theme-btn ${themeMode === "light" ? "active" : ""}`}
-                onClick={() => setThemeMode("light")}
-                title="浅色"
-              >
-                <Sun size={13} />
-                <span>浅色</span>
-              </button>
-              <button
-                type="button"
-                className={`das-theme-btn ${themeMode === "dark" ? "active" : ""}`}
-                onClick={() => setThemeMode("dark")}
-                title="深色"
-              >
-                <Moon size={13} />
-                <span>深色</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </aside>
-
-      <main className="das-main">
-        {nav === "defaults" && (
-          <div key="defaults" className="das-view">
-            <DefaultsPage
-              associations={associations}
-              loading={loadingAssoc}
-              includeAllUser={includeAllUser}
-              onToggleIncludeAllUser={setIncludeAllUser}
-              icons={icons}
-              activeProfile={activeProfile}
-              activeDiff={activeDiff}
-              stateVersion={stateVersion}
-              openCaptureSignal={captureRequestSeq}
-              onRefresh={() => {
-                void loadAssociations(includeAllUserRef.current);
-                void loadProfilesAndDiff();
-              }}
-              onSelectTarget={(t) => setDrawerTarget(t)}
-              onQuickRestoreAll={handleQuickRestoreAll}
-              restoringAll={restoringAll}
-              onProfileChanged={loadProfilesAndDiff}
-            />
-          </div>
-        )}
-
-        {nav === "profiles" && (
-          <div key="profiles" className="das-view">
-            <ProfilesPage
-              associations={associations}
-              icons={icons}
+    <div className="lt-shell">
+      <header className="lt-topbar">
+        <div className="lt-topbar-inner">
+          <div className="lt-topbar-left">
+            <ProfilePopover
               profiles={profiles}
-              activeProfileId={settings.active_profile_id}
-              stateVersion={stateVersion}
-              externalReport={pendingProfileReport}
-              onConsumedExternalReport={() => setPendingProfileReport(null)}
-              onRefreshProfiles={loadProfilesAndDiff}
-              onRefreshSystem={() => loadAssociations(includeAllUser)}
-              onCreateNewRequest={() => {
-                setCaptureRequestSeq((s) => s + 1);
-                setNav("defaults");
+              activeProfile={activeProfile}
+              statusTone={statusTone}
+              onSelectProfile={handleSelectProfile}
+              onOpenCapture={() => openCaptureModal(false)}
+              onOpenPreset={handleOpenPreset}
+              onImportJson={handleImportJson}
+              onOpenRename={() => {
+                if (!activeProfile) return;
+                setEditName(activeProfile.name);
+                setEditDesc(activeProfile.description ?? "");
+                setRenameOpen(true);
               }}
+              onBatchGuardMode={handleBatchGuardMode}
+              onExportJson={handleExportJson}
+              onExportXml={handleExportXml}
+              onOpenDelete={() => setDeleteOpen(true)}
             />
-          </div>
-        )}
 
-        {nav === "snapshots" && (
-          <div key="snapshots" className="das-view">
-            <SnapshotsPage
-              stateVersion={stateVersion}
-              onRollbackDone={() => {
-                loadAssociations(includeAllUser);
-                loadProfilesAndDiff();
-              }}
-            />
-          </div>
-        )}
+            <span className="lt-topbar-sep" aria-hidden="true" />
 
-        {nav === "portable" && (
-          <div key="portable" className="das-view">
-            <PortableAppsPage
-              prefillExtension={portablePrefillExt}
-              hasActiveProfile={Boolean(activeProfile)}
-              onConsumedPrefill={() => setPortablePrefillExt(null)}
-              onRegistered={() => {
-                loadAssociations(includeAllUser);
-                loadProfilesAndDiff();
-              }}
-              onAppliedAndReturn={() => {
-                loadAssociations(includeAllUser);
-                loadProfilesAndDiff();
-                setNav("defaults");
-              }}
-            />
+            {abnormalCount > 0 ? (
+              <button
+                type="button"
+                className="lt-guard-summary clickable alert"
+                onClick={() => workspaceRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
+                title={tr("查看被修改的默认应用", "View modified defaults")}
+              >
+                <span className="das-tabular">{abnormalCount}</span>{" "}
+                {tr("项被修改", "modified")}
+              </button>
+            ) : snoozeSecs > 0 ? (
+              <button
+                type="button"
+                className="lt-guard-summary clickable"
+                onClick={() => handleSnoozeChange(0)}
+                title={tr("点击立即恢复保护", "Click to resume guard")}
+              >
+                {tr(`暂停中（剩余 ${snoozeMins}m）`, `Snoozed (${snoozeMins}m)`)}
+              </button>
+            ) : activeProfile && settings.watchdog_enabled ? (
+              <span className="lt-guard-summary">
+                {tr("保护中 · ", "Guarding · ")}
+                <span className="das-tabular">{latchedRuleCount}</span>{" "}
+                {tr("项一致", "matched")}
+              </span>
+            ) : activeProfile ? (
+              <button
+                type="button"
+                className="lt-guard-summary clickable"
+                onClick={() => handleUpdateSettings({ ...settings, watchdog_enabled: true })}
+                title={tr("点击开启后台防篡改监控", "Click to enable live guard")}
+              >
+                {tr("后台监控已暂停", "Guard paused")}
+              </button>
+            ) : (
+              <span className="lt-guard-summary">{tr("未开启防篡改", "Guard off")}</span>
+            )}
           </div>
-        )}
 
-        {nav === "settings" && (
-          <div key="settings" className="das-view">
-            <SettingsPage
-              settings={settings}
-              env={env}
-              hasActiveProfile={Boolean(activeProfile)}
-              snoozeSecs={snoozeSecs}
-              themeMode={themeMode}
-              onThemeModeChange={setThemeMode}
-              onUpdateSettings={handleUpdateSettings}
-              onSnoozeChange={handleSnoozeChange}
-              onCheckCompleted={() => {
-                loadAssociations(includeAllUser);
-                loadProfilesAndDiff();
-              }}
+          <div className="lt-topbar-right">
+            <div className="das-search">
+              <span className="das-search-icon">
+                <Search size={13} />
+              </span>
+              <input
+                ref={searchRef}
+                type="text"
+                className="das-search-input"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={tr("搜索格式或软件", "Search…")}
+              />
+              {search ? (
+                <button
+                  type="button"
+                  className="das-search-clear"
+                  onClick={() => setSearch("")}
+                  aria-label={tr("清空搜索", "Clear search")}
+                >
+                  <X size={12} />
+                </button>
+              ) : (
+                <span className="das-kbd">/</span>
+              )}
+            </div>
+
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<Layers size={13} />}
+              onClick={() => setBatchOpen(true)}
+            >
+              {tr("批量修改", "Batch")}
+            </Button>
+
+            <span className="lt-topbar-sep" aria-hidden="true" />
+
+            <div className="lt-topbar-group">
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={<History size={14} />}
+                onClick={() => setRecordsOpen(true)}
+                title={tr("历史备份与变更日志", "Snapshots & audit log")}
+              >
+                {tr("历史", "History")}
+              </Button>
+
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={<FolderPlus size={14} />}
+                onClick={() => setPortableOpen(true)}
+                title={tr("管理免安装便携 .exe", "Portable .exe apps")}
+              >
+                {tr("便携软件", "Portable")}
+              </Button>
+
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={<Settings size={14} />}
+                onClick={() => setSettingsOpen(true)}
+                title={tr("外观、保护与维护设置", "Settings & cleanup")}
+              >
+                {tr("设置", "Settings")}
+              </Button>
+            </div>
+
+            <span className="lt-topbar-sep" aria-hidden="true" />
+
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<RefreshCw size={14} className={loadingAssoc ? "das-spin" : ""} />}
+              onClick={syncFromSystem}
+              title={tr("重新读取系统设置", "Refresh from system")}
+              aria-label={tr("刷新", "Refresh")}
             />
           </div>
-        )}
+        </div>
+      </header>
+
+      <main ref={workspaceRef} className="lt-workspace">
+        <div className="lt-canvas">
+          <InterceptionStage
+            activeProfile={activeProfile}
+            loading={loadingAssoc}
+            associations={associations}
+            icons={icons}
+            abnormalItems={abnormalItems}
+            restoringAll={restoringAll}
+            restoringTarget={restoringOne}
+            ucpdReport={ucpdReport}
+            validAllCount={validAllTargets.length}
+            presetBusy={presetBusy}
+            onSelectTarget={(t) => setInspectorTarget(t)}
+            onRestoreAll={() => setApplyPreviewOpen(true)}
+            onRestoreOne={handleRestoreOne}
+            onAcceptActual={handleAcceptActual}
+            onAcceptFallback={handleAcceptFallback}
+            onOpenMissingWizard={() => setMissingWizardOpen(true)}
+            onDismissUcpdReport={() => setUcpdReport(null)}
+            onOpenPreset={handleOpenPreset}
+            onOpenCaptureAll={() => openCaptureModal(true)}
+          />
+
+          <LatchLedger
+            associations={associations}
+            loading={loadingAssoc}
+            icons={icons}
+            activeProfile={activeProfile}
+            diffMap={diffMap}
+            selectedCat={selectedCat}
+            onSelectCat={setSelectedCat}
+            latchFilter={latchFilter}
+            onLatchFilterChange={setLatchFilter}
+            includeAllUser={includeAllUser}
+            onToggleIncludeAllUser={setIncludeAllUser}
+            search={search}
+            selectedTarget={inspectorTarget}
+            onSelectTarget={(t) => setInspectorTarget(t)}
+            onSelectApp={(app) => setSelectedApp(app)}
+          />
+        </div>
       </main>
 
-      <CandidateDrawer
-        target={drawerTarget}
-        activeProfileId={settings.active_profile_id}
-        hasActiveProfile={Boolean(activeProfile)}
+      {/* Drag & Drop File Overlay */}
+      {dragPaths && (
+        <div className="lt-drop-overlay" aria-live="polite">
+          <div className="lt-drop-box">
+            <div className="lt-drop-icon">
+              <FileUp size={22} />
+            </div>
+            <div className="lt-drop-title">
+              {dragPaths.some((p) => p.toLowerCase().endsWith(".exe"))
+                ? tr("松开添加便携软件", "Drop to register portable app")
+                : tr("松开查看默认软件", "Drop to inspect default app")}
+            </div>
+            <div className="lt-drop-sub">{tr("支持任意文件或 .exe 程序", "Supports any file or .exe")}</div>
+          </div>
+        </div>
+      )}
+
+      {/* Unified Format Inspector Sheet */}
+      <LatchInspector
+        target={inspectorTarget}
+        summary={inspectorSummary}
+        diff={inspectorTarget ? diffMap.get(inspectorTarget) ?? null : null}
+        activeProfile={activeProfile}
         stateVersion={stateVersion}
-        onClose={() => setDrawerTarget(null)}
-        onApplied={() => {
-          void loadAssociations(includeAllUserRef.current);
-          void loadProfilesAndDiff();
-        }}
+        onClose={() => setInspectorTarget(null)}
+        onChanged={syncFromSystem}
         onOpenPortableRegister={(ext) => {
+          setPortablePrefillExe(null);
           setPortablePrefillExt(ext);
-          setNav("portable");
+          setPortableOpen(true);
         }}
       />
+
+      {/* Per-App Bulk Takeover / Replace & Guard Sheet */}
+      <AppActionsSheet
+        app={selectedApp}
+        associations={associations}
+        icons={icons}
+        activeProfile={activeProfile}
+        stateVersion={stateVersion}
+        onClose={() => setSelectedApp(null)}
+        onChanged={syncFromSystem}
+        onSelectTarget={(t) => setInspectorTarget(t)}
+      />
+
+      {/* Profile JSON Import Diff & Merge Modal */}
+      <ImportMergeModal
+        open={Boolean(importPreviewProfile)}
+        incoming={importPreviewProfile}
+        activeProfile={activeProfile}
+        busy={importBusy}
+        onClose={() => {
+          setImportPreviewPath(null);
+          setImportPreviewProfile(null);
+        }}
+        onMergeIntoActive={handleConfirmMergeImport}
+        onSaveAsNew={handleConfirmSaveImportedNew}
+      />
+
+      {/* HKCU Stale Open-With Cleanup Sheet */}
+      <CleanupSheet
+        open={cleanupOpen}
+        onClose={() => setCleanupOpen(false)}
+        onCleaned={syncFromSystem}
+      />
+
+      {/* Selective Restore Dry-Run Preview Modal */}
+      {activeProfile && (
+        <ApplyPreviewModal
+          open={applyPreviewOpen}
+          profileName={activeProfile.name}
+          items={abnormalItems}
+          applying={restoringAll}
+          onClose={() => setApplyPreviewOpen(false)}
+          onConfirm={handleConfirmRestoreSelected}
+        />
+      )}
+
+      {/* Cross-Machine Missing Apps Replacement Wizard */}
+      <MissingAppsModal
+        open={missingWizardOpen}
+        profile={activeProfile}
+        missingItems={abnormalItems.filter((i) => i.status === "target_missing")}
+        onClose={() => setMissingWizardOpen(false)}
+        onUpdated={syncFromSystem}
+      />
+
+      {/* Secondary Tool Sheets */}
+      <CategoryBatchSheet
+        open={batchOpen}
+        initialCategory={selectedCat === "all" ? "documents" : selectedCat}
+        associations={associations}
+        activeProfileId={activeProfile?.id ?? null}
+        hasActiveProfile={Boolean(activeProfile)}
+        stateVersion={stateVersion}
+        onClose={() => setBatchOpen(false)}
+        onApplied={syncFromSystem}
+      />
+
+      <RecordsSheet
+        open={recordsOpen}
+        stateVersion={stateVersion}
+        onClose={() => setRecordsOpen(false)}
+        onRollbackDone={syncFromSystem}
+      />
+
+      <PortableSheet
+        open={portableOpen}
+        prefillExtension={portablePrefillExt}
+        prefillExePath={portablePrefillExe}
+        hasActiveProfile={Boolean(activeProfile)}
+        onClose={() => setPortableOpen(false)}
+        onConsumedPrefill={() => {
+          setPortablePrefillExt(null);
+          setPortablePrefillExe(null);
+        }}
+        onChanged={syncFromSystem}
+      />
+
+      <SettingsSheet
+        open={settingsOpen}
+        settings={settings}
+        env={env}
+        hasActiveProfile={Boolean(activeProfile)}
+        snoozeSecs={snoozeSecs}
+        themeMode={themeMode}
+        onClose={() => setSettingsOpen(false)}
+        onThemeModeChange={setThemeMode}
+        onUpdateSettings={handleUpdateSettings}
+        onSnoozeChange={handleSnoozeChange}
+        onCheckCompleted={syncFromSystem}
+        onStorageChanged={syncFromSystem}
+        onOpenCleanup={() => setCleanupOpen(true)}
+      />
+
+      {/* Capture / Update Profile Modal */}
+      <Modal
+        open={captureOpen}
+        onClose={() => setCaptureOpen(false)}
+        title={
+          activeProfile
+            ? tr("保存或更新我的配置", "Save or Update Profile")
+            : tr("保存当前默认应用为配置", "Save Current Defaults")
+        }
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setCaptureOpen(false)}>
+              {tr("取消", "Cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              loading={capturing}
+              disabled={captureScopeCount === 0}
+              onClick={handleCaptureSubmit}
+            >
+              {captureMode === "update" && activeProfile
+                ? tr(`合并更新 ${captureScopeCount} 项`, `Update ${captureScopeCount} rules`)
+                : captureSetActive
+                ? tr(`保存并开始保护 (${captureScopeCount})`, `Save & guard (${captureScopeCount})`)
+                : tr(`另存配置 (${captureScopeCount})`, `Save profile (${captureScopeCount})`)}
+            </Button>
+          </>
+        }
+      >
+        {activeProfile && (
+          <div className="das-field">
+            <span className="das-field-label">{tr("保存方式", "Action")}</span>
+            <SegmentedControl<"update" | "new">
+              value={captureMode}
+              ariaLabel={tr("保存方式", "Action")}
+              onChange={setCaptureMode}
+              options={[
+                { value: "update", label: tr(`更新「${activeProfile.name}」`, `Update "${activeProfile.name}"`) },
+                { value: "new", label: tr("另存为新配置", "Save as new") },
+              ]}
+            />
+          </div>
+        )}
+
+        <div className="das-field">
+          <span className="das-field-label">{tr("包含范围", "Scope")}</span>
+          {selectedCat === "all" ? (
+            <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+              {tr("当前已设置的 ", "Currently assigned ")}
+              <strong className="das-tabular">{validAllTargets.length}</strong>{" "}
+              {tr("项默认应用", "default apps")}
+            </div>
+          ) : (
+            <SegmentedControl<"all" | "category">
+              value={captureScope}
+              ariaLabel={tr("保存范围", "Scope")}
+              onChange={setCaptureScope}
+              options={[
+                { value: "all", label: tr("全部常用", "All common"), count: validAllTargets.length },
+                {
+                  value: "category",
+                  label: tr(`仅${categoryLabel(selectedCat)}`, `${categoryLabel(selectedCat)} only`),
+                  count: validCategoryTargets.length,
+                },
+              ]}
+            />
+          )}
+        </div>
+
+        {captureMode === "update" && activeProfile ? (
+          <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+            {tr(
+              `仅更新所选范围至「${activeProfile.name}」，其余规则不变。`,
+              `Updates selected scope in "${activeProfile.name}". Other rules stay intact.`
+            )}
+          </div>
+        ) : (
+          <>
+            <div className="das-field">
+              <label className="das-field-label" htmlFor="lt-capture-name">
+                {tr("配置名称", "Profile name")}
+              </label>
+              <input
+                id="lt-capture-name"
+                className="das-input"
+                value={captureName}
+                onChange={(e) => setCaptureName(e.target.value)}
+                placeholder={tr("例如：日常办公", "e.g. Daily Office")}
+              />
+            </div>
+            <div className="das-field">
+              <label className="das-field-label" htmlFor="lt-capture-desc">
+                {tr("备注（可选）", "Notes (optional)")}
+              </label>
+              <input
+                id="lt-capture-desc"
+                className="das-input"
+                value={captureDesc}
+                onChange={(e) => setCaptureDesc(e.target.value)}
+                placeholder={tr("简短说明用途", "Short note")}
+              />
+            </div>
+            {activeProfile && (
+              <label className="lt-inline-switch" style={{ justifyContent: "space-between" }}>
+                <span>{tr("保存后立即启用此配置", "Activate after saving")}</span>
+                <Switch
+                  checked={captureSetActive}
+                  onChange={setCaptureSetActive}
+                  ariaLabel={tr("保存后立即启用此配置", "Activate after saving")}
+                />
+              </label>
+            )}
+          </>
+        )}
+      </Modal>
+
+      {/* Multi-Template Built-in Preset Preview Modal */}
+      <Modal
+        open={presetOpen}
+        wide
+        onClose={() => !presetBusy && setPresetOpen(false)}
+        title={tr("选择内置推荐配置", "Built-in Presets")}
+        footer={
+          <>
+            <Button variant="ghost" disabled={presetBusy} onClick={() => setPresetOpen(false)}>
+              {tr("取消", "Cancel")}
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={!chosenPresetCount || presetBusy}
+              onClick={() => handleSavePreset(false)}
+            >
+              {tr("仅保存", "Save only")}
+            </Button>
+            <Button
+              variant="primary"
+              loading={presetBusy}
+              disabled={!chosenPresetCount}
+              onClick={() => handleSavePreset(true)}
+            >
+              {tr(`保存并开始保护 (${chosenPresetCount})`, `Save & guard (${chosenPresetCount})`)}
+            </Button>
+          </>
+        }
+      >
+        <SegmentedControl<PresetKey>
+          value={presetKey}
+          ariaLabel={tr("推荐模板分类", "Preset template")}
+          onChange={(k) => {
+            setPresetKey(k);
+            setPresetExcluded([]);
+          }}
+          options={PRESET_LIST.map((tpl) => ({
+            value: tpl.key,
+            label:
+              tpl.key === "office"
+                ? tr("日常办公", "Daily Office")
+                : tpl.key === "developer"
+                  ? tr("开发者极简", "Developer")
+                  : tr("影音与阅读", "Media & Reading"),
+          }))}
+        />
+        <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+          {tr(
+            `${PRESET_TEMPLATES[presetKey].description} · 仅保存规则，不改动现有默认`,
+            "Matches installed apps on this PC · Saves rules only, does not change current defaults"
+          )}
+        </div>
+        {presetPreview.length === 0 ? (
+          <div className="das-card">
+            <div className="das-empty" style={{ padding: "24px 16px" }}>
+              <div className="das-empty-title">{tr("未匹配到相关软件", "No matching apps found")}</div>
+              <div className="das-empty-desc">
+                {tr("可切换模板，或直接保存当前默认打开方式。", "Try another preset or capture your current defaults.")}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="das-preset-list">
+            {presetPreview.map(({ app, targets }) => {
+              const checked = !presetExcluded.includes(app.app_key);
+              return (
+                <label key={app.app_key} className="das-preset-item">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() =>
+                      setPresetExcluded((keys) =>
+                        checked ? [...keys, app.app_key] : keys.filter((k) => k !== app.app_key)
+                      )
+                    }
+                  />
+                  <div>
+                    <span>{app.display_name}</span>
+                    <small>{targets.join("  ")}</small>
+                  </div>
+                </label>
+              );
+            })}
+          </div>
+        )}
+      </Modal>
+
+      {/* Rename Profile Modal */}
+      <Modal
+        open={renameOpen}
+        onClose={() => setRenameOpen(false)}
+        title={tr("重命名配置", "Rename Profile")}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setRenameOpen(false)}>
+              {tr("取消", "Cancel")}
+            </Button>
+            <Button variant="primary" loading={savingMeta} onClick={handleRenameSubmit}>
+              {tr("保存", "Save")}
+            </Button>
+          </>
+        }
+      >
+        <div className="das-field">
+          <label className="das-field-label" htmlFor="lt-edit-name">
+            {tr("名称", "Name")}
+          </label>
+          <input
+            id="lt-edit-name"
+            className="das-input"
+            value={editName}
+            onChange={(e) => setEditName(e.target.value)}
+          />
+        </div>
+        <div className="das-field">
+          <label className="das-field-label" htmlFor="lt-edit-desc">
+            {tr("备注（可选）", "Notes (optional)")}
+          </label>
+          <input
+            id="lt-edit-desc"
+            className="das-input"
+            value={editDesc}
+            onChange={(e) => setEditDesc(e.target.value)}
+          />
+        </div>
+      </Modal>
+
+      {/* Delete Confirm Modal */}
+      <Modal
+        open={deleteOpen}
+        onClose={() => setDeleteOpen(false)}
+        title={tr("删除配置", "Delete Profile")}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setDeleteOpen(false)}>
+              {tr("取消", "Cancel")}
+            </Button>
+            <Button variant="danger" onClick={handleDeleteProfile}>
+              {tr("删除", "Delete")}
+            </Button>
+          </>
+        }
+      >
+        <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>
+          {tr(
+            `删除「${activeProfile?.name ?? ""}」？不影响系统当前默认软件。`,
+            `Delete "${activeProfile?.name ?? ""}"? System defaults will not be changed.`
+          )}
+        </div>
+      </Modal>
 
       <Toaster />
     </div>

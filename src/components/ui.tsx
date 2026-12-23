@@ -264,10 +264,11 @@ interface SheetProps {
   onClose: () => void;
   title: React.ReactNode;
   footer?: React.ReactNode;
+  wide?: boolean;
   children: React.ReactNode;
 }
 
-export function Sheet({ open, onClose, title, footer, children }: SheetProps) {
+export function Sheet({ open, onClose, title, footer, wide = false, children }: SheetProps) {
   const [rendered, setRendered] = useState(open);
   const [visible, setVisible] = useState(false);
 
@@ -299,7 +300,7 @@ export function Sheet({ open, onClose, title, footer, children }: SheetProps) {
     <>
       <div className={`das-backdrop ${visible ? "open" : ""}`} onClick={onClose} />
       <aside
-        className={`das-sheet ${visible ? "open" : ""}`}
+        className={`das-sheet ${wide ? "wide" : ""} ${visible ? "open" : ""}`}
         role="dialog"
         aria-modal="true"
       >
@@ -323,11 +324,12 @@ interface ModalProps {
   open: boolean;
   onClose: () => void;
   title: string;
+  wide?: boolean;
   footer?: React.ReactNode;
   children: React.ReactNode;
 }
 
-export function Modal({ open, onClose, title, footer, children }: ModalProps) {
+export function Modal({ open, onClose, title, wide = false, footer, children }: ModalProps) {
   const [rendered, setRendered] = useState(open);
   const [visible, setVisible] = useState(false);
 
@@ -359,7 +361,11 @@ export function Modal({ open, onClose, title, footer, children }: ModalProps) {
     <>
       <div className={`das-backdrop ${visible ? "open" : ""}`} onClick={onClose} />
       <div className="das-modal-wrap">
-        <div className={`das-modal ${visible ? "open" : ""}`} role="dialog" aria-modal="true">
+        <div
+          className={`das-modal ${wide ? "wide" : ""} ${visible ? "open" : ""}`}
+          role="dialog"
+          aria-modal="true"
+        >
           <div className="das-modal-head">
             <span className="das-modal-title">{title}</span>
             <Button variant="ghost" size="sm" icon={<X size={15} />} onClick={onClose} aria-label="关闭" />

@@ -228,6 +228,32 @@ export interface AppSettings {
   close_to_tray: boolean;
   watchdog_enabled: boolean;
   autostart_enabled: boolean;
+  popup_alert_enabled: boolean;
+}
+
+export interface StorageInfo {
+  mode: "default" | "custom" | "portable";
+  active_dir: string;
+  default_dir: string;
+  portable_dir: string;
+  custom_dir: string | null;
+}
+
+export interface AlertDriftItem {
+  target: string;
+  expected_prog_id: string;
+  expected_display_name: string;
+  actual_prog_id: string | null;
+  actual_display_name: string | null;
+  likely_ucpd_protected: boolean;
+  deeplink_uri: string;
+}
+
+export interface PendingAlertPayload {
+  profile_id: string;
+  profile_name: string;
+  is_preview: boolean;
+  items: AlertDriftItem[];
 }
 
 export interface AuditEvent {
@@ -236,6 +262,31 @@ export interface AuditEvent {
   kind: string;
   target: string;
   detail: string;
+  expected_app?: string | null;
+  actual_app?: string | null;
+  actual_prog_id?: string | null;
+  actual_executable?: string | null;
+  source_clue?: string | null;
+}
+
+export type StaleEntryKind = "file_ext_open_with" | "classes_open_with" | "user_application";
+
+export interface StaleOpenWithItem {
+  id: string;
+  kind: StaleEntryKind;
+  target: string;
+  entry_name: string;
+  display_name: string;
+  missing_path: string | null;
+  registry_path: string;
+  reason: string;
+}
+
+export interface CleanupReport {
+  removed_count: number;
+  failed_count: number;
+  backup_path: string | null;
+  errors: string[];
 }
 
 export const CATEGORY_LABELS: Record<AssocCategory | "all", string> = {

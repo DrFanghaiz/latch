@@ -1,0 +1,358 @@
+import { useEffect, useState } from "react";
+import { ChevronDown, ChevronUp, FolderOpen, FolderPlus, Plus, Trash2, Upload } from "lucide-react";
+import { api } from "../api";
+import { useI18n } from "../i18n";
+import type { CustomAppInfo } from "../types";
+import { Button, ConfirmPopover, Sheet, Switch, toast } from "./ui";
+
+interface PortableSheetProps {
+  open: boolean;
+  prefillExtension: string | null;
+  prefillExePath: string | null;
+  hasActiveProfile: boolean;
+  onClose: () => void;
+  onConsumedPrefill: () => void;
+  onChanged: () => void;
+}
+
+export function PortableSheet({
+  open,
+  prefillExtension,
+  prefillExePath,
+  hasActiveProfile,
+  onClose,
+  onConsumedPrefill,
+  onChanged,
+}: PortableSheetProps) {
+  const { tr } = useI18n();
+  const [apps, setApps] = useState<CustomAppInfo[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  const [adding, setAdding] = useState(false);
+  const [exePath, setExePath] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [extText, setExtText] = useState("");
+  const [argsTemplate, setArgsTemplate] = useState('"%1"');
+  const [showAdvancedArgs, setShowAdvancedArgs] = useState(false);
+  const [applyTargetExt, setApplyTargetExt] = useState<string | null>(null);
+  const [applyImmediately, setApplyImmediately] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+
+  const loadApps = async () => {
+    setLoading(true);
+    try {
+      const list = await api.listCustomApps();
+      setApps(list);
+    } catch (err) {
+      toast.error(`加载失败：${String(err)}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open) {
+      void loadApps();
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (open && (prefillExtension || prefillExePath)) {
+      if (prefillExtension) {
+        setExtText(prefillExtension);
+        setApplyTargetExt(prefillExtension);
+        setApplyImmediately(true);
+      }
+      if (prefillExePath) {
+        setExePath(prefillExePath);
+        const base = prefillExePath.split(/[\\/]/).pop() ?? "";
+        setDisplayName(base.replace(/\.exe$/i, ""));
+      }
+      setAdding(true);
+      onConsumedPrefill();
+    }
+  }, [open, prefillExtension, prefillExePath, onConsumedPrefill]);
+
+  const handleBrowseExe = async () => {
+    const picked = await api.pickFile("选择可执行文件", ["exe"]);
+    if (!picked) return;
+    setExePath(picked);
+    if (!displayName.trim()) {
+      const base = picked.split(/[\\/]/).pop() ?? "";
+      setDisplayName(base.replace(/\.exe$/i, ""));
+    }
+  };
+
+  const handleRegister = async () => {
+    if (!exePath.trim()) {
+      toast.warning("请选择 .exe 文件");
+      return;
+    }
+    const extensions = extText
+      .split(/[\s,;，；]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((s) => (s.startsWith(".") ? s.toLowerCase() : `.${s.toLowerCase()}`));
+
+    setSubmitting(true);
+    try {
+      const info = await api.registerCustomApp({
+        exe_path: exePath.trim(),
+        display_name: displayName.trim(),
+        extensions,
+        args_template: argsTemplate.trim() || null,
+        id_suffix: null,
+      });
+
+      const targetToApply =
+        applyImmediately && applyTargetExt && extensions.includes(applyTargetExt.toLowerCase())
+          ? applyTargetExt
+          : null;
+
+      setAdding(false);
+      setExePath("");
+      setDisplayName("");
+      setExtText("");
+      setShowAdvancedArgs(false);
+      setApplyTargetExt(null);
+      await loadApps();
+
+      if (targetToApply) {
+        try {
+          const applied = await api.applySingle(targetToApply, info.prog_id, hasActiveProfile);
+          if (applied.outcome.kind === "applied" && applied.outcome.verified_match) {
+            toast.success(`已添加「${info.display_name}」并设为 ${targetToApply} 默认应用`);
+            onChanged();
+            onClose();
+            return;
+          } else if (applied.outcome.kind === "ucpd_protected") {
+            toast.warning(`已添加「${info.display_name}」，${targetToApply} 受系统保护需在设置确认`);
+            onChanged();
+            onClose();
+            return;
+          }
+        } catch {
+          // fallback toast
+        }
+      }
+
+      toast.success(`已添加「${info.display_name}」`);
+      onChanged();
+    } catch (err) {
+      toast.error(`添加失败：${String(err)}`);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleUnregister = async (app: CustomAppInfo) => {
+    try {
+      await api.unregisterCustomApp(app.prog_id, app.extensions ?? []);
+      toast.success(`已移除「${app.display_name}」`);
+      await loadApps();
+      onChanged();
+    } catch (err) {
+      toast.error(`移除失败：${String(err)}`);
+    }
+  };
+
+  return (
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title={
+        <>
+          <FolderPlus size={16} color="var(--text-secondary)" />
+          <span>{tr("便携软件", "Portable Apps")}</span>
+        </>
+      }
+      footer={
+        adding ? (
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setAdding(false)}>
+              {tr("取消", "Cancel")}
+            </Button>
+            <Button variant="primary" size="sm" loading={submitting} onClick={handleRegister}>
+              {applyImmediately && applyTargetExt
+                ? tr(`添加并设为 ${applyTargetExt} 默认`, `Add & set default for ${applyTargetExt}`)
+                : tr("确认添加", "Add app")}
+            </Button>
+          </>
+        ) : (
+          <>
+            <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+              {tr("免管理员 · 仅当前用户生效", "No admin · Current user only")}
+            </span>
+            <Button
+              variant="primary"
+              size="sm"
+              icon={<Plus size={13} />}
+              onClick={() => {
+                setApplyTargetExt(null);
+                setAdding(true);
+              }}
+            >
+              {tr("添加本地 .exe", "Add local .exe")}
+            </Button>
+          </>
+        )
+      }
+    >
+      {adding && (
+        <div>
+          <div className="das-section-label">{tr("新增便携程序", "Register portable app")}</div>
+          <div className="lt-panel-card">
+            <div className="das-field">
+              <label className="das-field-label" htmlFor="lt-portable-exe">
+                {tr("程序路径 (.exe)", "Executable (.exe)")}
+              </label>
+              <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  id="lt-portable-exe"
+                  className="das-input das-mono"
+                  value={exePath}
+                  onChange={(e) => setExePath(e.target.value)}
+                  placeholder="D:\Tools\SumatraPDF\SumatraPDF.exe"
+                  style={{ flex: 1, fontSize: 12 }}
+                />
+                <Button variant="secondary" icon={<FolderOpen size={14} />} onClick={handleBrowseExe}>
+                  {tr("浏览", "Browse")}
+                </Button>
+              </div>
+            </div>
+
+            <div className="lt-form-grid-2">
+              <div className="das-field">
+                <label className="das-field-label" htmlFor="lt-portable-name">
+                  {tr("显示名称", "Display name")}
+                </label>
+                <input
+                  id="lt-portable-name"
+                  className="das-input"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  placeholder="SumatraPDF"
+                />
+              </div>
+
+              <div className="das-field">
+                <label className="das-field-label" htmlFor="lt-portable-exts">
+                  {tr("关联格式", "Extensions")}
+                </label>
+                <input
+                  id="lt-portable-exts"
+                  className="das-input das-mono"
+                  value={extText}
+                  onChange={(e) => setExtText(e.target.value)}
+                  placeholder=".pdf, .epub"
+                  style={{ fontSize: 12 }}
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              className="lt-link-toggle"
+              onClick={() => setShowAdvancedArgs((v) => !v)}
+            >
+              {showAdvancedArgs ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              <span>{tr('启动参数（默认 "%1"）', 'Arguments (default "%1")')}</span>
+            </button>
+
+            {showAdvancedArgs && (
+              <div className="das-field">
+                <input
+                  id="lt-portable-args"
+                  className="das-input das-mono"
+                  value={argsTemplate}
+                  onChange={(e) => setArgsTemplate(e.target.value)}
+                  placeholder='"%1"'
+                  style={{ fontSize: 12 }}
+                />
+              </div>
+            )}
+
+            {applyTargetExt && (
+              <label className="lt-inline-switch" style={{ justifyContent: "space-between" }}>
+                <span>添加后立即设为 {applyTargetExt} 默认应用</span>
+                <Switch
+                  checked={applyImmediately}
+                  onChange={setApplyImmediately}
+                  ariaLabel="添加后立即设为默认应用"
+                />
+              </label>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!adding && (
+        <div className="lt-drop-hint">
+          <Upload size={13} style={{ flexShrink: 0 }} />
+          <span>
+            {tr("拖入 .exe 到主窗口可自动填好路径", "Drop any .exe onto the main window to prefill")}
+          </span>
+        </div>
+      )}
+
+      {loading && apps.length === 0 ? (
+        <div className="das-card">
+          <div className="das-skeleton-row">
+            <div className="das-skel" style={{ width: 120, height: 14 }} />
+            <div className="das-skel" style={{ width: "45%", height: 12 }} />
+          </div>
+        </div>
+      ) : apps.length === 0 && !adding ? (
+        <div className="das-card">
+          <div className="das-empty">
+            <div className="das-empty-icon">
+              <FolderPlus size={18} />
+            </div>
+            <div className="das-empty-title">{tr("暂无便携软件", "No portable apps")}</div>
+            <div className="das-empty-desc">
+              {tr("添加 .exe 后即可在任意格式中设为默认。", "Register any .exe to assign it as default.")}
+            </div>
+          </div>
+        </div>
+      ) : apps.length > 0 ? (
+        <div>
+          <div className="lt-audit-section-head">
+            <span className="das-section-label" style={{ marginBottom: 0 }}>
+              已注册便携软件
+            </span>
+            <span className="lt-count-quiet">{apps.length} 个</span>
+          </div>
+          <div className="das-card">
+            {apps.map((app) => (
+              <div key={app.prog_id} className="lt-sheet-row">
+                <div className="das-app-info" style={{ gap: 4, flex: 1 }}>
+                  <span className="das-app-name">{app.display_name}</span>
+                  <span className="das-app-sub das-mono" title={app.exe_path}>
+                    {app.exe_path}
+                  </span>
+                  {app.extensions && app.extensions.length > 0 && (
+                    <div className="lt-snap-chips">
+                      {app.extensions.map((ext) => (
+                        <span key={ext} className="lt-snap-chip">
+                          <span className="lt-snap-chip-ext">{ext}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <ConfirmPopover
+                  message={`移除「${app.display_name}」并清理其扩展名注册？`}
+                  confirmLabel="移除"
+                  onConfirm={() => handleUnregister(app)}
+                >
+                  <Button size="sm" variant="ghost" icon={<Trash2 size={13} />} aria-label="移除" />
+                </ConfirmPopover>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </Sheet>
+  );
+}

@@ -1,6 +1,6 @@
 [package]
 name = "latch"
-version = "0.1.0"
+version = "0.5.0"
 description = "Lightweight Windows default file association manager & tamper guardian"
 edition = "2021"
 
@@ -26,7 +26,10 @@ tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
 windows = { version = "0.52", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Registry",
+    "Win32_UI_Controls",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

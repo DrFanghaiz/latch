@@ -1,11 +1,13 @@
 {
   "name": "latch",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.5.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "check:ui": "node scripts/check-ui-guardrails.mjs",
     "build": "tsc --noEmit && vite build",
+    "verify": "pnpm check:ui && pnpm build && cargo test --workspace",
     "preview": "vite preview",
     "tauri": "tauri",
     "build:exe": "tauri build --no-bundle"

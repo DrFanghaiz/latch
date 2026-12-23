@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AppSettings,
@@ -9,13 +10,17 @@ import type {
   AuditEvent,
   BatchApplyReport,
   CategoryAppOption,
+  CleanupReport,
   CustomAppInfo,
   CustomAppRequest,
   DiffReport,
   GuardMode,
+  PendingAlertPayload,
   ProgIdCandidate,
   SingleApplyResult,
   SnapshotMeta,
+  StaleOpenWithItem,
+  StorageInfo,
   SystemEnv,
   WatchdogCheckResult,
 } from "./types";
@@ -64,7 +69,40 @@ const mockState = {
     close_to_tray: true,
     watchdog_enabled: true,
     autostart_enabled: false,
+    popup_alert_enabled: true,
   } as AppSettings,
+  storage: {
+    mode: "default",
+    active_dir: "C:\\Users\\demo\\AppData\\Local\\Latch",
+    default_dir: "C:\\Users\\demo\\AppData\\Local\\Latch",
+    portable_dir: "E:\\Projects\\deafultAppSelect\\data",
+    custom_dir: null,
+  } as StorageInfo,
+  pendingAlert: {
+    profile_id: "profile-work-default",
+    profile_name: "日常办公",
+    is_preview: true,
+    items: [
+      {
+        target: ".mp4",
+        expected_prog_id: "PotPlayerMini64.mp4",
+        expected_display_name: "PotPlayer",
+        actual_prog_id: "QQMusic.mp4",
+        actual_display_name: "QQ 音乐",
+        likely_ucpd_protected: false,
+        deeplink_uri: "ms-settings:defaultapps",
+      },
+      {
+        target: ".png",
+        expected_prog_id: "Photos",
+        expected_display_name: "照片查看器",
+        actual_prog_id: "WPS.PIC.png",
+        actual_display_name: "WPS 图片",
+        likely_ucpd_protected: false,
+        deeplink_uri: "ms-settings:defaultapps",
+      },
+    ],
+  } as PendingAlertPayload | null,
   associations: [
     {
       target: ".doc",
@@ -416,20 +454,98 @@ const mockState = {
   ] as SnapshotMeta[],
   snoozeSecs: 0,
   customApps: [] as CustomAppInfo[],
+  staleOpenWith: [
+    {
+      id: "FileExtOpenWith:.mp4:OldPlayer.mp4",
+      kind: "file_ext_open_with",
+      target: ".mp4",
+      entry_name: "OldPlayer.mp4",
+      display_name: "StormPlayer",
+      missing_path: "C:\\Program Files\\StormPlayer\\StormPlayer.exe",
+      registry_path: "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.mp4\\OpenWithProgids",
+      reason: "missing_exe",
+    },
+    {
+      id: "ClassesOpenWith:.pdf:FoxitOld.Document",
+      kind: "classes_open_with",
+      target: ".pdf",
+      entry_name: "FoxitOld.Document",
+      display_name: "Foxit Reader (Old)",
+      missing_path: "C:\\Program Files (x86)\\Foxit Software\\Foxit Reader\\FoxitReader.exe",
+      registry_path: "HKCU\\Software\\Classes\\.pdf\\OpenWithProgids",
+      reason: "missing_exe",
+    },
+    {
+      id: "UserApplication:OldZip.exe",
+      kind: "user_application",
+      target: "OldZip.exe",
+      entry_name: "OldZip.exe",
+      display_name: "OldZip",
+      missing_path: "D:\\Tools\\OldZip\\OldZip.exe",
+      registry_path: "HKCU\\Software\\Classes\\Applications\\OldZip.exe",
+      reason: "missing_exe",
+    },
+  ] as StaleOpenWithItem[],
   audit: [
     {
       id: "ev-1",
-      timestamp: "2026-12-22T11:32:18Z",
+      timestamp: "2026-12-22T11:42:18Z",
       kind: "drifted",
-      target: ".mp4",
-      detail: "期望 PotPlayer 专用播放（64 位版），当前被修改为 QQ 音乐",
+      target: ".pptx",
+      detail: "期望 Microsoft PowerPoint，当前为 WPS Office（受系统保护无法自动恢复，需在系统设置确认）",
+      expected_app: "Microsoft PowerPoint",
+      actual_app: "WPS Office",
+      actual_prog_id: "WPP.PPTX.6",
+      actual_executable: "C:\\Program Files\\Kingsoft\\WPS Office\\office6\\wps.exe",
+      source_clue: "检测到 wps.exe 正在运行",
     },
     {
       id: "ev-2",
-      timestamp: "2026-12-22T11:35:04Z",
+      timestamp: "2026-12-22T11:38:04Z",
       kind: "drifted",
       target: ".png",
-      detail: "期望 照片查看器，当前被修改为 WPS 图片",
+      detail: "期望 照片查看器，当前为 WPS 图片",
+      expected_app: "照片查看器",
+      actual_app: "WPS 图片",
+      actual_prog_id: "WPS.PIC.png",
+      actual_executable: "C:\\Program Files\\Kingsoft\\WPS Office\\office6\\photolaunch.exe",
+      source_clue: "photolaunch.exe 近期有安装或更新",
+    },
+    {
+      id: "ev-3",
+      timestamp: "2026-12-22T11:35:40Z",
+      kind: "auto_restored",
+      target: ".mkv",
+      detail: "检测到变更为 QQ 音乐，已自动恢复为 PotPlayer",
+      expected_app: "PotPlayer",
+      actual_app: "QQ 音乐",
+      actual_prog_id: "QQMusic.mkv",
+      actual_executable: "C:\\Program Files\\Tencent\\QQMusic\\QQMusic.exe",
+      source_clue: "检测到 QQMusic.exe 正在运行",
+    },
+    {
+      id: "ev-4",
+      timestamp: "2026-12-22T11:32:18Z",
+      kind: "drifted",
+      target: ".mp4",
+      detail: "期望 PotPlayer，当前为 QQ 音乐",
+      expected_app: "PotPlayer",
+      actual_app: "QQ 音乐",
+      actual_prog_id: "QQMusic.mp4",
+      actual_executable: "C:\\Program Files\\Tencent\\QQMusic\\QQMusic.exe",
+      source_clue: "检测到 QQMusic.exe 正在运行",
+    },
+    {
+      id: "ev-5",
+      timestamp: "2026-12-22T10:15:11Z",
+      kind: "auto_restored",
+      target: ".mp4",
+      detail: "检测到变更为 QQ 音乐，已自动恢复为 PotPlayer",
+      expected_app: "PotPlayer",
+      actual_app: "QQ 音乐",
+      actual_prog_id: "QQMusic.mp4",
+      actual_executable: "C:\\Program Files\\Tencent\\QQMusic\\QQMusic.exe",
+      source_clue: "接管程序：QQMusic.exe",
     },
   ] as AuditEvent[],
 };
@@ -450,46 +566,97 @@ export const api = {
     });
   },
 
+  async inspectTarget(target: string): Promise<AssocSummary> {
+    const norm = target.trim().toLowerCase();
+    if (!isTauriRuntime()) {
+      const existing = mockState.associations.find((a) => a.target === norm);
+      if (existing) return { ...existing };
+      return {
+        target: norm,
+        category: "other",
+        is_protocol: !norm.startsWith("."),
+        likely_ucpd_protected: false,
+        effective_prog_id: null,
+        display_name: null,
+        executable: null,
+        resolved_icon: null,
+        deeplink: null,
+      };
+    }
+    return invoke<AssocSummary>("inspect_target", { target: norm });
+  },
+
   async getCandidates(target: string): Promise<ProgIdCandidate[]> {
     if (!isTauriRuntime()) {
       const cur = mockState.associations.find((a) => a.target === target);
+      const extras: ProgIdCandidate[] =
+        target === ".pptx" || target === ".ppt"
+          ? [
+              {
+                prog_id: "PowerPoint.Show.12",
+                display_name: "Microsoft PowerPoint",
+                executable: "C:\\Program Files\\Microsoft Office\\Root\\Office16\\POWERPNT.EXE",
+                default_icon: null,
+                resolved_icon: "mock:ppt",
+                is_current: cur?.effective_prog_id === "PowerPoint.Show.12",
+                is_uwp: false,
+                is_custom: false,
+                source: "HKLM RegisteredApplications",
+                deeplink: { kind: { RegisteredAppMachine: "Microsoft PowerPoint" }, uri: "ms-settings:defaultapps?registeredAppMachine=Microsoft%20PowerPoint" },
+              },
+              {
+                prog_id: "WPP.PPTX.6",
+                display_name: "WPS Office",
+                executable: "C:\\Program Files\\Kingsoft\\WPS Office\\office6\\wpp.exe",
+                default_icon: null,
+                resolved_icon: "mock:wps",
+                is_current: cur?.effective_prog_id === "WPP.PPTX.6",
+                is_uwp: false,
+                is_custom: false,
+                source: "HKCU OpenWithProgids",
+                deeplink: { kind: { RegisteredAppMachine: "WPS Office" }, uri: "ms-settings:defaultapps?registeredAppMachine=WPS%20Office" },
+              },
+            ]
+          : [
+              {
+                prog_id: "PotPlayerMini64.mp4",
+                display_name: "PotPlayer",
+                executable: "C:\\Program Files\\DAUM\\PotPlayer\\PotPlayerMini64.exe",
+                default_icon: null,
+                resolved_icon: "mock:potplayer",
+                is_current: cur?.effective_prog_id === "PotPlayerMini64.mp4",
+                is_uwp: false,
+                is_custom: false,
+                source: "HKCU OpenWithProgids",
+                deeplink: { kind: { RegisteredAppMachine: "PotPlayerMini64" }, uri: "ms-settings:defaultapps?registeredAppMachine=PotPlayerMini64" },
+              },
+              {
+                prog_id: "AppXqj98qxeaynz6dv4459ayz6bnqxbyaqcs",
+                display_name: "媒体播放器",
+                executable: null,
+                default_icon: null,
+                resolved_icon: "mock:photos",
+                is_current: false,
+                is_uwp: true,
+                is_custom: false,
+                source: "HKCU Classes OpenWithProgids",
+                deeplink: { kind: { RegisteredAumid: "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic" }, uri: "ms-settings:defaultapps?registeredAUMID=Microsoft.ZuneMusic_8wekyb3d8bbwe%21Microsoft.ZuneMusic" },
+              },
+            ];
       return [
         {
           prog_id: cur?.effective_prog_id ?? "PotPlayerMini64.mp4",
-          display_name: cur?.display_name ?? "PotPlayer 专用播放（64 位版）",
+          display_name: cur?.display_name ?? "PotPlayer",
           executable: cur?.executable ?? "C:\\Program Files\\DAUM\\PotPlayer\\PotPlayerMini64.exe",
           default_icon: null,
-          resolved_icon: null,
+          resolved_icon: cur?.resolved_icon ?? "mock:potplayer",
           is_current: true,
           is_uwp: false,
           is_custom: false,
           source: "CurrentDefault",
           deeplink: cur?.deeplink ?? { kind: "GenericSettings", uri: "ms-settings:defaultapps" },
         },
-        {
-          prog_id: "PotPlayerMini64.mp4",
-          display_name: "PotPlayer 专用播放（64 位版）",
-          executable: "C:\\Program Files\\DAUM\\PotPlayer\\PotPlayerMini64.exe",
-          default_icon: null,
-          resolved_icon: null,
-          is_current: cur?.effective_prog_id === "PotPlayerMini64.mp4",
-          is_uwp: false,
-          is_custom: false,
-          source: "HKCU OpenWithProgids",
-          deeplink: { kind: { RegisteredAppMachine: "PotPlayerMini64" }, uri: "ms-settings:defaultapps?registeredAppMachine=PotPlayerMini64" },
-        },
-        {
-          prog_id: "AppXqj98qxeaynz6dv4459ayz6bnqxbyaqcs",
-          display_name: "媒体播放器",
-          executable: null,
-          default_icon: null,
-          resolved_icon: null,
-          is_current: false,
-          is_uwp: true,
-          is_custom: false,
-          source: "HKCU Classes OpenWithProgids",
-          deeplink: { kind: { RegisteredAumid: "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic" }, uri: "ms-settings:defaultapps?registeredAUMID=Microsoft.ZuneMusic_8wekyb3d8bbwe%21Microsoft.ZuneMusic" },
-        },
+        ...extras,
       ].filter((v, idx, arr) => arr.findIndex((x) => x.prog_id === v.prog_id) === idx);
     }
     return invoke<ProgIdCandidate[]>("get_candidates", { target });
@@ -497,7 +664,7 @@ export const api = {
 
   async getCategoryCandidates(targets: string[]): Promise<CategoryAppOption[]> {
     if (!isTauriRuntime()) {
-      const hasDocs = targets.some((t) => [".doc", ".docx", ".pdf", ".txt"].includes(t));
+      const hasDocs = targets.some((t) => [".doc", ".docx", ".pdf", ".txt", ".ppt", ".pptx", ".xls", ".xlsx"].includes(t));
       if (hasDocs) {
         return [
           {
@@ -516,6 +683,20 @@ export const api = {
             },
             already_current_targets: [".pptx"],
             ucpd_targets: [".pdf", ".doc", ".docx", ".xlsx", ".pptx"],
+          },
+          {
+            app_key: "exe:powerpnt.exe",
+            display_name: "Microsoft PowerPoint",
+            executable: "C:\\Program Files\\Microsoft Office\\Root\\Office16\\POWERPNT.EXE",
+            resolved_icon: "mock:ppt",
+            is_uwp: false,
+            is_custom: false,
+            target_prog_ids: {
+              ".ppt": "PowerPoint.Show.8",
+              ".pptx": "PowerPoint.Show.12",
+            },
+            already_current_targets: [".ppt"],
+            ucpd_targets: [".ppt", ".pptx"],
           },
           {
             app_key: "exe:winword.exe",
@@ -555,6 +736,17 @@ export const api = {
           is_custom: false,
           target_prog_ids: { ".mp4": "PotPlayerMini64.mp4", ".mkv": "PotPlayerMini64.mkv", ".avi": "PotPlayerMini64.avi", ".mov": "PotPlayerMini64.mov" },
           already_current_targets: [".mkv", ".avi", ".mov"],
+          ucpd_targets: [],
+        },
+        {
+          app_key: "exe:qqmusic.exe",
+          display_name: "QQ 音乐",
+          executable: "C:\\Program Files\\Tencent\\QQMusic\\QQMusic.exe",
+          resolved_icon: "mock:qqmusic",
+          is_uwp: false,
+          is_custom: false,
+          target_prog_ids: { ".mp4": "QQMusic.mp4", ".mp3": "QQMusic.mp3" },
+          already_current_targets: [".mp4"],
           ucpd_targets: [],
         },
       ];
@@ -758,6 +950,39 @@ export const api = {
     });
   },
 
+  async setTargetsGuardMode(
+    profileId: string,
+    targets: string[],
+    guardMode: GuardMode | null
+  ): Promise<AssocProfile> {
+    if (!isTauriRuntime()) {
+      const p = mockState.profiles.find((x) => x.id === profileId)!;
+      for (const t of targets) {
+        if (guardMode === null) {
+          delete p.rules[t];
+        } else if (p.rules[t]) {
+          p.rules[t].guard_mode = guardMode;
+        } else {
+          const cur = mockState.associations.find((a) => a.target === t);
+          if (cur?.effective_prog_id) {
+            p.rules[t] = {
+              prog_id: cur.effective_prog_id,
+              display_name: cur.display_name ?? cur.effective_prog_id,
+              executable_hint: cur.executable?.split(/[\\/]/).pop() ?? null,
+              guard_mode: guardMode,
+            };
+          }
+        }
+      }
+      return structuredClone(p);
+    }
+    return invoke<AssocProfile>("set_targets_guard_mode", {
+      profileId,
+      targets,
+      guardMode,
+    });
+  },
+
   async upsertRuleInProfile(
     profileId: string,
     target: string,
@@ -866,8 +1091,66 @@ export const api = {
     });
   },
 
+  async readProfilePreview(path: string): Promise<AssocProfile> {
+    if (!isTauriRuntime()) {
+      return {
+        schema_version: 1,
+        id: "imported-dev-demo",
+        name: "开发机配置",
+        description: "从笔记本导出的开发与文档配置",
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        rules: {
+          ".ts": { prog_id: "VSCode.ts", display_name: "Visual Studio Code", executable_hint: "Code.exe", guard_mode: "notify" },
+          ".toml": { prog_id: "VSCode.toml", display_name: "Visual Studio Code", executable_hint: "Code.exe", guard_mode: "notify" },
+          ".mp4": { prog_id: "VLC.mp4", display_name: "VLC Media Player", executable_hint: "vlc.exe", guard_mode: "auto_restore" },
+        },
+      };
+    }
+    return invoke<AssocProfile>("read_profile_preview", { path });
+  },
+
+  async mergeProfileRules(
+    targetProfileId: string,
+    incomingRules: Record<string, AssociationRule>
+  ): Promise<AssocProfile> {
+    if (!isTauriRuntime()) {
+      const p = mockState.profiles.find((x) => x.id === targetProfileId)!;
+      Object.assign(p.rules, incomingRules);
+      return structuredClone(p);
+    }
+    return invoke<AssocProfile>("merge_profile_rules", {
+      targetProfileId,
+      incomingRules,
+    });
+  },
+
   async importProfileFile(path: string): Promise<AssocProfile> {
+    if (!isTauriRuntime()) {
+      const preview = await this.readProfilePreview(path);
+      mockState.profiles.push(preview);
+      return preview;
+    }
     return invoke<AssocProfile>("import_profile_file", { path });
+  },
+
+  async scanStaleOpenWith(): Promise<StaleOpenWithItem[]> {
+    if (!isTauriRuntime()) return structuredClone(mockState.staleOpenWith);
+    return invoke<StaleOpenWithItem[]>("scan_stale_open_with_entries");
+  },
+
+  async cleanStaleOpenWith(items: StaleOpenWithItem[]): Promise<CleanupReport> {
+    if (!isTauriRuntime()) {
+      const ids = new Set(items.map((i) => i.id));
+      mockState.staleOpenWith = mockState.staleOpenWith.filter((i) => !ids.has(i.id));
+      return {
+        removed_count: items.length,
+        failed_count: 0,
+        backup_path: "mock-cleanup-backup.json",
+        errors: [],
+      };
+    }
+    return invoke<CleanupReport>("clean_stale_open_with_entries", { items });
   },
 
   async exportProfileFile(id: string, destPath: string): Promise<void> {
@@ -973,6 +1256,90 @@ export const api = {
     return typeof picked === "string" ? picked : null;
   },
 
+  async pickFolder(title: string): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    const picked = await open({
+      title,
+      directory: true,
+      multiple: false,
+    });
+    return typeof picked === "string" ? picked : null;
+  },
+
+  async getStorageInfo(): Promise<StorageInfo> {
+    if (!isTauriRuntime()) return { ...mockState.storage };
+    return invoke<StorageInfo>("get_storage_info");
+  },
+
+  async setCustomDataDir(path: string | null, migrateExisting = true): Promise<StorageInfo> {
+    if (!isTauriRuntime()) {
+      mockState.storage = {
+        ...mockState.storage,
+        mode: path ? "custom" : "default",
+        active_dir: path ?? mockState.storage.default_dir,
+        custom_dir: path,
+      };
+      return { ...mockState.storage };
+    }
+    return invoke<StorageInfo>("set_custom_data_dir", { path, migrateExisting });
+  },
+
+  async getPendingAlert(): Promise<PendingAlertPayload | null> {
+    if (!isTauriRuntime()) return mockState.pendingAlert;
+    return invoke<PendingAlertPayload | null>("get_pending_alert");
+  },
+
+  async dismissAlertWindow(): Promise<void> {
+    if (!isTauriRuntime()) {
+      mockState.pendingAlert = null;
+      return;
+    }
+    return invoke<void>("dismiss_alert_window");
+  },
+
+  async alertOpenMain(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("alert_open_main");
+  },
+
+  async alertRestoreAll(): Promise<BatchApplyReport | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<BatchApplyReport | null>("alert_restore_all");
+  },
+
+  async alertKeepCurrent(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("alert_keep_current");
+  },
+
+  async previewAlertPopup(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("preview_alert_popup");
+  },
+
+  async setAlertTheme(dark: boolean): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("set_alert_theme", { dark });
+  },
+
+  async getAppVersion(): Promise<string> {
+    if (!isTauriRuntime()) return "0.5.0";
+    return invoke<string>("get_app_version");
+  },
+
+  async openReleasePage(url: string): Promise<void> {
+    if (!isTauriRuntime()) {
+      window.open(url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    return invoke<void>("open_release_page", { url });
+  },
+
+  async onAlertUpdated(cb: () => void): Promise<() => void> {
+    if (!isTauriRuntime()) return () => {};
+    return listen("latch://alert-updated", () => cb());
+  },
+
   async pickSaveFile(title: string, defaultPath: string, extensions: string[]): Promise<string | null> {
     if (!isTauriRuntime()) return null;
     return save({
@@ -990,5 +1357,22 @@ export const api = {
   async onWindowFocused(cb: () => void): Promise<() => void> {
     if (!isTauriRuntime()) return () => {};
     return listen("latch://window-focused", () => cb());
+  },
+
+  async onDragDropEvent(handlers: {
+    onEnter?: (paths: string[]) => void;
+    onDrop: (paths: string[]) => void;
+    onLeave?: () => void;
+  }): Promise<() => void> {
+    if (!isTauriRuntime()) return () => {};
+    return getCurrentWebview().onDragDropEvent((event) => {
+      if (event.payload.type === "enter") {
+        handlers.onEnter?.(event.payload.paths);
+      } else if (event.payload.type === "drop") {
+        handlers.onDrop(event.payload.paths);
+      } else if (event.payload.type === "leave") {
+        handlers.onLeave?.();
+      }
+    });
   },
 };

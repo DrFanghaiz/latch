@@ -25,3 +25,4 @@ desktop.ini
 # Local logs & temp files
 *.log
 .latch/
+.impeccable/

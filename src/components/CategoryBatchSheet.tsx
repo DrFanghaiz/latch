@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, ExternalLink, Layers, Shield } from "lucide-react";
+import { Check, ExternalLink, Layers } from "lucide-react";
 import { api } from "../api";
-import {
-  CATEGORY_LABELS,
-  type AssocCategory,
-  type AssocSummary,
-  type BatchApplyReport,
-  type CategoryAppOption,
+import { useI18n } from "../i18n";
+import type {
+  AssocCategory,
+  AssocSummary,
+  BatchApplyReport,
+  CategoryAppOption,
 } from "../types";
 import { AppIcon } from "./AppIcon";
 import { Button, SegmentedControl, Sheet, Switch, toast } from "./ui";
@@ -50,6 +50,7 @@ export function CategoryBatchSheet({
   onClose,
   onApplied,
 }: CategoryBatchSheetProps) {
+  const { tr, categoryLabel } = useI18n();
   const [category, setCategory] = useState<AssocCategory>(initialCategory);
   const [loading, setLoading] = useState(false);
   const [apps, setApps] = useState<CategoryAppOption[]>([]);
@@ -228,7 +229,7 @@ export function CategoryBatchSheet({
     setLastReport(null);
     try {
       const rep = await api.applyCategoryBatch(
-        `${CATEGORY_LABELS[category]} → ${selectedApp.display_name}`,
+        `${categoryLabel(category)} → ${selectedApp.display_name}`,
         mappings,
         hasActiveProfile && syncActiveProfile
       );
@@ -278,34 +279,31 @@ export function CategoryBatchSheet({
       (i) => "Ok" in i.outcome && i.outcome.Ok.kind === "ucpd_protected"
     ) ?? [];
 
+  const hasProtectedTargets = Boolean(
+    selectedApp &&
+      actionableTargets.some((t) => selectedApp.ucpd_targets.includes(t))
+  );
+
   return (
     <Sheet
       open={open}
+      wide
       onClose={onClose}
       title={
         <>
-          <Layers size={16} color="var(--accent-text)" />
-          <span>按分类批量设置</span>
+          <Layers size={16} color="var(--text-secondary)" />
+          <span>{tr("按分类批量修改", "Batch Switch by Category")}</span>
         </>
       }
       footer={
         <>
           {hasActiveProfile ? (
-            <label
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 8,
-                fontSize: 12.5,
-                color: "var(--text-secondary)",
-                cursor: "pointer",
-              }}
-            >
-              <span>同步到配置</span>
+            <label className="lt-inline-switch">
+              <span>{tr("同步更新当前配置", "Sync to active profile")}</span>
               <Switch
                 checked={syncActiveProfile}
                 onChange={setSyncActiveProfile}
-                ariaLabel="同步到配置"
+                ariaLabel={tr("同步更新当前配置", "Sync to active profile")}
               />
             </label>
           ) : (
@@ -313,34 +311,34 @@ export function CategoryBatchSheet({
           )}
           <Button
             variant="primary"
+            size="sm"
             loading={applying}
             disabled={actionableTargets.length === 0}
             onClick={handleApply}
           >
             {actionableTargets.length > 0
-              ? `应用到 ${actionableTargets.length} 项`
-              : "已是默认"}
+              ? tr(`应用到 ${actionableTargets.length} 项`, `Apply to ${actionableTargets.length}`)
+              : tr("已是默认", "Already default")}
           </Button>
         </>
       }
     >
-      <div style={{ overflowX: "auto", paddingBottom: 2 }}>
+      <div>
         <SegmentedControl<AssocCategory>
           value={category}
-          ariaLabel="选择分类"
+          ariaLabel={tr("选择分类", "Category")}
           onChange={setCategory}
           options={BATCH_CATEGORIES.map((cat) => ({
             value: cat,
-            label: CATEGORY_LABELS[cat],
+            label: categoryLabel(cat),
           }))}
         />
       </div>
 
       {ucpdReportItems.length > 0 && (
-        <div className="das-banner warning">
-          <div className="das-banner-main">
-            <Shield size={15} style={{ flexShrink: 0 }} />
-            <span>以下 {ucpdReportItems.length} 项受系统保护，需在 Windows 设置确认：</span>
+        <div className="lt-panel-card">
+          <div style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text-primary)" }}>
+            以下 {ucpdReportItems.length} 项受 Windows 系统保护，请点击直达系统设置确认：
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
             {ucpdReportItems.map((it) => {
@@ -379,21 +377,23 @@ export function CategoryBatchSheet({
           ))}
         </div>
       ) : apps.length === 0 ? (
-        <div className="das-empty">
-          <div className="das-empty-title">暂无可选应用</div>
-          <div className="das-empty-desc">
-            该分类下未检测到已注册的程序。
+        <div className="das-card">
+          <div className="das-empty">
+            <div className="das-empty-title">暂无可选应用</div>
+            <div className="das-empty-desc">
+              该分类下未检测到已注册的程序。
+            </div>
           </div>
         </div>
       ) : (
         <>
-          <div className="das-batch-zone">
-            <div className="das-batch-zone-head">
-              <span className="das-section-label" style={{ padding: 0 }}>
-                选择应用
+          <div>
+            <div className="lt-audit-section-head">
+              <span className="das-section-label" style={{ marginBottom: 0 }}>
+                {tr("选择目标软件", "Choose app")}
               </span>
-              <span style={{ fontSize: 11.5, color: "var(--text-muted)" }} className="das-tabular">
-                共 {apps.length} 个
+              <span className="lt-count-quiet">
+                {tr(`共 ${apps.length} 个`, `${apps.length} apps`)}
               </span>
             </div>
 
@@ -435,10 +435,12 @@ export function CategoryBatchSheet({
 
                     <span
                       className={`das-pill ${
-                        already === total ? "success" : selected ? "accent" : "neutral"
+                        selected ? "accent" : "neutral"
                       } das-tabular`}
                     >
-                      {already === total ? `全部默认 (${total})` : `支持 ${total} 项`}
+                      {already === total
+                        ? tr(`全部默认 (${total})`, `All set (${total})`)
+                        : tr(`支持 ${total} 项`, `${total} formats`)}
                     </span>
                   </button>
                 );
@@ -447,69 +449,72 @@ export function CategoryBatchSheet({
           </div>
 
           {selectedApp && (
-            <div className="das-batch-zone" style={{ marginTop: 4 }}>
-              <div className="das-batch-zone-head">
-                <span className="das-section-label" style={{ padding: 0 }}>
-                  应用范围
+            <div>
+              <div className="lt-audit-section-head">
+                <span className="das-section-label" style={{ marginBottom: 0 }}>
+                  {tr("勾选应用格式", "Formats to apply")}
                 </span>
                 {selectableTargets.length > 0 && (
                   <button
                     type="button"
+                    className="lt-link-toggle"
+                    style={{ color: "var(--accent-text)" }}
                     onClick={handleToggleAll}
-                    style={{
-                      border: 0,
-                      background: "transparent",
-                      color: "var(--accent-text)",
-                      fontSize: 12,
-                      fontWeight: 500,
-                      cursor: "pointer",
-                      padding: "2px 4px",
-                    }}
                   >
-                    {allSelected ? "取消全选" : "全选"}
+                    {allSelected ? tr("取消全选", "Clear all") : tr("全选", "Select all")}
                   </button>
                 )}
               </div>
 
-              <div className="das-chip-grid">
-                {supportedTargets.map((target) => {
-                  const isAlready = selectedApp.already_current_targets.includes(target);
-                  const isChecked = checkedTargets.has(target);
-                  const isUcpd = selectedApp.ucpd_targets.includes(target);
+              <div className="lt-panel-card">
+                <div className="das-chip-grid">
+                  {supportedTargets.map((target) => {
+                    const isAlready = selectedApp.already_current_targets.includes(target);
+                    const isChecked = checkedTargets.has(target);
+                    const isUcpd = selectedApp.ucpd_targets.includes(target);
 
-                  return (
-                    <button
-                      key={target}
-                      type="button"
-                      className={`das-ext-chip ${
-                        isAlready ? "already" : isChecked ? "checked" : ""
-                      }`}
-                      onClick={() => !isAlready && toggleTarget(target)}
-                      title={
-                        isAlready
-                          ? "当前已由该应用打开"
-                          : isUcpd
-                          ? "系统保护项，应用后将引导打开 Windows 设置"
-                          : "点击勾选或取消"
-                      }
-                    >
-                      {isAlready ? (
-                        <Check size={12} color="var(--success)" />
-                      ) : isChecked ? (
-                        <Check size={12} strokeWidth={2.4} />
-                      ) : null}
-                      <span>{target}</span>
-                      {isUcpd && <Shield size={11} color="var(--warning)" />}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {selectedApp.already_current_targets.length > 0 && (
-                <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                  带绿勾项当前已是默认，将自动跳过。
+                    return (
+                      <button
+                        key={target}
+                        type="button"
+                        className={`das-ext-chip ${
+                          isAlready ? "already" : isChecked ? "checked" : ""
+                        }`}
+                        onClick={() => !isAlready && toggleTarget(target)}
+                        title={
+                          isAlready
+                            ? "当前已由该软件打开"
+                            : isUcpd
+                            ? "受系统保护，应用后将引导打开 Windows 设置确认"
+                            : "点击勾选或取消"
+                        }
+                      >
+                        {isAlready ? (
+                          <Check size={11} strokeWidth={2.2} />
+                        ) : isChecked ? (
+                          <Check size={11} strokeWidth={2.5} />
+                        ) : null}
+                        <span>{target}</span>
+                      </button>
+                    );
+                  })}
                 </div>
-              )}
+
+                {(selectedApp.already_current_targets.length > 0 || hasProtectedTargets) && (
+                  <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                    {[
+                      selectedApp.already_current_targets.length > 0
+                        ? tr("灰显项已是默认", "Muted items are already default")
+                        : null,
+                      hasProtectedTargets
+                        ? tr("部分项需在系统设置确认", "Some require Windows Settings")
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </>

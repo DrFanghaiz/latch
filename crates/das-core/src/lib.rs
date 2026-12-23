@@ -2,6 +2,7 @@ pub mod applier;
 pub mod assoc;
 pub mod batch;
 pub mod catalog;
+pub mod cleanup;
 pub mod crypto;
 pub mod custom_app;
 pub mod deeplink;

@@ -150,8 +150,10 @@ pub fn normalize_target(target: &str) -> String {
 }
 
 pub struct AssocQuerySession {
-    _com: ComGuard,
+    // Field drop order is top-to-bottom in Rust: COM interfaces MUST be declared
+    // before `ComGuard` so `IUnknown::Release` runs before `CoUninitialize`.
     reg: IApplicationAssociationRegistration,
+    _com: ComGuard,
 }
 
 impl AssocQuerySession {
@@ -161,7 +163,7 @@ impl AssocQuerySession {
             CoCreateInstance(&ApplicationAssociationRegistration, None, CLSCTX_INPROC_SERVER)
                 .map_err(|e| format!("CoCreateInstance(ApplicationAssociationRegistration) failed: {e}"))?
         };
-        Ok(Self { _com, reg })
+        Ok(Self { reg, _com })
     }
 
     pub fn query_current_default(&self, target: &str) -> Result<Option<String>, String> {
@@ -1157,5 +1159,21 @@ mod tests {
         let name = resolve_exe_friendly_name(r"C:\Windows\System32\notepad.exe");
         assert!(name.is_some(), "Expected PE friendly name for notepad.exe");
         assert!(!name.unwrap().trim().is_empty());
+    }
+
+    #[test]
+    fn test_assoc_query_session_drop_order_on_fresh_thread() {
+        // Spawns a brand-new OS thread without pre-initialized COM so that dropping
+        // `AssocQuerySession` would immediately segfault (0xc0000005) if `ComGuard`
+        // were ever placed before `reg`.
+        std::thread::spawn(|| {
+            for _ in 0..3 {
+                let session = AssocQuerySession::new().expect("AssocQuerySession::new");
+                let _ = session.query_current_default(".latch_nonexistent_ext");
+                drop(session);
+            }
+        })
+        .join()
+        .expect("COM drop thread must not panic or crash");
     }
 }
