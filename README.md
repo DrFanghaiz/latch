@@ -1,169 +1,95 @@
 <div align="center">
-  <img src="src/assets/app-icon.svg" alt="Latch Logo" width="76" height="76" />
+  <img src="src/assets/app-icon.svg" alt="" width="72" height="72" />
   <h1>Latch</h1>
-  <p><strong>把 Windows 默认打开方式稳稳扣在你选的应用上。</strong></p>
-  <p>轻量、克制、免管理员权限的 Windows 10 / 11 文件关联管理与防篡改守护工具。</p>
-
+  <p><strong>管理 Windows 默认打开方式。双击文件打开了错误的应用？按你保存的配置改回来。</strong></p>
+  <p><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
   <p>
-    <strong>简体中文</strong> · <a href="README.en.md">English</a>
+    <a href="https://github.com/DrFanghaiz/latch/releases/latest"><img src="https://img.shields.io/github/v/release/DrFanghaiz/latch?display_name=tag&amp;style=flat-square&amp;color=245bdb&amp;label=Release" alt="Latest release" /></a>
+    <a href="https://github.com/DrFanghaiz/latch/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/DrFanghaiz/latch/ci.yml?branch=main&amp;style=flat-square&amp;label=CI" alt="CI" /></a>
+    <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20%C2%B7%20x64-0078d6?style=flat-square" alt="Windows 10 / 11 x64" />
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-156a4d?style=flat-square" alt="GPLv3" /></a>
   </p>
-
   <p>
-    <a href="https://github.com/DrFanghaiz/latch/releases/latest"><img src="https://img.shields.io/github/v/release/DrFanghaiz/latch?display_name=tag&style=flat-square&color=245BDB&label=Release" alt="Release" /></a>
-    <a href="https://github.com/DrFanghaiz/latch/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/DrFanghaiz/latch/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" /></a>
-    <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square" alt="Windows 10 / 11" />
-    <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%20v2-1f6feb?style=flat-square" alt="Rust + Tauri v2" />
-    <a href="LICENSE"><img src="https://img.shields.io/github/license/DrFanghaiz/latch?style=flat-square&color=156a4d" alt="GPLv3 License" /></a>
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/Latch_0.6.0_x64-setup.exe"><strong>下载 Windows 安装包</strong></a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/Latch-v0.6.0-x64-portable.exe">免安装版</a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/Latch_0.6.0_x64_en-US.msi">MSI</a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/tag/v0.6.0">v0.6.0 更新说明</a>
   </p>
-</div>
-
-<br />
-
-<div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/defaults-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/defaults-light.png" />
-    <img src="docs/screenshots/defaults-light.png" alt="Latch 主界面 — 单画布按应用聚合与一键防篡改恢复" width="920" />
+    <img src="docs/screenshots/defaults-light.png" width="960" alt="Latch 对比 MP4、PNG、PPTX 的当前默认应用和配置中的应用" />
   </picture>
-  <p><sub>单画布主界面：按应用聚合展示文件类型，被修改项置顶标红、勾选预览后一键恢复（支持浅色 / 深色 / 跟随系统）</sub></p>
+  <p><sub>截图使用演示数据。实际可选的应用取决于你电脑上安装的软件。</sub></p>
 </div>
 
----
+## 第一次用，先看现在的打开方式对不对
 
-## 为什么做 Latch？
+1. **如果已经被改了**，把文件拖到 Latch，或搜索 `.docx`、`.mp4` 等扩展名。点开格式，选回你想用的软件。多个格式可以按应用或分类批量修改。
+2. **如果现在正合适**，点「保存当前打开方式」，勾选想保留的格式。也可以从「推荐配置」选择日常办公、开发者极简或影音与阅读。推荐配置根据本机软件生成，保存时只建立提醒规则，Windows 默认应用保持不变。
+3. **决定下次怎么处理**。启用配置后，在「设置 → 保护与通知」检查后台保护。每种格式可选「仅提醒」「自动改回」或「仅记录」。第一次使用建议先选「仅提醒」。
 
-在 Windows 上，刚装完或更新完某款办公、影音或网盘软件，`.pptx`、`.mp4`、`.png`、`.zip` 的默认打开方式往往在不知情时就被悄悄改掉。系统自带的「默认应用」设置需要逐个扩展名翻找，而不少老工具要么已经失效于 Windows 11 24H2+ 的 `UserChoiceLatest` 新哈希机制，要么粗暴关闭系统内核保护驱动。
+## 打开方式变了，该点哪个？
 
-**Latch** 用纯用户态 Rust 引擎与极简单画布桌面工作台解决这件事：
-- **看得清**：按应用聚合所有常见扩展名，支持搜索任意自定义后缀或 URI 协议，拖入任意文件直达改默认；
-- **改得快**：单选即时切换、按软件视角批量替换/接管同类格式、应用配置前勾选预览（Dry-Run），常规后缀免管理员生效；
-- **守得住**：后台零轮询监听篡改，提供 Windows 11 原生透明磨砂右下角恢复浮窗、UCPD 系统保护连续确认向导、变更来源线索与高频改写统计。
+假设你保存了用 **PotPlayer** 播放 `.mp4` 的配置，Windows 现在却用 **QQ 音乐** 打开视频。
 
----
+| 你想做的事 | 操作 | 结果 |
+| --- | --- | --- |
+| 改回 PotPlayer | **按配置改回** | 修改 Windows 的 `.mp4` 默认应用，配置保持原样 |
+| 以后就用 QQ 音乐 | **用当前应用更新配置** | 将 QQ 音乐记入配置，Windows 保持原样 |
+| 一起处理多种格式 | 主界面点 **按配置恢复…** | 先对比，再勾选要按配置改回的格式 |
+| 回到某次操作之前 | **历史 → 历史备份 → 对比并还原…** | 按备份时间选择记录，只还原勾选的格式，配置保持原样 |
 
-## 核心特性
+<p align="center"><img src="docs/screenshots/restore-light.png" width="560" alt="从指定时间的备份还原，只选中 MP4，PNG 留待核对" /></p>
 
-| 能力 | 说明 |
-| :--- | :--- |
-| **双代 Hash 原生读写** | 完整支持 Windows 10/11 传统 `UserChoice`（V0）与 Windows 11 24H2+ `UserChoiceLatest`（V1）哈希计算、免管理员直写与 Shell 回读校验。 |
-| **无感防篡改与磨砂恢复浮窗** | 基于 Win32 零轮询监听；发现修改时在右下角弹出 `284×56px` Windows 11 原生 Acrylic 磨砂浮窗，直接点「恢复」或「保留」1 秒处理完毕，不打断当前工作。 |
-| **系统保护连续确认向导** | 遇到受 Windows `UCPD.sys` 保护的多项格式时，提供连续进度条（`已完成 X / N`），逐项直达系统设置页并在监听到完成修改后自动勾绿跳转下一项。 |
-| **变更来源线索与抢占统计** | 变更日志自动记录修改前后软件与运行中进程/更新线索，生成「高频改写统计」榜单并支持按软件点击筛选时间轴，快速揪出反复篡改默认关联的程序。 |
-| **拖放直达与自定义后缀** | 拖入任意文件直接打开对应扩展名面板，拖入 `.exe` 自动预填便携软件注册；搜索框支持直接输入未收录后缀（如 `.toml` / `.epub` / `.dwg`）或协议查看并管理。 |
-| **按软件批量替换、接管与设防** | 点击任意软件可将其占用的全部格式一键替换为其他软件、接管同类全部格式，或一键为该软件名下全部格式设置防篡改策略；「一键恢复全部」前提供对照勾选预览与自动快照。 |
-| **配置对比合并与跨机同步** | 导入 JSON 配置时先展示「新增 / 覆盖 / 一致」差异预览并支持勾选合并；内置 3 套按本机软件动态生成的推荐模板；支持自定义同步目录（OneDrive）、程序旁 `data/` 便携模式与缺失软件替换向导。 |
-| **失效打开方式体检与清理** | 纯 `HKCU` 用户态扫描已卸载软件在右键「打开方式」与 `Applications` 留下的失效路径（自动跳过当前默认、未挂载移动盘与网络路径），清理前自动备份。 |
-| **中英双语与超轻托盘守护** | 内置简体中文 / English 双语界面（支持自动跟随系统或设置页实时切换）；关闭窗口后释放前端内存仅留纯 Rust 托盘与守护线程，右键菜单可直接切换配置。 |
+如果只改好了一部分，打开「待处理」查看原因。失败的可以单独重试，缺少软件时可以另选应用。遇到 Windows 要求确认的格式，请按引导到系统设置操作，返回后再核对结果。Latch 不会关闭 Windows 的保护机制。
 
----
+> 还原备份前请看一眼当前配置。如果某种格式设为「自动改回」，它可能会再次按配置更改。遇到冲突，可以先暂停保护。
 
-## 界面预览
+## v0.6.0 的另外两处变化
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/screenshots/records-light.png" alt="高频改写统计与变更来源线索时间轴" />
-      <p align="center"><sub><strong>高频改写统计与来源线索</strong>：统计反复篡改默认关联的软件，附带进程与更新来源线索及一键筛选</sub></p>
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/screenshots/alert-light.png" alt="右下角独立透明磨砂恢复浮窗" />
-      <p align="center"><sub><strong>右下角磨砂恢复浮窗（284×56px）</strong>：Windows 11 原生 Acrylic 透明磨砂，单手 1 秒恢复或保留</sub></p>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="docs/screenshots/defaults-dark.png" alt="深色模式单画布界面" width="840" />
-      <p align="center"><sub><strong>深色外观</strong>：纯净中性深灰黑画布与单一钴蓝主色体系，全站通过 WCAG AA 对比度自动护栏校验</sub></p>
-    </td>
-  </tr>
-</table>
+- **清理后可以撤销**。在「历史 → 清理备份」选中对应记录，点「撤销清理」。这只会找回当前用户的「打开方式」菜单记录，已有项会跳过。不会重装软件。旧版备份如果只有摘要，就无法自动撤销。
+- **查到更具体的变更线索**。在「历史 → 变更日志」按格式或应用筛选，展开「查看线索」。你可以看到发现时间、检查方式和当时的程序信息。同名进程运行过或文件最近改过，都不足以判定是谁更改了默认应用。
 
----
+<details>
+<summary>查看变更线索与桌面提醒示例</summary>
 
-## 下载与安装
+<p><img src="docs/screenshots/records-light.png" width="472" alt="PPTX 变更记录中的检查结果和当时线索" /></p>
+<p><img src="docs/screenshots/alert-light.png" width="284" alt="桌面提醒显示 MP4 当前使用 QQ 音乐，配置中使用 PotPlayer" /></p>
 
-前往 **[GitHub Releases](https://github.com/DrFanghaiz/latch/releases/latest)** 下载适用于 Windows 10 / 11 (x64) 的构建产物：
+</details>
 
-| 版本类型 | 文件名示例 | 特点与适用场景 |
-| :--- | :--- | :--- |
-| **便携单文件（免安装）** | `Latch-v0.5.0-x64-portable.exe` | 约 8.9 MB 单文件，双击即用；同目录新建 `data/` 文件夹自动切换便携存储模式，配套独立右下角磨砂恢复浮窗，不依赖系统 Toast。 |
-| **NSIS 安装包（推荐日常）** | `Latch_0.5.0_x64-setup.exe` | 默认当前用户安装（无需管理员权限），自动适配中/英文向导，带开始菜单快捷方式与干净卸载。 |
-| **MSI 安装包** | `Latch_0.5.0_x64_en-US.msi` | 标准 Windows Installer 封装，便于批量分发。 |
+## 下载与升级
 
-> **关于 Windows SmartScreen 提示**：开源版本暂未购买商业 EV 代码签名证书，首次运行可能触发 SmartScreen 提示，点击「更多信息 → 仍要运行」即可。每个 Release 均附带 `SHA256SUMS.txt` 以便校验完整性，所有构建产物均由本仓库 [GitHub Actions](.github/workflows/release.yml) 透明自动产出。
+Windows 10 / 11，64 位。通常选择 [EXE 安装包](https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/Latch_0.6.0_x64-setup.exe)，只为当前用户安装。[免安装版](https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/Latch-v0.6.0-x64-portable.exe) 下载后可直接运行，需要 Windows Installer 的用户可以选 [MSI](https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/Latch_0.6.0_x64_en-US.msi)。升级前请先从系统托盘退出旧版，免安装版只替换程序文件，保留原来的 `data` 文件夹。
 
----
+本版没有代码签名。请从 [GitHub Releases](https://github.com/DrFanghaiz/latch/releases/latest) 下载。可在下载目录运行以下 PowerShell 命令，对照 [SHA256SUMS.txt](https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/SHA256SUMS.txt) 中同名文件的校验值。
 
-## 安全原则与 UCPD 保守策略
-
-修改文件关联的工具最重要的前提是**透明与克制**。Latch 严格遵守以下边界：
-
-| 场景 | Latch 的处理方式 |
-| :--- | :--- |
-| **常规文件后缀**（如 `.mp4`、`.png`、`.zip`、`.txt`、`.csv`、代码文件等） | 在 `HKCU` 下计算合法 V0 / V1 哈希直写并回读校验，全程免管理员权限。 |
-| **受 Windows `UCPD.sys` 保护项**（如 `.pdf`、`http`/`https` 及部分 Win11 版本的 Office 格式） | **绝不禁用、修改或绕过内核驱动**；实写遇系统拦截时自动停止写入且不破坏原有配置，并通过精准 `ms-settings:defaultapps` DeepLink 引导连续确认。 |
-| **数据与隐私** | 日常 **100% 本地离线、零遥测上报**；配置文件、还原点与审计日志以明文 JSON 存储在 `%LOCALAPPDATA%\Latch`（或用户指定的同步目录 / 便携 `data/`）。设置页「检查更新」为纯手动只读查询，仅在你点击按钮时访问 GitHub Releases。 |
-
----
-
-## 项目结构
-
-```text
-latch/
-├── crates/
-│   ├── das-core/     # 核心 Rust 引擎：V0/V1 Hash、注册表扫描、PE 友好名与图标提取、DeepLink、配置/快照、零轮询 Watcher
-│   ├── das-cli/      # 命令行工具：扫描、候选查询、配置捕获/比对/应用、回滚、DISM XML 导出、无害自测
-│   └── das-poc/      # 系统环境探针与只读哈希校验工具
-├── src-tauri/        # Tauri v2 桌面壳：系统托盘、单实例守护、Win11 Acrylic 恢复浮窗、进程线索采样与 IPC 命令
-├── src/              # React + TypeScript 极简单画布工作台
-├── scripts/          # 自动化 UI 对比度 / 文案 / 版本与打包护栏检查
-└── docs/screenshots/ # README 2× 高清预览图
+```powershell
+Get-FileHash .\Latch_0.6.0_x64-setup.exe -Algorithm SHA256
 ```
 
----
+### 配置和备份放在哪里？
 
-## 本地开发与 CLI
+- 默认保存在 `%LOCALAPPDATA%\Latch`。使用免安装版时，在程序旁新建 `data` 文件夹，再启动即可使用便携模式。
+- 可以导出 JSON 配置，换电脑后先对比，再合并或另存。切换数据目录时，只复制目标目录缺少的配置，历史和备份留在原目录。
+- 管理默认应用和后台保护都可以离线使用。手动点「检查更新」时，Latch 会向 GitHub 查询最新版本。
 
-前置环境：Windows 10 / 11、Node.js 20+、`pnpm` 9+、Rust `stable`（通过 `rust-toolchain.toml` 自动管理）。
+## 本地开发
 
-```bash
-# 安装前端依赖
-pnpm install
+前端使用 React 和 TypeScript，桌面端使用 Tauri 2 和 Rust。在 Windows 上准备 Node.js 20+、pnpm 9+、Rust stable、Visual Studio C++ 构建工具和 WebView2。
 
-# 启动开发热重载
-pnpm tauri dev
-
-# 全量自动验证（UI 护栏 + TypeScript 类型检查 + Vite 打包 + Rust 工作区单测）
-pnpm verify
-
-# 运行端到端无害自测（仅使用临时合成后缀并自动清理，不改动真实关联）
-cargo run -p das-cli -- self-test
-
-# 构建独立单文件 latch.exe（内嵌前端资源）
-pnpm build:exe
-
-# 构建完整 Windows 安装包（NSIS / MSI）
-pnpm tauri build
+```powershell
+pnpm install --frozen-lockfile
+pnpm tauri dev     # 启动开发版
+pnpm verify        # 界面规则、前端构建与 Rust 测试
+pnpm build:exe     # 内嵌前端资源的独立程序
+pnpm tauri build   # 生成 EXE 和 MSI 安装包
 ```
 
----
+独立程序位于 `target/release/latch.exe`，安装包位于 `target/release/bundle/`。请使用隔离目录测试，避免影响自己正在使用的配置。
 
-## 迭代路线图
+[更新记录](CHANGELOG.md) · [路线图](ROADMAP.md) · [架构与验证记录](docs/HEALTH_CHECK.md) · [反馈问题](https://github.com/DrFanghaiz/latch/issues) · [参与贡献](CONTRIBUTING.md) · [安全反馈](SECURITY.md)
 
-完整开发与验证记录详见 [ROADMAP.md](ROADMAP.md) 与 [AGENTS.md](AGENTS.md)：
+## 许可与致谢
 
-- [x] `v0.1.0` — Win10 / Win11 双代 Hash 引擎、配置比对、还原点回滚、便携 `.exe` 注册与托盘守护
-- [x] `v0.2.0` — 单画布与纯净中性/钴蓝视觉体系、拖放直达、自定义后缀、按软件批量替换、Dry-Run 预览、托盘切换配置
-- [x] `v0.3.0` — Win11 原生磨砂右下角恢复浮窗、UCPD 连续确认向导、OneDrive 目录同步与便携模式、跨机缺失软件替换、3 套智能模板
-- [x] `v0.4.0` — 变更来源线索与高频改写统计榜单、设置页手动只读更新检查、CI 自动护栏接入与双语文档刷新
-- [x] `v0.5.0` — 配置对比与合并导入、账本软件级一键防篡改保护、纯 HKCU 失效打开方式体检与安全清理、中英双语界面切换（自动 / 中文 / EN）
-
----
-
-## 参与贡献与协议
-
-欢迎通过 [Issues](https://github.com/DrFanghaiz/latch/issues) 反馈兼容性问题（特别是不同 Windows 版本与国产软件的关联特征）或提交 Pull Request，详见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [SECURITY.md](SECURITY.md)。
-
-- **开源协议**：本项目基于 **[GNU General Public License v3.0 (GPLv3)](LICENSE)** 开源。个人与开源项目可按 GPLv3 条款自由使用、修改与分发。
-- **商业授权**：如需闭源商业集成、企业定制或独立商业授权，请联系作者另行获取许可。
-- **技术参考**：Windows 11 `UserChoiceLatest`（V1）哈希算法参考自公开开源研究 [`cssxn/UserChoiceLatestHash`](https://github.com/cssxn/UserChoiceLatestHash)（MIT License）。
+Latch 按 [GNU GPLv3](LICENSE) 开源。如需单独的商业授权，请联系维护者。感谢 [cssxn/UserChoiceLatestHash](https://github.com/cssxn/UserChoiceLatestHash)（MIT）提供的技术参考。

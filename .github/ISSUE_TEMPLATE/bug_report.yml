@@ -14,15 +14,15 @@ body:
     id: latch-version
     attributes:
       label: Latch 版本
-      placeholder: "例如：v0.1.0（便携版 / NSIS 安装版）"
+      placeholder: "例如：v0.6.0（免安装版 / EXE 安装版 / MSI 安装版）"
     validations:
       required: true
   - type: input
     id: windows-env
     attributes:
-      label: Windows 版本与写入模式
-      description: 可在 Latch「设置 → 系统」中查看（请勿粘贴个人 SID 或 MachineId）
-      placeholder: "例如：Windows 11 Pro 24H2 (26100.xxxx) / V1 / UCPD 已启用"
+      label: Windows 版本、文件关联版本和 Windows 保护状态
+      description: 可在 Latch「设置 → 关于与环境」中查看（请勿粘贴个人 SID 或 MachineId）
+      placeholder: "例如：Windows 11 Pro 24H2 (26100.xxxx) / V1 / Windows 保护已启用"
     validations:
       required: true
   - type: textarea
@@ -39,4 +39,4 @@ body:
     id: extra
     attributes:
       label: 补充信息 / 截图（可选）
-      description: 涉及的第三方软件名称、截图或守护日志文字。
+      description: 涉及的第三方软件名称、截图或变更日志文字。请隐去个人路径等敏感信息。

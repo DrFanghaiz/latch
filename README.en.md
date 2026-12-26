@@ -1,124 +1,94 @@
 <div align="center">
-  <img src="src/assets/app-icon.svg" alt="Latch Logo" width="76" height="76" />
+  <img src="src/assets/app-icon.svg" alt="" width="72" height="72" />
   <h1>Latch</h1>
-  <p><strong>Keep your Windows default apps latched where you want them.</strong></p>
-  <p>A lightweight, zero-admin Windows 10 / 11 default file association manager &amp; tamper guardian built with Rust and Tauri v2.</p>
-
+  <p><strong>Manage Windows default apps and put your own choices back when they change.</strong></p>
+  <p><a href="README.md">简体中文</a> · <strong>English</strong></p>
   <p>
-    <a href="README.md">简体中文</a> · <strong>English</strong>
+    <a href="https://github.com/DrFanghaiz/latch/releases/latest"><img src="https://img.shields.io/github/v/release/DrFanghaiz/latch?display_name=tag&amp;style=flat-square&amp;color=245bdb&amp;label=Release" alt="Latest release" /></a>
+    <a href="https://github.com/DrFanghaiz/latch/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/DrFanghaiz/latch/ci.yml?branch=main&amp;style=flat-square&amp;label=CI" alt="CI" /></a>
+    <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20%C2%B7%20x64-0078d6?style=flat-square" alt="Windows 10 / 11 x64" />
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-156a4d?style=flat-square" alt="GPLv3" /></a>
   </p>
-
   <p>
-    <a href="https://github.com/DrFanghaiz/latch/releases/latest"><img src="https://img.shields.io/github/v/release/DrFanghaiz/latch?display_name=tag&style=flat-square&color=245BDB&label=Release" alt="Release" /></a>
-    <a href="https://github.com/DrFanghaiz/latch/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/DrFanghaiz/latch/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" /></a>
-    <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square" alt="Windows 10 / 11" />
-    <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%20v2-1f6feb?style=flat-square" alt="Rust + Tauri v2" />
-    <a href="LICENSE"><img src="https://img.shields.io/github/license/DrFanghaiz/latch?style=flat-square&color=156a4d" alt="GPLv3 License" /></a>
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/Latch_0.6.0_x64-setup.exe"><strong>Download the Windows installer</strong></a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/Latch-v0.6.0-x64-portable.exe">Portable EXE</a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/Latch_0.6.0_x64_en-US.msi">MSI</a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/tag/v0.6.0">What’s new in v0.6.0</a>
   </p>
-</div>
-
-<br />
-
-<div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/defaults-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/defaults-light.png" />
-    <img src="docs/screenshots/defaults-light.png" alt="Latch Single-Canvas Workbench — App-grouped defaults and tamper restore" width="920" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/defaults-dark-en.png" />
+    <img src="docs/screenshots/defaults-light-en.png" width="960" alt="Compare the current Windows apps for MP4, PNG and PPTX with the apps saved in a profile" />
   </picture>
-  <p><sub>Single-canvas app-grouped workbench with live tamper alerts, dry-run selective restore, and adaptive Light / Dark themes</sub></p>
+  <p><sub>Screenshots use sample data. The apps you see depend on what is installed.</sub></p>
 </div>
 
----
+## Start with the defaults you want
 
-## Why Latch?
+1. **Already opening in the wrong app?** Drop a file onto Latch, or search for an extension such as `.docx` or `.mp4`. Click the format to choose an app. You can also change several formats by app or category.
+2. **Happy with your defaults?** Choose **Save defaults** and select the formats to keep. **Presets** offers Daily Office, Developer, and Media & Reading based on the apps on your PC. Saving a preset creates notification rules and leaves Windows defaults alone.
+3. **Choose what should happen next time.** Activate your profile and check **Settings → Protection & alerts → Background protection**. Each format can notify you, automatically switch back, or just log changes. Start with notifications if you want to review each change.
 
-On Windows, third-party installers and silent updates frequently hijack file associations like `.pptx`, `.mp4`, `.png`, or `.zip` without asking. Fixing them through Windows Settings means hunting through extensions one by one, while older utilities either break on Windows 11 24H2+'s `UserChoiceLatest` hash rotation or recklessly disable OS security drivers.
+## Which action should I use?
 
-**Latch** takes a clean, conservative, user-space approach:
-- **Clarity at a glance**: Extensions are grouped by app in a clean single-canvas ledger, with drag-and-drop file inspection and arbitrary custom extension / URI protocol lookup.
-- **Fast recovery**: Single-extension switching, per-app bulk replace / category takeover, dry-run selective restore preview, and tray-menu profile switching.
-- **Unobtrusive guard**: Zero-polling registry monitoring, a compact `284×56px` Windows 11 Acrylic floating alert pill, step-by-step UCPD confirmation wizard, and hijack culprit analytics with live process/update clues.
+Suppose your profile says **PotPlayer** for `.mp4` files, but Windows now opens them in **QQ Music**.
 
----
+| What you want | Action | What changes |
+| --- | --- | --- |
+| Go back to PotPlayer | **Use saved app** | Windows uses your saved choice for `.mp4`. The profile stays the same. |
+| Keep QQ Music from now on | **Save current to profile** | Latch saves QQ Music in your profile. Windows stays as it is. |
+| Fix several defaults | **Apply profile…** in the main window | Review the differences and select the formats you want to change. |
+| Go back to a specific point in time | **History → Snapshots → Compare & restore…** | Pick a dated backup and restore selected formats. Your profile stays the same. |
 
-## Key Features
+<p align="center"><img src="docs/screenshots/restore-light-en.png" width="560" alt="Only MP4 is selected for restoration. PNG needs review." /></p>
 
-| Feature | Details |
-| :--- | :--- |
-| **Dual-Generation Hash Engine** | Native support for both legacy `UserChoice` (V0) and Windows 11 24H2+ `UserChoiceLatest` (V1) hashes with read-back verification and zero administrator privileges. |
-| **Frosted Floating Alert Pill** | Compact `284×56px` native Windows 11 Acrylic bottom-right HUD pill when tampering is detected — one-click **Restore** or **Keep** without relying on unreliable portable-mode system toasts. |
-| **UCPD Continuous Confirmation Wizard** | Guides you through multiple OS-protected formats (`X / N completed`), jumping straight to each app's `ms-settings:defaultapps` page and auto-advancing as soon as Windows applies the change. |
-| **Hijack Culprit Stats & Source Clues** | Logs structured before/after apps plus lightweight user-mode running-process and binary-update clues, with a clickable culprit leaderboard that filters the audit timeline. |
-| **Drag & Drop + Custom Extensions** | Drop any file onto Latch to inspect and switch its extension immediately, drop an `.exe` to prefill portable registration, or search any unlisted extension / protocol (`.toml`, `.epub`, `.dwg`, etc.). |
-| **Per-App Bulk Replace, Takeover & Guard** | Click any app to migrate all of its extensions to another app, claim an entire category, or apply one-click app-level tamper protection; review checkboxes before full restore, backed by automatic snapshots. |
-| **Profile Diff-Merge, Presets & Sync** | Preview New / Replaced / Unchanged diffs before merging imported JSON profiles; includes 3 local-app-aware presets (Office, Developer, Media & Reading), hot-switchable OneDrive sync folder, portable `data/` mode, and a missing-app replacement wizard. |
-| **Stale Open-With Cleanup (`HKCU`)** | Pure user-mode scanner finds dead "Open With" and `Applications` entries left by uninstalled apps (safely skipping active defaults, unplugged drives, and UNC paths) with automatic JSON backup before removal. |
-| **Bilingual UI & Ultra-Light Tray** | Built-in **English / 简体中文** switching (auto-detect or manual toggle in Settings); closing the window frees frontend memory while keeping only the pure-Rust tray & watcher alive, with right-click profile switching. |
+If some changes are still pending, open **Pending**. You can retry failed items, choose a replacement for a missing app, or finish a change in Windows Settings. Return to Latch to check the result. Latch leaves Windows protection in place.
 
----
+> Check your auto-restore rules before restoring a backup. If a rule conflicts with the backup, it may switch the app back again. Pause protection first if needed.
 
-## Screenshots
+## Two more changes in v0.6.0
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/screenshots/records-light.png" alt="Hijack culprit stats and source clues" />
-      <p align="center"><sub><strong>Hijack Leaderboard &amp; Source Clues</strong>: Spot repeat offenders at a glance with running-process / update clues and one-click filtering</sub></p>
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/screenshots/alert-light.png" alt="Compact Windows 11 Acrylic floating alert pill" />
-      <p align="center"><sub><strong>Compact Acrylic Alert Pill (284×56px)</strong>: Native Win11 translucent frosted glass for 1-second restore or keep</sub></p>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="docs/screenshots/defaults-dark.png" alt="Dark mode single-canvas workbench" width="840" />
-      <p align="center"><sub><strong>Dark Mode</strong>: Pure neutral charcoal surfaces paired with a single cobalt accent, CI-verified against WCAG AA contrast guardrails</sub></p>
-    </td>
-  </tr>
-</table>
+- **Undo cleanup.** Go to **History → Cleanup** and choose **Undo cleanup**. Latch restores removed *Open with* entries for the current user and skips entries that already exist. This does not reinstall apps. Older summary-only records lack the original data needed to undo a cleanup.
+- **Inspect a change.** In **History → Log**, filter by app or format and expand **Evidence**. Check when and how the change was detected and which program was in use. A matching process name or recent file modification alone cannot tell you who changed a default.
 
----
+<details>
+<summary>See an example from the change log</summary>
 
-## Download & Install
+<p><img src="docs/screenshots/records-light-en.png" width="472" alt="Detection time and program details for a change to the PPTX default" /></p>
 
-Grab the latest Windows 10 / 11 (x64) release from **[GitHub Releases](https://github.com/DrFanghaiz/latch/releases/latest)**:
+</details>
 
-| Package | Example Filename | Best For |
-| :--- | :--- | :--- |
-| **Portable `.exe`** | `Latch-v0.5.0-x64-portable.exe` | ~8.9 MB single binary, zero installation; create a `data/` folder beside it for full portable storage mode and native floating alerts. |
-| **NSIS Installer (Recommended)** | `Latch_0.5.0_x64-setup.exe` | Per-user install (no UAC prompt), Start Menu shortcut, bilingual wizard, clean uninstall. |
-| **MSI Installer** | `Latch_0.5.0_x64_en-US.msi` | Standard Windows Installer package for scripted or enterprise rollout. |
+## Download and upgrade
 
-> **SmartScreen Note**: Open-source releases are not yet Authenticode-signed. Every release includes `SHA256SUMS.txt` and is built transparently via [GitHub Actions](.github/workflows/release.yml).
+For Windows 10 and 11 on x64. The [EXE installer](https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/Latch_0.6.0_x64-setup.exe) installs for the current user. You can also run the [portable EXE](https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/Latch-v0.6.0-x64-portable.exe) directly or download the [MSI](https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/Latch_0.6.0_x64_en-US.msi) for Windows Installer. Quit Latch from the system tray before upgrading. If you use the portable edition, replace the executable and keep your `data` folder.
 
----
+This release is unsigned. Download it from [GitHub Releases](https://github.com/DrFanghaiz/latch/releases/latest). To check your download, run this command in PowerShell from the download folder and compare the result with the matching line in [SHA256SUMS.txt](https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/SHA256SUMS.txt).
 
-## Security & Conservative UCPD Policy
-
-- **No UCPD bypass**: Latch never disables, tampers with, or bypasses Microsoft's `UCPD.sys` kernel driver. Standard extensions write directly in `HKCU`; UCPD-protected targets gracefully guide you through targeted `ms-settings:defaultapps` deep links without corrupting existing registry state.
-- **Zero admin required**: All registry writes, portable registrations, and autostart entries live strictly in `HKCU`.
-- **Offline by default & zero telemetry**: No background network calls or analytics. Profiles, snapshots, and audit logs are stored as plain JSON in `%LOCALAPPDATA%\Latch` (or your custom sync / portable `data/` directory). The Settings "Check for Updates" button is strictly manual and read-only.
-
----
-
-## Development & CLI
-
-Requirements: Windows 10 / 11, Node.js 20+, `pnpm` 9+, Rust `stable` (managed automatically via `rust-toolchain.toml`).
-
-```bash
-pnpm install
-pnpm tauri dev                    # Hot-reload desktop dev mode
-pnpm verify                       # UI guardrails + tsc + Vite build + Rust unit tests
-cargo run -p das-cli -- self-test # Harmless synthetic E2E verification
-pnpm build:exe                    # Build standalone portable latch.exe
-pnpm tauri build                  # Build NSIS & MSI installers
+```powershell
+Get-FileHash .\Latch_0.6.0_x64-setup.exe -Algorithm SHA256
 ```
 
----
+### Where does Latch store my data?
 
-## License & Acknowledgments
+- The default location is `%LOCALAPPDATA%\Latch`. For portable storage, create a `data` folder next to the executable before starting Latch.
+- Export profiles as JSON and preview differences before merging or saving a separate profile on another PC. Switching data folders copies only missing profiles. History and backups stay in the original folder.
+- Managing defaults and watching for changes work offline. Clicking **Check** in Settings queries GitHub for the latest release.
 
-- Licensed under the **[GNU General Public License v3.0 (GPLv3)](LICENSE)**.
-- For closed-source commercial integration or separate commercial licensing, please contact the author.
-- Windows 11 `UserChoiceLatest` (V1) hash implementation references the open-source research in [`cssxn/UserChoiceLatestHash`](https://github.com/cssxn/UserChoiceLatestHash) (MIT License).
+## Development
+
+The interface uses React and TypeScript. The desktop app uses Tauri 2 and Rust. On Windows, install Node.js 20+, pnpm 9+, stable Rust, Visual Studio C++ Build Tools and WebView2.
+
+```powershell
+pnpm install --frozen-lockfile
+pnpm tauri dev     # Run the development build
+pnpm verify        # UI checks, frontend build and Rust tests
+pnpm build:exe     # Standalone executable with embedded frontend
+pnpm tauri build   # EXE and MSI installers
+```
+
+Find the executable at `target/release/latch.exe` and the installers under `target/release/bundle/`. Use an isolated data directory for testing to keep your everyday settings intact.
+
+[Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Architecture and verification](docs/HEALTH_CHECK.md) · [Issues](https://github.com/DrFanghaiz/latch/issues) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
+## License and acknowledgments
+
+Latch is licensed under [GNU GPLv3](LICENSE). Contact the maintainer for separate commercial licensing. Thanks to [cssxn/UserChoiceLatestHash](https://github.com/cssxn/UserChoiceLatestHash) (MIT) for the technical reference.
