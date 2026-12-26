@@ -10,6 +10,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND, ERROR_NO_ASSOCIATION, WIN32_ERROR,
+};
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
@@ -180,15 +183,19 @@ impl AssocQuerySession {
                 .QueryCurrentDefault(PCWSTR(wide.as_ptr()), assoc_type, AL_EFFECTIVE)
             {
                 Ok(pwstr) => {
-                    let s = pwstr.to_string().unwrap_or_default();
+                    let result = pwstr.to_string();
                     CoTaskMemFree(Some(pwstr.0 as *const _));
+                    let s = result.map_err(|e| format!("Invalid default for {target}: {e}"))?;
                     if s.is_empty() {
                         Ok(None)
                     } else {
                         Ok(Some(s))
                     }
                 }
-                Err(_) => Ok(None),
+                Err(e) => match WIN32_ERROR::from_error(&e) {
+                    Some(ERROR_NO_ASSOCIATION | ERROR_FILE_NOT_FOUND | ERROR_NOT_FOUND) => Ok(None),
+                    _ => Err(format!("QueryCurrentDefault({target}) failed: {e}")),
+                },
             }
         }
     }
@@ -322,7 +329,7 @@ pub fn is_prog_id_valid_with_exe(prog_id: &str, known_exe: Option<Option<&str>>)
             let p = Path::new(exe);
             if p.is_absolute()
                 && !exe_lower.contains(r"\windowsapps\")
-                && !p.exists()
+                && matches!(p.try_exists(), Ok(false))
             {
                 return false;
             }
@@ -362,7 +369,7 @@ fn expand_common_env_vars(raw: &str) -> String {
 }
 
 /// Extracts the executable path from a Windows shell command line like `"C:\Path\App.exe" "%1"`.
-fn extract_exe_from_command(cmd: &str) -> Option<String> {
+pub(crate) fn extract_exe_from_command(cmd: &str) -> Option<String> {
     let trimmed = cmd.trim();
     if trimmed.is_empty() {
         return None;
@@ -375,11 +382,14 @@ fn extract_exe_from_command(cmd: &str) -> Option<String> {
         }
     } else {
         let lower = trimmed.to_ascii_lowercase();
-        if let Some(pos) = lower.find(".exe") {
-            let candidate = expand_common_env_vars(&trimmed[..pos + 4]);
-            if !candidate.is_empty() {
-                return Some(candidate);
-            }
+        // An unquoted path can contain spaces and directory names such as "player.exe.data".
+        let end = lower
+            .match_indices(".exe")
+            .map(|(i, _)| i + 4)
+            .find(|&i| i == lower.len() || lower.as_bytes()[i].is_ascii_whitespace())?;
+        let candidate = &trimmed[..end];
+        if !candidate.contains('"') {
+            return Some(expand_common_env_vars(candidate));
         }
     }
     None
@@ -1143,6 +1153,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_executable_path_ends_at_argument_boundary() {
+        let path = r"C:\My Tools\player.exe.data\播放器.EXE";
+        for command in [
+            format!(r#"{path} "%1""#),
+            format!(r#""{path}" /play"#),
+            path.into(),
+        ] {
+            assert_eq!(extract_exe_from_command(&command).as_deref(), Some(path));
+        }
+        assert!(extract_exe_from_command(r"C:\Tools\player.exe.data\readme").is_none());
+        assert!(extract_exe_from_command(r#""C:\Tools\bad.exe"#).is_none());
+    }
+
+    #[test]
     fn test_low_quality_display_name_detection() {
         assert!(is_low_quality_display_name("QQMusic.mp4", "QQMusic.mp4"));
         assert!(is_low_quality_display_name("QQMusic.mp4", "OtherProgId"));
@@ -1169,7 +1193,9 @@ mod tests {
         std::thread::spawn(|| {
             for _ in 0..3 {
                 let session = AssocQuerySession::new().expect("AssocQuerySession::new");
-                let _ = session.query_current_default(".latch_nonexistent_ext");
+                for target in [".latch_nonexistent_ext", "latch-nonexistent-protocol"] {
+                    assert_eq!(session.query_current_default(target).unwrap(), None);
+                }
                 drop(session);
             }
         })

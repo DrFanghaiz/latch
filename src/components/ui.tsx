@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useI18n } from "../i18n";
 import {
   AlertTriangle,
   Check,
@@ -259,6 +260,24 @@ export function SegmentedControl<T extends string>({
    Right Inspector Sheet (Portal + symmetric slide + Esc close)
    ========================================================================== */
 
+function useDialogEscape(open: boolean, onClose: () => void) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || document.querySelector(".das-popover")) return;
+      const dialogs = document.querySelectorAll('[role="dialog"].open');
+      if (dialogRef.current !== dialogs[dialogs.length - 1]) return;
+      // Closing a nested modal can unmount it before the sheet handles this same event.
+      e.stopImmediatePropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+  return dialogRef;
+}
+
 interface SheetProps {
   open: boolean;
   onClose: () => void;
@@ -285,14 +304,8 @@ export function Sheet({ open, onClose, title, footer, wide = false, children }: 
     return () => window.clearTimeout(t);
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  const { tr } = useI18n();
+  const dialogRef = useDialogEscape(open, onClose);
 
   if (!rendered) return null;
 
@@ -300,13 +313,14 @@ export function Sheet({ open, onClose, title, footer, wide = false, children }: 
     <>
       <div className={`das-backdrop ${visible ? "open" : ""}`} onClick={onClose} />
       <aside
+        ref={dialogRef}
         className={`das-sheet ${wide ? "wide" : ""} ${visible ? "open" : ""}`}
         role="dialog"
         aria-modal="true"
       >
         <div className="das-sheet-head">
           <div className="das-sheet-title">{title}</div>
-          <Button variant="ghost" size="sm" icon={<X size={15} />} onClick={onClose} aria-label="关闭" />
+          <Button variant="ghost" size="sm" icon={<X size={15} />} onClick={onClose} aria-label={tr("关闭", "Close")} />
         </div>
         <div className="das-sheet-body">{children}</div>
         {footer && <div className="das-sheet-foot">{footer}</div>}
@@ -346,14 +360,19 @@ export function Modal({ open, onClose, title, wide = false, footer, children }: 
     return () => window.clearTimeout(t);
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+  const { tr } = useI18n();
+  const dialogRef = useDialogEscape(open, onClose);
+  useLayoutEffect(() => {
+    if (!open || !rendered) return;
+    const trigger = document.activeElement;
+    const behind = document.querySelectorAll<HTMLElement>("#root:not([inert]), .das-sheet.open:not([inert])");
+    behind.forEach((el) => { el.inert = true; });
+    dialogRef.current?.querySelector("button")?.focus({ preventScroll: true });
+    return () => {
+      behind.forEach((el) => { el.inert = false; });
+      if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true });
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, rendered, dialogRef]);
 
   if (!rendered) return null;
 
@@ -362,13 +381,14 @@ export function Modal({ open, onClose, title, wide = false, footer, children }: 
       <div className={`das-backdrop ${visible ? "open" : ""}`} onClick={onClose} />
       <div className="das-modal-wrap">
         <div
+          ref={dialogRef}
           className={`das-modal ${wide ? "wide" : ""} ${visible ? "open" : ""}`}
           role="dialog"
           aria-modal="true"
         >
           <div className="das-modal-head">
             <span className="das-modal-title">{title}</span>
-            <Button variant="ghost" size="sm" icon={<X size={15} />} onClick={onClose} aria-label="关闭" />
+            <Button variant="ghost" size="sm" icon={<X size={15} />} onClick={onClose} aria-label={tr("关闭", "Close")} />
           </div>
           <div className="das-modal-body">{children}</div>
           {footer && <div className="das-modal-foot">{footer}</div>}
@@ -389,19 +409,30 @@ function useAnchoredPosition(
   align: "left" | "right" = "left",
   width?: number
 ) {
-  const [pos, setPos] = useState<{ top: number; left: number; minWidth: number } | null>(null);
+  const [pos, setPos] = useState<React.CSSProperties | null>(null);
 
   useLayoutEffect(() => {
     if (!open || !triggerRef.current) return;
-    const rect = triggerRef.current.getBoundingClientRect();
-    const popWidth = width ?? Math.max(rect.width, 168);
-    let left = align === "right" ? rect.right - popWidth : rect.left;
-    left = Math.max(10, Math.min(left, window.innerWidth - popWidth - 10));
-    let top = rect.bottom + 6;
-    if (top + 220 > window.innerHeight && rect.top > 220) {
-      top = Math.max(10, rect.top - 6);
-    }
-    setPos({ top, left, minWidth: Math.max(rect.width, 160) });
+    const trigger = triggerRef.current;
+    const update = () => {
+      const rect = trigger.getBoundingClientRect();
+      const popWidth = width ?? Math.max(rect.width, 176);
+      const left = align === "right" ? rect.right - popWidth : rect.left;
+      const below = window.innerHeight - rect.bottom - 16;
+      const above = rect.top - 16;
+      const up = below < 220 && above > below;
+      setPos({
+        ...(up ? { bottom: window.innerHeight - rect.top + 6 } : { top: rect.bottom + 6 }),
+        left: Math.max(10, Math.min(left, window.innerWidth - popWidth - 10)),
+        minWidth: popWidth,
+        maxHeight: up ? above : below,
+        overflowY: "auto",
+        transformOrigin: `${up ? "bottom" : "top"} ${align}`,
+      });
+    };
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
   }, [open, align, width, triggerRef]);
 
   return pos;
@@ -494,12 +525,7 @@ export function SelectMenu<T extends string>({
           <div
             ref={menuRef}
             className="das-popover"
-            style={{
-              top: pos.top,
-              left: pos.left,
-              minWidth: width ?? pos.minWidth,
-              transformOrigin: align === "right" ? "top right" : "top left",
-            }}
+            style={pos}
           >
             {options.map((opt) => {
               const selected = opt.value === value;
@@ -555,7 +581,7 @@ export function ActionMenu({ trigger, items, align = "right" }: ActionMenuProps)
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLSpanElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const pos = useAnchoredPosition(triggerRef, open, align, 180);
+  const pos = useAnchoredPosition(triggerRef, open, align, 184);
 
   useEffect(() => {
     if (!open) return;
@@ -598,10 +624,8 @@ export function ActionMenu({ trigger, items, align = "right" }: ActionMenuProps)
             ref={menuRef}
             className="das-popover"
             style={{
-              top: pos.top,
-              left: pos.left,
+              ...pos,
               width: 184,
-              transformOrigin: align === "right" ? "top right" : "top left",
             }}
           >
             {items.map((item) => (
@@ -643,11 +667,12 @@ interface ConfirmPopoverProps {
 
 export function ConfirmPopover({
   message,
-  confirmLabel = "确认",
+  confirmLabel,
   danger = true,
   onConfirm,
   children,
 }: ConfirmPopoverProps) {
+  const { tr } = useI18n();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLSpanElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -693,17 +718,13 @@ export function ConfirmPopover({
           <div
             ref={boxRef}
             className="das-popover das-confirm-box"
-            style={{
-              top: pos.top,
-              left: pos.left,
-              transformOrigin: "top right",
-            }}
+            style={pos}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="das-confirm-text">{message}</div>
             <div className="das-confirm-ops">
               <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
-                取消
+                {tr("取消", "Cancel")}
               </Button>
               <Button
                 size="sm"
@@ -713,7 +734,7 @@ export function ConfirmPopover({
                   onConfirm();
                 }}
               >
-                {confirmLabel}
+                {confirmLabel ?? tr("确认", "Confirm")}
               </Button>
             </div>
           </div>,

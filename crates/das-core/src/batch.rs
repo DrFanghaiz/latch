@@ -1,8 +1,8 @@
 //! Category-level application discovery and consolidated batch default-app switching.
 
-use crate::applier::{apply_association_with_options, notify_shell_assoc_changed, ApplyOutcome};
+use crate::applier::{apply_association_with_options, ApplyOutcome};
 use crate::assoc::{
-    is_prog_id_valid, list_prog_id_candidates_with_ctx, normalize_target, query_current_default,
+    is_prog_id_valid, list_prog_id_candidates_with_ctx, normalize_target,
     resolve_prog_id_display_name, AssocQuerySession, ProgIdCandidate, ProgIdMetaCache,
     RegisteredAppIndex,
 };
@@ -55,9 +55,9 @@ fn grouping_key_for_candidate(cand: &ProgIdCandidate) -> String {
 /// Aggregates all actionable candidate apps across a set of file extensions/protocols,
 /// grouping multi-extension handlers (e.g., PotPlayer across `.mp4`/`.mkv`, Word across `.doc`/`.docx`,
 /// Photos across `.png`/`.jpg`/`.webp`) into a single selectable application with exact per-extension ProgIds.
-pub fn list_category_app_options(targets: &[String]) -> Vec<CategoryAppOption> {
+pub fn list_category_app_options(targets: &[String]) -> Result<Vec<CategoryAppOption>, String> {
     let idx = RegisteredAppIndex::build();
-    let session = AssocQuerySession::new().ok();
+    let session = AssocQuerySession::new()?;
     let mut deeplink_index = DeepLinkIndex::build();
     let mut meta_cache = ProgIdMetaCache::default();
     let mut map: HashMap<String, CategoryAppOption> = HashMap::new();
@@ -67,15 +67,14 @@ pub fn list_category_app_options(targets: &[String]) -> Vec<CategoryAppOption> {
         if norm_target.is_empty() {
             continue;
         }
-        let Ok(cands) = list_prog_id_candidates_with_ctx(
+        let cands = list_prog_id_candidates_with_ctx(
             &norm_target,
             Some(&idx),
-            session.as_ref(),
+            Some(&session),
             &mut deeplink_index,
             &mut meta_cache,
-        ) else {
-            continue;
-        };
+        )
+        .map_err(|e| format!("无法读取 {norm_target} 的可选软件：{e}"))?;
 
         for cand in cands {
             let key = grouping_key_for_candidate(&cand);
@@ -131,10 +130,10 @@ pub fn list_category_app_options(targets: &[String]) -> Vec<CategoryAppOption> {
             .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
     });
 
-    out
+    Ok(out)
 }
 
-/// Applies an explicit `target -> ProgId` mapping as a single atomic batch with one consolidated
+/// Applies explicit per-format mappings, reporting each outcome with one consolidated
 /// rollback snapshot and a single trailing `SHChangeNotify`.
 pub fn apply_target_prog_id_batch(
     env: &SystemEnv,
@@ -144,21 +143,19 @@ pub fn apply_target_prog_id_batch(
 ) -> Result<BatchApplyReport, String> {
     let mut plan: Vec<(String, String, Option<String>)> = Vec::new();
     let mut items: Vec<BatchApplyItem> = Vec::new();
-    let mut skipped_matched_count = 0usize;
-    let mut missing_target_count = 0usize;
+    let session = AssocQuerySession::new()?;
 
     for (raw_target, prog_id) in mappings {
         let target = normalize_target(raw_target);
         if target.is_empty() || prog_id.trim().is_empty() {
             continue;
         }
-        let current = query_current_default(&target).ok().flatten();
+        let current = session.query_current_default(&target)?;
         if current
             .as_deref()
             .map(|c| c.eq_ignore_ascii_case(prog_id))
             .unwrap_or(false)
         {
-            skipped_matched_count += 1;
             items.push(BatchApplyItem {
                 target: target.clone(),
                 expected_prog_id: prog_id.clone(),
@@ -172,7 +169,6 @@ pub fn apply_target_prog_id_batch(
         }
 
         if !is_prog_id_valid(prog_id) {
-            missing_target_count += 1;
             items.push(BatchApplyItem {
                 target: target.clone(),
                 expected_prog_id: prog_id.clone(),
@@ -188,14 +184,15 @@ pub fn apply_target_prog_id_batch(
         plan.push((target, prog_id.clone(), current));
     }
 
-    let mut snapshot_path: Option<String> = None;
+    let mut backup = None;
     if !plan.is_empty() {
         if let Some(dir) = snapshot_dir {
             let mut prev_states = BTreeMap::new();
-            for (target, _, prev) in &plan {
+            for (target, prog_id, prev) in &plan {
                 prev_states.insert(
                     target.clone(),
                     SnapshotEntry {
+                        intended_prog_id: Some(prog_id.clone()),
                         display_name: prev.as_deref().map(resolve_prog_id_display_name),
                         prog_id: prev.clone(),
                     },
@@ -210,75 +207,45 @@ pub fn apply_target_prog_id_batch(
                 previous_states: prev_states,
             };
             let saved = snap.save_to_dir(dir)?;
-            snapshot_path = Some(saved.to_string_lossy().to_string());
+            backup = Some((snap, saved));
         }
     }
-
-    let mut applied_count = 0usize;
-    let mut ucpd_protected_count = 0usize;
-    let mut failed_count = 0usize;
 
     for (target, prog_id, prev) in plan {
-        match apply_association_with_options(env, &target, &prog_id, false, true) {
-            Ok(outcome) => {
-                match &outcome {
-                    ApplyOutcome::Applied { verified_match, .. } => {
-                        if *verified_match {
-                            applied_count += 1;
-                        } else {
-                            failed_count += 1;
-                        }
-                    }
-                    ApplyOutcome::AlreadyMatched { .. } => skipped_matched_count += 1,
-                    ApplyOutcome::UcpdProtected { .. }
-                    | ApplyOutcome::UnsupportedHashVersion { .. } => ucpd_protected_count += 1,
-                    ApplyOutcome::TargetProgIdMissing { .. } => missing_target_count += 1,
-                }
-                items.push(BatchApplyItem {
-                    target,
-                    expected_prog_id: prog_id,
-                    previous_prog_id: prev,
-                    outcome: Ok(outcome),
-                });
-            }
-            Err(e) => {
-                failed_count += 1;
-                items.push(BatchApplyItem {
-                    target,
-                    expected_prog_id: prog_id,
-                    previous_prog_id: prev,
-                    outcome: Err(e),
-                });
-            }
-        }
-    }
-
-    if applied_count > 0 {
-        notify_shell_assoc_changed();
-    } else if let Some(ref sp) = snapshot_path {
-        let _ = std::fs::remove_file(sp);
-        snapshot_path = None;
+        let outcome = apply_association_with_options(env, &target, &prog_id, false, true);
+        items.push(BatchApplyItem {
+            target,
+            expected_prog_id: prog_id,
+            previous_prog_id: prev,
+            outcome,
+        });
     }
 
     items.sort_by(|a, b| a.target.cmp(&b.target));
-
-    Ok(BatchApplyReport {
-        profile_name: batch_label.to_string(),
-        dry_run: false,
-        snapshot_path,
-        applied_count,
-        skipped_matched_count,
-        ucpd_protected_count,
-        missing_target_count,
-        failed_count,
-        items,
-    })
+    BatchApplyReport::finish(batch_label.to_string(), false, backup, items)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::deeplink::DeepLinkResult;
+
+    #[test]
+    fn batch_candidates_keep_each_current_default_under_its_own_format() {
+        let targets = [".DOCX", ".pdf", ".mp4", ".latch_nonexistent_ext"].map(String::from);
+        let apps = list_category_app_options(&targets).unwrap();
+        let session = AssocQuerySession::new().unwrap();
+        for target in targets {
+            let key = normalize_target(&target);
+            let expected = session.query_current_default(&key).unwrap();
+            let current: Vec<_> = apps
+                .iter()
+                .filter(|app| app.already_current_targets.contains(&key))
+                .map(|app| app.target_prog_ids[&key].to_lowercase())
+                .collect();
+            assert_eq!(current, expected.map(|id| id.to_lowercase()).as_slice());
+        }
+    }
 
     #[test]
     fn test_uwp_grouping_merges_same_package_family() {

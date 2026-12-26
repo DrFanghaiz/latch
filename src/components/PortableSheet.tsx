@@ -9,7 +9,7 @@ interface PortableSheetProps {
   open: boolean;
   prefillExtension: string | null;
   prefillExePath: string | null;
-  hasActiveProfile: boolean;
+  activeProfileId: string | null;
   onClose: () => void;
   onConsumedPrefill: () => void;
   onChanged: () => void;
@@ -19,7 +19,7 @@ export function PortableSheet({
   open,
   prefillExtension,
   prefillExePath,
-  hasActiveProfile,
+  activeProfileId,
   onClose,
   onConsumedPrefill,
   onChanged,
@@ -44,7 +44,7 @@ export function PortableSheet({
       const list = await api.listCustomApps();
       setApps(list);
     } catch (err) {
-      toast.error(`加载失败：${String(err)}`);
+      toast.error(tr(`无法读取便携软件，${err}`, `Could not load portable apps. ${err}`));
     } finally {
       setLoading(false);
     }
@@ -74,7 +74,7 @@ export function PortableSheet({
   }, [open, prefillExtension, prefillExePath, onConsumedPrefill]);
 
   const handleBrowseExe = async () => {
-    const picked = await api.pickFile("选择可执行文件", ["exe"]);
+    const picked = await api.pickFile(tr("选择应用程序（.exe）", "Choose an app (.exe)"), ["exe"]);
     if (!picked) return;
     setExePath(picked);
     if (!displayName.trim()) {
@@ -83,16 +83,19 @@ export function PortableSheet({
     }
   };
 
+  const extensions = extText
+    .split(/[\s,;，；]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => (s.startsWith(".") ? s.toLowerCase() : `.${s.toLowerCase()}`));
+  const includesTarget = applyTargetExt && extensions.includes(applyTargetExt.toLowerCase());
+  const targetToApply = applyImmediately && includesTarget ? applyTargetExt : null;
+
   const handleRegister = async () => {
     if (!exePath.trim()) {
-      toast.warning("请选择 .exe 文件");
+      toast.warning(tr("请选择 .exe 文件", "Choose an .exe file"));
       return;
     }
-    const extensions = extText
-      .split(/[\s,;，；]+/)
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .map((s) => (s.startsWith(".") ? s.toLowerCase() : `.${s.toLowerCase()}`));
 
     setSubmitting(true);
     try {
@@ -104,11 +107,6 @@ export function PortableSheet({
         id_suffix: null,
       });
 
-      const targetToApply =
-        applyImmediately && applyTargetExt && extensions.includes(applyTargetExt.toLowerCase())
-          ? applyTargetExt
-          : null;
-
       setAdding(false);
       setExePath("");
       setDisplayName("");
@@ -119,27 +117,32 @@ export function PortableSheet({
 
       if (targetToApply) {
         try {
-          const applied = await api.applySingle(targetToApply, info.prog_id, hasActiveProfile);
-          if (applied.outcome.kind === "applied" && applied.outcome.verified_match) {
-            toast.success(`已添加「${info.display_name}」并设为 ${targetToApply} 默认应用`);
+          const applied = await api.applySingle(targetToApply, info.prog_id, activeProfileId);
+          if ((applied.outcome.kind === "applied" && applied.outcome.verified_match) ||
+              applied.outcome.kind === "already_matched") {
+            const message = tr(`${targetToApply} 已改用 ${info.display_name}`, `${targetToApply} now uses ${info.display_name}`);
+            toast.success(applied.updated_active_profile ? message + tr("，并更新当前配置", ". Profile updated.") : message);
             onChanged();
             onClose();
             return;
-          } else if (applied.outcome.kind === "ucpd_protected") {
-            toast.warning(`已添加「${info.display_name}」，${targetToApply} 受系统保护需在设置确认`);
+          } else if (applied.outcome.kind === "ucpd_protected" || applied.outcome.kind === "unsupported_hash_version") {
+            toast.warning(tr(`已添加「${info.display_name}」，请在 Windows 设置中将它设为 ${targetToApply} 的默认应用`, `Added ${info.display_name}. Choose it for ${targetToApply} in Windows Settings.`));
             onChanged();
             onClose();
             return;
           }
-        } catch {
-          // fallback toast
+          toast.warning(tr(`已添加「${info.display_name}」，请刷新核对 ${targetToApply} 的默认应用`, `Added ${info.display_name}. Refresh to check the default for ${targetToApply}.`));
+        } catch (err) {
+          toast.warning(tr(`已添加「${info.display_name}」，但更改默认应用失败。${err}`, `Added ${info.display_name} but could not change the default. ${err}`));
         }
+        onChanged();
+        return;
       }
 
-      toast.success(`已添加「${info.display_name}」`);
+      toast.success(tr(`已将「${info.display_name}」加入打开方式列表`, `Added ${info.display_name} to Open with`));
       onChanged();
     } catch (err) {
-      toast.error(`添加失败：${String(err)}`);
+      toast.error(tr(`添加失败，${err}`, `Could not add app. ${err}`));
     } finally {
       setSubmitting(false);
     }
@@ -148,11 +151,11 @@ export function PortableSheet({
   const handleUnregister = async (app: CustomAppInfo) => {
     try {
       await api.unregisterCustomApp(app.prog_id, app.extensions ?? []);
-      toast.success(`已移除「${app.display_name}」`);
+      toast.success(tr(`已从打开方式列表移除「${app.display_name}」`, `Removed ${app.display_name} from Open with`));
       await loadApps();
       onChanged();
     } catch (err) {
-      toast.error(`移除失败：${String(err)}`);
+      toast.error(tr(`移除失败，${err}`, `Could not remove app. ${err}`));
     }
   };
 
@@ -173,15 +176,15 @@ export function PortableSheet({
               {tr("取消", "Cancel")}
             </Button>
             <Button variant="primary" size="sm" loading={submitting} onClick={handleRegister}>
-              {applyImmediately && applyTargetExt
-                ? tr(`添加并设为 ${applyTargetExt} 默认`, `Add & set default for ${applyTargetExt}`)
-                : tr("确认添加", "Add app")}
+              {targetToApply
+                ? tr(`添加并设为 ${targetToApply} 默认应用`, `Add as default for ${targetToApply}`)
+                : tr("加入打开方式列表", "Add to Open with")}
             </Button>
           </>
         ) : (
           <>
             <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-              {tr("免管理员 · 仅当前用户生效", "No admin · Current user only")}
+              {tr("仅当前用户可用，无需管理员权限", "Current user only · No admin needed")}
             </span>
             <Button
               variant="primary"
@@ -200,7 +203,7 @@ export function PortableSheet({
     >
       {adding && (
         <div>
-          <div className="das-section-label">{tr("新增便携程序", "Register portable app")}</div>
+          <div className="das-section-label">{tr("添加便携软件", "Add a portable app")}</div>
           <div className="lt-panel-card">
             <div className="das-field">
               <label className="das-field-label" htmlFor="lt-portable-exe">
@@ -237,7 +240,7 @@ export function PortableSheet({
 
               <div className="das-field">
                 <label className="das-field-label" htmlFor="lt-portable-exts">
-                  {tr("关联格式", "Extensions")}
+                  {tr("可打开的格式", "Supported formats")}
                 </label>
                 <input
                   id="lt-portable-exts"
@@ -274,14 +277,20 @@ export function PortableSheet({
 
             {applyTargetExt && (
               <label className="lt-inline-switch" style={{ justifyContent: "space-between" }}>
-                <span>添加后立即设为 {applyTargetExt} 默认应用</span>
+                <span>{tr(`设为 ${applyTargetExt} 的默认应用`, `Set as default for ${applyTargetExt}`)}</span>
                 <Switch
-                  checked={applyImmediately}
+                  checked={Boolean(targetToApply)}
+                  disabled={!includesTarget}
                   onChange={setApplyImmediately}
-                  ariaLabel="添加后立即设为默认应用"
+                  ariaLabel={tr(`设为 ${applyTargetExt} 的默认应用`, `Set as default for ${applyTargetExt}`)}
                 />
               </label>
             )}
+            {applyTargetExt && !includesTarget ? (
+              <span className="lt-review-note">{tr(`在上方格式中添加 ${applyTargetExt} 后，才能设为默认应用。`, `Include ${applyTargetExt} above to set its default app.`)}</span>
+            ) : targetToApply && activeProfileId ? (
+              <span className="lt-review-note">{tr("设为默认应用后也会更新当前配置。", "Setting this default also updates the active profile.")}</span>
+            ) : null}
           </div>
         </div>
       )}
@@ -310,7 +319,7 @@ export function PortableSheet({
             </div>
             <div className="das-empty-title">{tr("暂无便携软件", "No portable apps")}</div>
             <div className="das-empty-desc">
-              {tr("添加 .exe 后即可在任意格式中设为默认。", "Register any .exe to assign it as default.")}
+              {tr("添加 .exe 文件，选择希望用它打开的格式。", "Add an .exe and choose which formats it opens.")}
             </div>
           </div>
         </div>
@@ -318,9 +327,9 @@ export function PortableSheet({
         <div>
           <div className="lt-audit-section-head">
             <span className="das-section-label" style={{ marginBottom: 0 }}>
-              已注册便携软件
+              {tr("已添加的便携软件", "Added portable apps")}
             </span>
-            <span className="lt-count-quiet">{apps.length} 个</span>
+            <span className="lt-count-quiet">{tr(`${apps.length} 个`, `${apps.length}`)}</span>
           </div>
           <div className="das-card">
             {apps.map((app) => (
@@ -342,11 +351,11 @@ export function PortableSheet({
                 </div>
 
                 <ConfirmPopover
-                  message={`移除「${app.display_name}」并清理其扩展名注册？`}
-                  confirmLabel="移除"
+                  message={tr(`从打开方式列表移除「${app.display_name}」？程序文件会保留，相关格式可能需要重选默认应用。`, `Remove “${app.display_name}” from Open with? Program files stay. You may need to choose a new default.`)}
+                  confirmLabel={tr("移除", "Remove")}
                   onConfirm={() => handleUnregister(app)}
                 >
-                  <Button size="sm" variant="ghost" icon={<Trash2 size={13} />} aria-label="移除" />
+                  <Button size="sm" variant="ghost" icon={<Trash2 size={13} />} aria-label={tr(`移除 ${app.display_name}`, `Remove ${app.display_name}`)} />
                 </ConfirmPopover>
               </div>
             ))}

@@ -109,7 +109,14 @@ export interface DiffItem {
   fallback_suggestions: string[];
 }
 
+export interface RestoreIssue {
+  expected_prog_id: string;
+  action: "retry" | "settings" | "missing";
+  error: string | null;
+}
+
 export interface DiffReport {
+  pending?: Record<string, RestoreIssue>;
   profile_name: string;
   checked_at: string;
   matched_count: number;
@@ -183,6 +190,13 @@ export interface SnapshotEntryPreview {
   target: string;
   prog_id: string | null;
   display_name: string | null;
+}
+
+export interface SnapshotComparison extends SnapshotEntryPreview {
+  current_prog_id: string | null;
+  current_name: string | null;
+  status: "ready" | "changed" | "same" | "unknown" | "missing" | "error";
+  error: string | null;
 }
 
 export interface SnapshotMeta {
@@ -267,6 +281,11 @@ export interface AuditEvent {
   actual_prog_id?: string | null;
   actual_executable?: string | null;
   source_clue?: string | null;
+  observation?: {
+    detected_via: "change" | "startup" | "manual";
+    same_name_process: boolean;
+    file_modified_within_30m: boolean;
+  } | null;
 }
 
 export type StaleEntryKind = "file_ext_open_with" | "classes_open_with" | "user_application";
@@ -282,10 +301,28 @@ export interface StaleOpenWithItem {
   reason: string;
 }
 
+export interface CleanupBackupMeta {
+  path: string;
+  created_at: string;
+  entry_count: number;
+  labels: string[];
+  unavailable_reason: string | null;
+}
+
+export interface CleanupUndoRow extends StaleOpenWithItem {
+  blocked_reason: string | null;
+}
+
+export interface CleanupUndoReport {
+  restored_ids: string[];
+  errors: Record<string, string>;
+}
+
 export interface CleanupReport {
   removed_count: number;
   failed_count: number;
   backup_path: string | null;
+  undo_available: boolean;
   errors: string[];
 }
 

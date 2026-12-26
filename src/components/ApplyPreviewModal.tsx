@@ -27,14 +27,18 @@ export function ApplyPreviewModal({
     [items]
   );
 
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [selected, setSelected] = useState<Set<string> | null>(null);
 
   useEffect(() => {
-    if (open) {
-      setSelected(new Set(restorable.map((i) => i.target)));
-    }
+    // Only the initial preview opts in to every target. Refreshes may only narrow it.
+    setSelected((prev) =>
+      open
+        ? new Set(restorable.map((i) => i.target).filter((t) => !prev || prev.has(t)))
+        : null
+    );
   }, [open, restorable]);
 
+  const selectedTargets = restorable.map((i) => i.target).filter((t) => selected?.has(t));
   const directCount = restorable.filter((i) => !i.likely_ucpd_protected).length;
   const hasUcpd = restorable.some((i) => i.likely_ucpd_protected);
 
@@ -52,7 +56,7 @@ export function ApplyPreviewModal({
       open={open}
       wide
       onClose={() => !applying && onClose()}
-      title={tr(`确认恢复至「${profileName}」`, `Restore "${profileName}"`)}
+      title={tr(`按「${profileName}」更改默认应用`, `Apply defaults from “${profileName}”`)}
       footer={
         <>
           <Button variant="ghost" disabled={applying} onClick={onClose}>
@@ -61,11 +65,11 @@ export function ApplyPreviewModal({
           <Button
             variant="primary"
             loading={applying}
-            disabled={selected.size === 0}
+            disabled={selectedTargets.length === 0}
             icon={<RotateCcw size={13} />}
-            onClick={() => onConfirm(Array.from(selected))}
+            onClick={() => onConfirm(selectedTargets)}
           >
-            {tr(`确认恢复所选 (${selected.size})`, `Restore selected (${selected.size})`)}
+            {tr(`按配置更改所选项 (${selectedTargets.length})`, `Apply to selected (${selectedTargets.length})`)}
           </Button>
         </>
       }
@@ -80,21 +84,22 @@ export function ApplyPreviewModal({
         }}
       >
         <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
-          {tr("恢复前自动备份，未勾选项保持不变。", "Snapshot created before restore. Unchecked items stay as-is.")}
+          {tr("当前默认应用 → 配置中的应用", "Current app → Saved app")}
         </span>
         <div style={{ display: "inline-flex", gap: 4 }}>
           <Button
             size="sm"
             variant="ghost"
+            disabled={applying || restorable.length === 0}
             onClick={() =>
               setSelected(
-                selected.size === restorable.length
+                selectedTargets.length === restorable.length
                   ? new Set()
                   : new Set(restorable.map((i) => i.target))
               )
             }
           >
-            {selected.size === restorable.length
+            {selectedTargets.length === restorable.length
               ? tr("取消全选", "Clear all")
               : tr(`全选 (${restorable.length})`, `Select all (${restorable.length})`)}
           </Button>
@@ -102,6 +107,7 @@ export function ApplyPreviewModal({
             <Button
               size="sm"
               variant="ghost"
+              disabled={applying}
               onClick={() =>
                 setSelected(
                   new Set(
@@ -112,29 +118,35 @@ export function ApplyPreviewModal({
                 )
               }
             >
-              {tr(`仅选可直写 (${directCount})`, `Direct only (${directCount})`)}
+              {tr(`仅选预计无需确认的项 (${directCount})`, `Likely no prompt (${directCount})`)}
             </Button>
           )}
         </div>
       </div>
 
       <div className="lt-preview-list">
+        {restorable.length === 0 && (
+          <div className="das-empty" style={{ padding: 16 }}>
+            {tr("没有可按配置更改的格式", "No formats to apply")}
+          </div>
+        )}
         {restorable.map((item) => {
-          const checked = selected.has(item.target);
+          const checked = selected?.has(item.target) ?? false;
+          const actual = item.status === "unset"
+            ? tr("未设置", "Unset")
+            : item.actual_display_name ?? item.actual_prog_id ?? tr("未知", "Unknown");
           return (
             <label key={item.target} className="lt-preview-row">
               <input
                 type="checkbox"
                 checked={checked}
+                disabled={applying}
                 onChange={() => toggle(item.target)}
               />
               <span className="lt-preview-ext">{item.target}</span>
               <span className="lt-preview-diff">
-                <span
-                  className="lt-preview-old"
-                  title={item.status === "unset" ? "未设置" : item.actual_display_name ?? "未知"}
-                >
-                  {item.status === "unset" ? "未设置" : item.actual_display_name ?? "未知"}
+                <span className="lt-preview-old" title={actual}>
+                  {actual}
                 </span>
                 <ArrowRight size={12} color="var(--text-muted)" />
                 <span className="lt-preview-new" title={item.expected_display_name}>
@@ -142,13 +154,16 @@ export function ApplyPreviewModal({
                 </span>
               </span>
               {item.likely_ucpd_protected ? (
-                <span className="lt-stage-note">{tr("需系统确认", "Windows Settings")}</span>
+                <span className="lt-stage-note">{tr("可能需确认", "May prompt")}</span>
               ) : (
                 <span />
               )}
             </label>
           );
         })}
+      </div>
+      <div className="lt-review-note">
+        {tr("只更改勾选的格式。更改前自动备份，可在「历史」中还原。", "Only checked formats change. Find the backup in History to undo changes.")}
       </div>
     </Modal>
   );

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowRight, Check } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
-import type { AssocProfile, DiffItem, ProgIdCandidate } from "../types";
+import type { AssocProfile, AssociationRule, DiffItem, ProgIdCandidate } from "../types";
 import { Button, Modal, SelectMenu, toast } from "./ui";
 
 interface MissingAppsModalProps {
@@ -26,88 +26,101 @@ export function MissingAppsModal({
   const { tr } = useI18n();
   const [loading, setLoading] = useState(false);
   const [candidatesByTarget, setCandidatesByTarget] = useState<Record<string, ProgIdCandidate[]>>({});
-  const [choices, setChoices] = useState<Record<string, string>>({});
+  const [choices, setChoices] = useState<Record<string, string> | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (!open || missingItems.length === 0) return;
+    if (open && !saving && missingItems.length === 0) onClose();
+  }, [open, saving, missingItems.length, onClose]);
+
+  useEffect(() => {
+    if (!open || !profile || missingItems.length === 0) {
+      setChoices(null);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
 
-    Promise.all(
-      missingItems.map(async (item) => {
-        try {
-          const list = await api.getCandidates(item.target);
-          return [item.target, list] as const;
-        } catch {
-          return [item.target, [] as ProgIdCandidate[]] as const;
-        }
-      })
-    ).then((pairs) => {
+    Promise.allSettled(missingItems.map((item) => api.getCandidates(item.target))).then((results) => {
       if (cancelled) return;
       const map: Record<string, ProgIdCandidate[]> = {};
-      const nextChoices: Record<string, string> = {};
-      for (const [target, list] of pairs) {
-        map[target] = list;
-        if (list.length > 0) {
-          const preferred = list.find((c) => c.is_current) ?? list[0];
-          nextChoices[target] = preferred.prog_id;
-        } else {
-          nextChoices[target] = SKIP_VALUE;
-        }
+      const failed: string[] = [];
+      results.forEach((result, index) => {
+        const target = missingItems[index].target;
+        if (result.status === "rejected") failed.push(target);
+        map[target] = result.status === "fulfilled" ? result.value : [];
+      });
+      if (failed.length > 0) {
+        const targets = failed.join(", ");
+        toast.error(tr(`读取可选软件失败：${targets}`, `Could not load apps for ${targets}`));
       }
       setCandidatesByTarget(map);
-      setChoices(nextChoices);
+      setChoices((prev) => {
+        const next: Record<string, string> = {};
+        for (const [target, list] of Object.entries(map)) {
+          const choice = prev?.[target];
+          if (!prev) {
+            const preferred = list.find((c) => c.is_current) ?? list[0];
+            next[target] = preferred?.prog_id ?? SKIP_VALUE;
+          } else if (choice && (choice === REMOVE_VALUE || list.some((c) => c.prog_id === choice))) {
+            next[target] = choice;
+          } else {
+            next[target] = SKIP_VALUE;
+          }
+        }
+        return next;
+      });
       setLoading(false);
     });
 
     return () => {
       cancelled = true;
     };
-  }, [open, missingItems]);
+  }, [open, profile?.id, missingItems, tr]);
 
   const actionableCount = missingItems.filter((item) => {
-    const c = choices[item.target];
+    const c = choices?.[item.target];
     return Boolean(c && c !== SKIP_VALUE);
   }).length;
 
   const handleApply = async () => {
-    if (!profile || actionableCount === 0) return;
+    if (!profile || !choices || loading || actionableCount === 0) return;
     setSaving(true);
+    const updates: Record<string, AssociationRule> = {};
+    const removals: string[] = [];
     try {
-      let replaced = 0;
-      let removed = 0;
       for (const item of missingItems) {
         const choice = choices[item.target];
         if (!choice || choice === SKIP_VALUE) continue;
         if (choice === REMOVE_VALUE) {
-          await api.removeRuleFromProfile(profile.id, item.target);
-          removed++;
+          removals.push(item.target);
           continue;
         }
         const cand = (candidatesByTarget[item.target] ?? []).find(
           (c) => c.prog_id === choice
         );
-        if (!cand) continue;
-        await api.upsertRuleInProfile(profile.id, item.target, {
+        if (!cand) throw new Error(tr("可选软件已变化，请重新选择", "Available apps changed. Select an app again."));
+        updates[item.target] = {
+          ...profile.rules[item.target],
           prog_id: cand.prog_id,
           display_name: cand.display_name,
           executable_hint: cand.executable
             ? cand.executable.split(/[\\/]/).pop() ?? null
             : null,
           guard_mode: item.guard_mode,
-        });
-        replaced++;
+        };
       }
-
+      await api.mergeProfileRules(profile.id, updates, removals);
+      const replaced = Object.keys(updates).length;
+      const removed = removals.length;
       const parts: string[] = [];
-      if (replaced > 0) parts.push(`已替换 ${replaced} 项为本机软件`);
-      if (removed > 0) parts.push(`移除 ${removed} 项失效规则`);
-      toast.success(parts.join("，") || "配置已更新");
+      if (replaced > 0) parts.push(tr(`已更新配置中 ${replaced} 项的应用`, `Updated apps for ${replaced} formats in the profile`));
+      if (removed > 0) parts.push(tr(`已移除 ${removed} 项规则`, `Removed ${removed} rules`));
+      toast.success(parts.join(tr("，", ", ")));
       onUpdated();
       onClose();
     } catch (err) {
-      toast.error(`更新配置失败：${String(err)}`);
+      toast.error(tr("无法保存配置，" + String(err), "Failed to save profile. " + String(err)));
     } finally {
       setSaving(false);
     }
@@ -118,7 +131,7 @@ export function MissingAppsModal({
       open={open && Boolean(profile) && missingItems.length > 0}
       wide
       onClose={() => !saving && onClose()}
-      title={tr("跨机缺失软件替换", "Replace Missing Apps")}
+      title={tr(`更新「${profile?.name}」中的应用`, `Update apps in “${profile?.name}”`)}
       footer={
         <>
           <Button variant="ghost" disabled={saving} onClick={onClose}>
@@ -138,8 +151,8 @@ export function MissingAppsModal({
     >
       <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
         {tr(
-          `以下 ${missingItems.length} 项原软件未安装，请选择替代程序：`,
-          `${missingItems.length} apps are not installed on this PC. Choose replacements:`
+          `有 ${missingItems.length} 项找不到指定应用。请核对预选项，选「暂不修改」可跳过。`,
+          `Apps for ${missingItems.length} formats are unavailable. Review the suggestions or choose “Keep unchanged”.`
         )}
       </div>
 
@@ -159,7 +172,9 @@ export function MissingAppsModal({
             const options = [
               ...cands.map((c) => ({
                 value: c.prog_id,
-                label: c.is_current ? `${c.display_name}（本机当前）` : c.display_name,
+                label: c.is_current
+                  ? tr(`${c.display_name}（本机当前）`, `${c.display_name} (current)`)
+                  : c.display_name,
               })),
               { value: SKIP_VALUE, label: tr("暂不修改", "Keep unchanged") },
               { value: REMOVE_VALUE, label: tr("从配置中移除此项", "Remove from profile") },
@@ -176,7 +191,7 @@ export function MissingAppsModal({
                     size="sm"
                     align="right"
                     width={206}
-                    value={choices[item.target] ?? SKIP_VALUE}
+                    value={choices?.[item.target] ?? SKIP_VALUE}
                     options={options}
                     onChange={(v: string) =>
                       setChoices((prev) => ({ ...prev, [item.target]: v }))
@@ -188,6 +203,9 @@ export function MissingAppsModal({
           })}
         </div>
       )}
+      <div className="lt-review-note">
+        {tr("仅更新配置，保留原有保护方式。Windows 默认应用不会立即更改。", "Updates the profile and keeps protection modes. Windows defaults do not change immediately.")}
+      </div>
     </Modal>
   );
 }

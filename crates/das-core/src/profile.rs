@@ -4,7 +4,7 @@ use crate::applier::{
     apply_association_with_options, clear_association, notify_shell_assoc_changed, ApplyOutcome,
 };
 use crate::assoc::{
-    is_prog_id_valid, list_prog_id_candidates_with_ctx, normalize_target, query_current_default,
+    is_prog_id_valid, list_prog_id_candidates_with_ctx, normalize_target,
     resolve_prog_id_display_name, AssocQuerySession, ProgIdMetaCache, RegisteredAppIndex,
 };
 use crate::catalog::{categorize_target, is_likely_ucpd_protected, AssocCategory};
@@ -12,11 +12,43 @@ use crate::deeplink::{DeepLinkIndex, DeepLinkResult};
 use crate::env::SystemEnv;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use windows::Win32::System::SystemInformation::GetSystemTime;
 
 pub const PROFILE_SCHEMA_VERSION: u32 = 1;
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+
+/// Write alongside the destination so a failed write cannot truncate the last good copy.
+pub fn write_json_atomic(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("无法创建 {}：{e}", parent.display()))?;
+    }
+    let tmp = path.with_extension(format!(
+        "{}-{}-{}.tmp",
+        std::process::id(),
+        utc_now_compact(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = std::fs::File::create_new(&tmp)
+        .map_err(|e| format!("无法创建临时文件 {}：{e}", tmp.display()))?;
+    let result = file.write_all(&bytes).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(e) = result.and_then(|_| std::fs::rename(&tmp, path)) {
+        if let Err(cleanup) = std::fs::remove_file(&tmp) {
+            return Err(format!(
+                "保存 {} 失败：{e}，清理临时文件失败：{cleanup}",
+                path.display()
+            ));
+        }
+        return Err(format!("保存 {} 失败：{e}", path.display()));
+    }
+    Ok(())
+}
 
 pub fn utc_now_iso() -> String {
     let st = unsafe { GetSystemTime() };
@@ -102,18 +134,22 @@ impl AssocProfile {
         name: impl Into<String>,
         targets: &[String],
         default_guard: GuardMode,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let name_str = name.into();
         let id = format!("profile-{}", utc_now_compact());
         let mut profile = Self::new(id, name_str);
-        profile.merge_from_system(targets, default_guard);
-        profile
+        profile.merge_from_system(targets, default_guard)?;
+        Ok(profile)
     }
 
     /// Merges live system defaults for the given targets into this profile, preserving existing
     /// rules outside `targets` and keeping each existing rule's `guard_mode`.
-    pub fn merge_from_system(&mut self, targets: &[String], default_guard: GuardMode) -> usize {
-        let session = AssocQuerySession::new().ok();
+    pub fn merge_from_system(
+        &mut self,
+        targets: &[String],
+        default_guard: GuardMode,
+    ) -> Result<usize, String> {
+        let session = AssocQuerySession::new()?;
         let mut meta_cache = ProgIdMetaCache::default();
         let mut updated = 0usize;
         for raw in targets {
@@ -121,10 +157,7 @@ impl AssocProfile {
             if target.is_empty() {
                 continue;
             }
-            let current = match &session {
-                Some(s) => s.query_current_default(&target).ok().flatten(),
-                None => query_current_default(&target).ok().flatten(),
-            };
+            let current = session.query_current_default(&target)?;
             if let Some(prog_id) = current {
                 let executable_hint = meta_cache.executable(&prog_id).map(|p| {
                     Path::new(&p)
@@ -153,7 +186,7 @@ impl AssocProfile {
                 updated += 1;
             }
         }
-        updated
+        Ok(updated)
     }
 
     pub fn load_from_file(path: &Path) -> Result<Self, String> {
@@ -173,16 +206,7 @@ impl AssocProfile {
 
     pub fn save_to_file(&mut self, path: &Path) -> Result<(), String> {
         self.updated_at = utc_now_iso();
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed creating dir {}: {e}", parent.display()))?;
-            }
-        }
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|e| format!("Failed serializing profile: {e}"))?;
-        std::fs::write(path, json)
-            .map_err(|e| format!("Failed writing profile {}: {e}", path.display()))
+        write_json_atomic(path, self)
     }
 }
 
@@ -221,23 +245,20 @@ pub struct DiffReport {
     pub items: Vec<DiffItem>,
 }
 
-pub fn diff_profile(profile: &AssocProfile) -> DiffReport {
+pub fn diff_profile(profile: &AssocProfile) -> Result<DiffReport, String> {
     let mut items = Vec::with_capacity(profile.rules.len());
     let mut matched_count = 0usize;
     let mut drifted_count = 0usize;
     let mut missing_target_count = 0usize;
     let mut unset_count = 0usize;
 
-    let session = AssocQuerySession::new().ok();
+    let session = AssocQuerySession::new()?;
     let mut deeplink_index = DeepLinkIndex::build();
     let mut meta_cache = ProgIdMetaCache::default();
     let mut reg_index: Option<RegisteredAppIndex> = None;
 
     for (target, rule) in &profile.rules {
-        let actual_prog_id = match &session {
-            Some(s) => s.query_current_default(target).ok().flatten(),
-            None => query_current_default(target).ok().flatten(),
-        };
+        let actual_prog_id = session.query_current_default(target)?;
         let actual_display_name = actual_prog_id
             .as_deref()
             .map(|pid| meta_cache.display_name(pid));
@@ -259,7 +280,7 @@ pub fn diff_profile(profile: &AssocProfile) -> DiffReport {
                 if let Ok(cands) = list_prog_id_candidates_with_ctx(
                     target,
                     Some(idx),
-                    session.as_ref(),
+                    Some(&session),
                     &mut deeplink_index,
                     &mut meta_cache,
                 ) {
@@ -307,7 +328,7 @@ pub fn diff_profile(profile: &AssocProfile) -> DiffReport {
         });
     }
 
-    DiffReport {
+    Ok(DiffReport {
         profile_name: profile.name.clone(),
         checked_at: utc_now_iso(),
         matched_count,
@@ -315,11 +336,14 @@ pub fn diff_profile(profile: &AssocProfile) -> DiffReport {
         missing_target_count,
         unset_count,
         items,
-    }
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotEntry {
+    /// Intended result of the original change. Legacy backups only know the previous state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intended_prog_id: Option<String>,
     pub prog_id: Option<String>,
     pub display_name: Option<String>,
 }
@@ -362,48 +386,69 @@ impl RestoreSnapshot {
     }
 
     pub fn save_to_dir(&self, dir: &Path) -> Result<PathBuf, String> {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| format!("Failed creating snapshot dir {}: {e}", dir.display()))?;
         let path = dir.join(format!("{}.json", self.id));
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|e| format!("Failed serializing snapshot: {e}"))?;
-        std::fs::write(&path, json)
-            .map_err(|e| format!("Failed writing snapshot {}: {e}", path.display()))?;
+        if path.try_exists().map_err(|e| e.to_string())? {
+            return Err("同名还原点已存在，请稍后重试".into());
+        }
+        write_json_atomic(&path, self)?;
         Ok(path)
     }
 }
 
 pub fn list_snapshots(snapshot_dir: &Path) -> Result<Vec<SnapshotMeta>, String> {
-    if !snapshot_dir.exists() {
-        return Ok(Vec::new());
-    }
+    let entries = match std::fs::read_dir(snapshot_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(format!(
+                "无法读取还原点目录 {}：{e}",
+                snapshot_dir.display()
+            ))
+        }
+    };
     let mut metas = Vec::new();
-    let entries = std::fs::read_dir(snapshot_dir)
-        .map_err(|e| format!("Failed reading snapshot dir {}: {e}", snapshot_dir.display()))?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+    let mut read_error = None;
+    for entry in entries {
+        let path = entry
+            .map_err(|e| format!("无法读取还原点条目：{e}"))?
+            .path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json")
+            || path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("cleanup-backup-"))
+        {
             continue;
         }
-        if let Ok(snap) = RestoreSnapshot::load_from_file(&path) {
-            let entries: Vec<SnapshotEntryPreview> = snap
-                .previous_states
-                .iter()
-                .map(|(target, entry)| SnapshotEntryPreview {
-                    target: target.clone(),
-                    prog_id: entry.prog_id.clone(),
-                    display_name: entry.display_name.clone(),
-                })
-                .collect();
-            metas.push(SnapshotMeta {
-                id: snap.id,
-                path: path.to_string_lossy().to_string(),
-                created_at: snap.created_at,
-                reason: snap.reason,
-                source_profile_name: snap.source_profile_name,
-                entry_count: snap.previous_states.len(),
-                entries,
-            });
+        let snap = match RestoreSnapshot::load_from_file(&path) {
+            Ok(snap) => snap,
+            Err(e) => {
+                eprintln!("{e}");
+                read_error = Some(e);
+                continue;
+            }
+        };
+        let entries: Vec<SnapshotEntryPreview> = snap
+            .previous_states
+            .iter()
+            .map(|(target, entry)| SnapshotEntryPreview {
+                target: target.clone(),
+                prog_id: entry.prog_id.clone(),
+                display_name: entry.display_name.clone(),
+            })
+            .collect();
+        metas.push(SnapshotMeta {
+            id: snap.id,
+            path: path.to_string_lossy().to_string(),
+            created_at: snap.created_at,
+            reason: snap.reason,
+            source_profile_name: snap.source_profile_name,
+            entry_count: snap.previous_states.len(),
+            entries,
+        });
+    }
+    if metas.is_empty() {
+        if let Some(e) = read_error {
+            return Err(e);
         }
     }
     // Newest first
@@ -455,6 +500,89 @@ pub struct BatchApplyReport {
     pub items: Vec<BatchApplyItem>,
 }
 
+impl BatchApplyReport {
+    /// Use the same success criteria for a restore, a rollback and an app/category change.
+    pub(crate) fn finish(
+        profile_name: String,
+        dry_run: bool,
+        snapshot: Option<(RestoreSnapshot, PathBuf)>,
+        items: Vec<BatchApplyItem>,
+    ) -> Result<Self, String> {
+        if !dry_run
+            && items
+                .iter()
+                .any(|i| matches!(i.outcome, Ok(ApplyOutcome::Applied { .. })))
+        {
+            notify_shell_assoc_changed();
+        }
+        Self::summarize(profile_name, dry_run, snapshot, items)
+    }
+
+    fn summarize(
+        profile_name: String,
+        dry_run: bool,
+        mut snapshot: Option<(RestoreSnapshot, PathBuf)>,
+        items: Vec<BatchApplyItem>,
+    ) -> Result<Self, String> {
+        let mut report = Self {
+            profile_name,
+            dry_run,
+            snapshot_path: None,
+            applied_count: 0,
+            skipped_matched_count: 0,
+            ucpd_protected_count: 0,
+            missing_target_count: 0,
+            failed_count: 0,
+            items,
+        };
+        let mut trimmed = false;
+        for item in &report.items {
+            match &item.outcome {
+                Ok(ApplyOutcome::Applied { verified_match, .. }) => {
+                    if dry_run || *verified_match {
+                        report.applied_count += 1;
+                    } else {
+                        report.failed_count += 1;
+                    }
+                }
+                Ok(ApplyOutcome::AlreadyMatched { .. }) => report.skipped_matched_count += 1,
+                Ok(
+                    ApplyOutcome::UcpdProtected { .. }
+                    | ApplyOutcome::UnsupportedHashVersion { .. },
+                ) => {
+                    report.ucpd_protected_count += 1;
+                }
+                Ok(ApplyOutcome::TargetProgIdMissing { .. }) => report.missing_target_count += 1,
+                Err(_) => report.failed_count += 1,
+            }
+            // A failed read-back may follow a write. Only drop entries known to be untouched.
+            if matches!(
+                item.outcome,
+                Ok(ApplyOutcome::AlreadyMatched { .. }
+                    | ApplyOutcome::UcpdProtected { .. }
+                    | ApplyOutcome::UnsupportedHashVersion { .. }
+                    | ApplyOutcome::TargetProgIdMissing { .. })
+            ) {
+                if let Some((snap, _)) = &mut snapshot {
+                    trimmed |= snap.previous_states.remove(&item.target).is_some();
+                }
+            }
+        }
+        if let Some((snap, path)) = snapshot {
+            if snap.previous_states.is_empty() {
+                std::fs::remove_file(&path).map_err(|e| format!("无法移除未用的还原点：{e}"))?;
+            } else {
+                if trimmed {
+                    write_json_atomic(&path, &snap)
+                        .map_err(|e| format!("操作已执行，还原点未能缩减：{e}"))?;
+                }
+                report.snapshot_path = Some(path.to_string_lossy().into_owned());
+            }
+        }
+        Ok(report)
+    }
+}
+
 pub fn apply_profile(
     env: &SystemEnv,
     profile: &AssocProfile,
@@ -466,8 +594,8 @@ pub fn apply_profile(
         .map(|list| list.iter().map(|s| normalize_target(s)).collect());
 
     let mut work_list: Vec<(&String, &AssociationRule, Option<String>)> = Vec::new();
-    let mut skipped_matched_count = 0usize;
     let mut items = Vec::new();
+    let session = AssocQuerySession::new()?;
 
     for (target, rule) in &profile.rules {
         if let Some(filter) = &filter_set {
@@ -475,13 +603,12 @@ pub fn apply_profile(
                 continue;
             }
         }
-        let prev = query_current_default(target).ok().flatten();
+        let prev = session.query_current_default(target)?;
         let already = prev
             .as_deref()
             .map(|p| p.eq_ignore_ascii_case(&rule.prog_id))
             .unwrap_or(false);
         if already && opts.only_drifted {
-            skipped_matched_count += 1;
             items.push(BatchApplyItem {
                 target: target.clone(),
                 expected_prog_id: rule.prog_id.clone(),
@@ -497,17 +624,18 @@ pub fn apply_profile(
     }
 
     // Create automatic rollback snapshot BEFORE modifying any registry key
-    let mut snapshot_path: Option<String> = None;
+    let mut backup = None;
     if !opts.dry_run && !work_list.is_empty() {
         if let Some(snap_dir) = &opts.snapshot_dir {
             let mut prev_states = BTreeMap::new();
-            for (target, _, prev) in &work_list {
+            for (target, rule, prev) in &work_list {
                 let disp = prev.as_deref().map(resolve_prog_id_display_name);
                 prev_states.insert(
                     (*target).clone(),
                     SnapshotEntry {
                         prog_id: prev.clone(),
                         display_name: disp,
+                        intended_prog_id: Some(rule.prog_id.clone()),
                     },
                 );
             }
@@ -520,15 +648,9 @@ pub fn apply_profile(
                 previous_states: prev_states,
             };
             let saved = snapshot.save_to_dir(snap_dir)?;
-            snapshot_path = Some(saved.to_string_lossy().to_string());
+            backup = Some((snapshot, saved));
         }
     }
-
-    let mut applied_count = 0usize;
-    let mut ucpd_protected_count = 0usize;
-    let mut missing_target_count = 0usize;
-    let mut failed_count = 0usize;
-    let mut any_written = false;
 
     for (target, rule, prev) in work_list {
         let outcome = if opts.dry_run {
@@ -551,20 +673,6 @@ pub fn apply_profile(
             apply_association_with_options(env, target, &rule.prog_id, false, true)
         };
 
-        match &outcome {
-            Ok(ApplyOutcome::Applied { .. }) => {
-                applied_count += 1;
-                if !opts.dry_run {
-                    any_written = true;
-                }
-            }
-            Ok(ApplyOutcome::AlreadyMatched { .. }) => skipped_matched_count += 1,
-            Ok(ApplyOutcome::UcpdProtected { .. })
-            | Ok(ApplyOutcome::UnsupportedHashVersion { .. }) => ucpd_protected_count += 1,
-            Ok(ApplyOutcome::TargetProgIdMissing { .. }) => missing_target_count += 1,
-            Err(_) => failed_count += 1,
-        }
-
         items.push(BatchApplyItem {
             target: target.clone(),
             expected_prog_id: rule.prog_id.clone(),
@@ -573,106 +681,11 @@ pub fn apply_profile(
         });
     }
 
-    if any_written {
-        notify_shell_assoc_changed();
-    } else if let Some(ref sp) = snapshot_path {
-        // Nothing actually changed (e.g. all targets were UCPD-protected or missing); drop unused snapshot.
-        let _ = std::fs::remove_file(sp);
-        snapshot_path = None;
-    }
-
-    Ok(BatchApplyReport {
-        profile_name: profile.name.clone(),
-        dry_run: opts.dry_run,
-        snapshot_path,
-        applied_count,
-        skipped_matched_count,
-        ucpd_protected_count,
-        missing_target_count,
-        failed_count,
-        items,
-    })
+    BatchApplyReport::finish(profile.name.clone(), opts.dry_run, backup, items)
 }
 
-pub fn rollback_snapshot(
-    env: &SystemEnv,
-    snapshot_path: &Path,
-) -> Result<BatchApplyReport, String> {
-    let snap = RestoreSnapshot::load_from_file(snapshot_path)?;
-    let mut applied_count = 0usize;
-    let mut skipped_matched_count = 0usize;
-    let mut ucpd_protected_count = 0usize;
-    let mut missing_target_count = 0usize;
-    let mut failed_count = 0usize;
-    let mut any_written = false;
-    let mut items = Vec::with_capacity(snap.previous_states.len());
-
-    for (raw_target, entry) in snap.previous_states {
-        let target = normalize_target(&raw_target);
-        let current = query_current_default(&target).ok().flatten();
-
-        let (expected_prog_id, outcome) = match entry.prog_id {
-            Some(pid) => {
-                if current
-                    .as_deref()
-                    .map(|c| c.eq_ignore_ascii_case(&pid))
-                    .unwrap_or(false)
-                {
-                    (
-                        pid.clone(),
-                        Ok(ApplyOutcome::AlreadyMatched {
-                            assoc: target.clone(),
-                            target_prog_id: pid,
-                        }),
-                    )
-                } else {
-                    let res = apply_association_with_options(env, &target, &pid, false, true);
-                    (pid, res)
-                }
-            }
-            None => {
-                // Previous state was unset: clear UserChoiceLatest / UserChoice so it returns to unset.
-                let res = clear_association(env, &target, false);
-                (String::new(), res)
-            }
-        };
-
-        match &outcome {
-            Ok(ApplyOutcome::Applied { .. }) => {
-                applied_count += 1;
-                any_written = true;
-            }
-            Ok(ApplyOutcome::AlreadyMatched { .. }) => skipped_matched_count += 1,
-            Ok(ApplyOutcome::UcpdProtected { .. })
-            | Ok(ApplyOutcome::UnsupportedHashVersion { .. }) => ucpd_protected_count += 1,
-            Ok(ApplyOutcome::TargetProgIdMissing { .. }) => missing_target_count += 1,
-            Err(_) => failed_count += 1,
-        }
-
-        items.push(BatchApplyItem {
-            target,
-            expected_prog_id,
-            previous_prog_id: current,
-            outcome,
-        });
-    }
-
-    if any_written {
-        notify_shell_assoc_changed();
-    }
-
-    Ok(BatchApplyReport {
-        profile_name: format!("Rollback({})", snap.id),
-        dry_run: false,
-        snapshot_path: None,
-        applied_count,
-        skipped_matched_count,
-        ucpd_protected_count,
-        missing_target_count,
-        failed_count,
-        items,
-    })
-}
+mod rollback;
+pub use rollback::{preview_snapshot, rollback_selected, rollback_snapshot, SnapshotComparison};
 
 fn xml_escape(input: &str) -> String {
     input
@@ -699,4 +712,148 @@ pub fn export_dism_xml(profile: &AssocProfile) -> String {
     }
     xml.push_str("</DefaultAssociations>\r\n");
     xml
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(target: &str, outcome: ApplyOutcome) -> BatchApplyItem {
+        BatchApplyItem {
+            target: target.into(),
+            expected_prog_id: "Test.New".into(),
+            previous_prog_id: Some("Test.Old".into()),
+            outcome: Ok(outcome),
+        }
+    }
+
+    fn unconfirmed() -> BatchApplyItem {
+        item(
+            ".test",
+            ApplyOutcome::Applied {
+                assoc: ".test".into(),
+                target_prog_id: "Test.New".into(),
+                verified_prog_id: None,
+                verified_match: false,
+                mechanism: "test".into(),
+                computed_hash: String::new(),
+            },
+        )
+    }
+
+    #[test]
+    fn dry_run_is_a_plan_but_unverified_changes_are_not_successes() {
+        for (dry_run, expected) in [(true, (1, 0)), (false, (0, 1))] {
+            let report =
+                BatchApplyReport::summarize("test".into(), dry_run, None, vec![unconfirmed()])
+                    .unwrap();
+            assert_eq!((report.applied_count, report.failed_count), expected);
+        }
+    }
+
+    #[test]
+    fn snapshot_keeps_uncertain_writes_and_excludes_untouched_defaults() {
+        let dir = std::env::temp_dir().join(format!(
+            "latch-backup-test-{}-{}",
+            std::process::id(),
+            utc_now_compact()
+        ));
+        let snap = RestoreSnapshot {
+            schema_version: SNAPSHOT_SCHEMA_VERSION,
+            id: "test".into(),
+            created_at: utc_now_iso(),
+            reason: "test".into(),
+            source_profile_name: "test".into(),
+            previous_states: [".test", ".missing"]
+                .into_iter()
+                .map(|target| {
+                    (
+                        target.to_owned(),
+                        SnapshotEntry {
+                            intended_prog_id: Some("Test.New".into()),
+                            prog_id: Some("Test.Old".into()),
+                            display_name: None,
+                        },
+                    )
+                })
+                .collect(),
+        };
+        let path = snap.save_to_dir(&dir).unwrap();
+        assert!(snap.save_to_dir(&dir).is_err());
+        let missing = item(
+            ".missing",
+            ApplyOutcome::TargetProgIdMissing {
+                assoc: ".missing".into(),
+                target_prog_id: "Test.Unknown".into(),
+            },
+        );
+        let report = BatchApplyReport::summarize(
+            "test".into(),
+            false,
+            Some((snap, path.clone())),
+            vec![unconfirmed(), missing],
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                report.applied_count,
+                report.missing_target_count,
+                report.failed_count
+            ),
+            (0, 1, 1)
+        );
+        let remaining = RestoreSnapshot::load_from_file(&path).unwrap();
+        assert_eq!(remaining.previous_states.len(), 1);
+        assert!(remaining.previous_states.contains_key(".test"));
+        let broken = dir.join("broken.json");
+        std::fs::write(&broken, b"{").unwrap();
+        assert_eq!(list_snapshots(&dir).unwrap().len(), 1);
+        let unchanged = item(
+            ".test",
+            ApplyOutcome::AlreadyMatched {
+                assoc: ".test".into(),
+                target_prog_id: "Test.Old".into(),
+            },
+        );
+        let empty = BatchApplyReport::summarize(
+            "test".into(),
+            false,
+            Some((remaining, path.clone())),
+            vec![unchanged],
+        )
+        .unwrap();
+        assert_eq!(empty.snapshot_path, None);
+        assert!(!path.exists());
+        assert!(list_snapshots(&dir).is_err());
+        let cleanup = dir.join("cleanup-backup-123.json");
+        std::fs::rename(broken, &cleanup).unwrap();
+        assert!(list_snapshots(&dir).unwrap().is_empty());
+        std::fs::remove_file(cleanup).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_atomic_replace_removes_temp_and_preserves_original() {
+        let dir = std::env::temp_dir().join(format!(
+            "latch-atomic-test-{}-{}",
+            std::process::id(),
+            utc_now_compact()
+        ));
+        let path = dir.join("settings.json");
+        write_json_atomic(&path, &vec![1]).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        // An open Windows handle without delete sharing blocks replacement.
+        use std::os::windows::fs::OpenOptionsExt;
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        assert!(write_json_atomic(&path, &vec![2]).is_err());
+        drop(lock);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 }

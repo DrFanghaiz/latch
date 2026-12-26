@@ -4,14 +4,15 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, FILETIME, WIN32_ERROR,
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, FILETIME,
+    WIN32_ERROR,
 };
 pub use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteTreeW, RegEnumKeyExW, RegEnumValueW,
     RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW, HKEY, KEY_ENUMERATE_SUB_KEYS,
     KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_32KEY, KEY_WRITE, REG_DWORD, REG_EXPAND_SZ,
-    REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
+    REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
 };
 
 pub fn to_wide_null(s: &str) -> Vec<u16> {
@@ -68,12 +69,50 @@ impl std::error::Error for RegError {}
 
 pub struct RegKey(HKEY);
 
+// Only a short name buffer can be fixed by retrying. Advancing the index on other errors
+// (e.g. a key deleted during a scan) can loop forever on a permanently invalid key.
+fn enumerate_entries<T>(
+    mut read: impl FnMut(u32, &mut [u16]) -> windows::core::Result<Option<T>>,
+) -> Vec<T> {
+    const MAX_NAME_UNITS: usize = 16_384; // Registry value name plus terminating NUL.
+    let mut names = vec![0u16; 512];
+    let mut out = Vec::new();
+    let mut idx = 0;
+    loop {
+        match read(idx, &mut names) {
+            Ok(item) => {
+                out.extend(item);
+                idx += 1;
+            }
+            Err(e) => match WIN32_ERROR::from_error(&e) {
+                Some(ERROR_NO_MORE_ITEMS) => break,
+                Some(ERROR_MORE_DATA) if names.len() < MAX_NAME_UNITS => {
+                    names.resize(names.len() * 2, 0);
+                }
+                _ => {
+                    eprintln!("Registry enumeration stopped at index {idx}: {e}");
+                    break;
+                }
+            },
+        }
+    }
+    out
+}
+
 impl RegKey {
     pub fn open_read(root: HKEY, subkey: &str) -> Result<Self, RegError> {
+        Self::open_with_access(root, subkey, KEY_READ)
+    }
+
+    pub(crate) fn open_with_access(
+        root: HKEY,
+        subkey: &str,
+        access: REG_SAM_FLAGS,
+    ) -> Result<Self, RegError> {
         let wide = to_wide_null(subkey);
         let mut hkey = HKEY::default();
         unsafe {
-            RegOpenKeyExW(root, PCWSTR(wide.as_ptr()), 0, KEY_READ, &mut hkey)
+            RegOpenKeyExW(root, PCWSTR(wide.as_ptr()), 0, access, &mut hkey)
                 .map_err(RegError::from_error)?;
         }
         Ok(Self(hkey))
@@ -131,6 +170,45 @@ impl RegKey {
             .map_err(RegError::from_error)?;
         }
         Ok(Self(hkey))
+    }
+
+    /// Open an existing shared OpenWith key or create an exclusively new application key.
+    /// A transaction prevents partial trees and conflicting concurrent value writes.
+    pub(crate) fn for_cleanup_undo(
+        subkey: &str,
+        transaction: windows::Win32::Foundation::HANDLE,
+        require_new: bool,
+    ) -> Result<Self, String> {
+        use windows::Win32::System::Registry::{
+            RegCreateKeyTransactedW, RegOpenKeyTransactedW, REG_CREATED_NEW_KEY,
+            REG_CREATE_KEY_DISPOSITION,
+        };
+        let wide = to_wide_null(subkey);
+        let mut handle = HKEY::default();
+        let access = KEY_QUERY_VALUE | KEY_SET_VALUE;
+        if require_new {
+            let mut disposition = REG_CREATE_KEY_DISPOSITION::default();
+            unsafe {
+                RegCreateKeyTransactedW(
+                    HKEY_CURRENT_USER, PCWSTR(wide.as_ptr()), 0, PCWSTR::null(),
+                    REG_OPTION_NON_VOLATILE, access, None, &mut handle, Some(&mut disposition),
+                    transaction, None,
+                )
+            }.map_err(|e| e.to_string())?;
+            let key = Self(handle);
+            if disposition != REG_CREATED_NEW_KEY {
+                return Err("已有同名软件记录，未覆盖".into());
+            }
+            Ok(key)
+        } else {
+            unsafe {
+                RegOpenKeyTransactedW(
+                    HKEY_CURRENT_USER, PCWSTR(wide.as_ptr()), 0, access, &mut handle,
+                    transaction, None,
+                )
+            }.map_err(|e| e.to_string())?;
+            Ok(Self(handle))
+        }
     }
 
     pub fn raw(&self) -> HKEY {
@@ -236,12 +314,9 @@ impl RegKey {
     }
 
     pub fn enum_value_names(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut idx = 0u32;
-        loop {
-            let mut name_buf = vec![0u16; 512];
+        enumerate_entries(|idx, name_buf| {
             let mut name_len = name_buf.len() as u32;
-            let res = unsafe {
+            unsafe {
                 RegEnumValueW(
                     self.0,
                     idx,
@@ -251,33 +326,19 @@ impl RegKey {
                     None,
                     None,
                     None,
-                )
-            };
-            if let Err(e) = res {
-                if WIN32_ERROR::from_error(&e) == Some(ERROR_NO_MORE_ITEMS) {
-                    break;
-                }
-                idx += 1;
-                continue;
+                )?;
             }
-            idx += 1;
             let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
-            if !name.is_empty() {
-                out.push(name);
-            }
-        }
-        out
+            Ok((!name.is_empty()).then_some(name))
+        })
     }
 
     pub fn enum_string_values(&self) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        let mut idx = 0u32;
-        loop {
-            let mut name_buf = vec![0u16; 512];
+        enumerate_entries(|idx, name_buf| {
             let mut name_len = name_buf.len() as u32;
             let mut val_type = 0u32;
             let mut data_len = 0u32;
-            let res = unsafe {
+            unsafe {
                 RegEnumValueW(
                     self.0,
                     idx,
@@ -287,34 +348,27 @@ impl RegKey {
                     Some(&mut val_type),
                     None,
                     Some(&mut data_len),
-                )
-            };
-            if let Err(e) = res {
-                if WIN32_ERROR::from_error(&e) == Some(ERROR_NO_MORE_ITEMS) {
-                    break;
-                }
-                idx += 1;
-                continue;
+                )?;
             }
-            idx += 1;
             if val_type != REG_SZ.0 && val_type != REG_EXPAND_SZ.0 {
-                continue;
+                return Ok(None);
             }
             let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
-            if let Ok(val) = self.query_string(&name) {
-                out.push((name, val));
-            }
-        }
-        out
+            Ok(match self.query_string(&name) {
+                Ok(value) => Some((name, value)),
+                Err(RegError::NotFound) => None, // Removed since RegEnumValueW.
+                Err(e) => {
+                    eprintln!("Could not read registry value at index {idx}: {e}");
+                    None
+                }
+            })
+        })
     }
 
     pub fn enum_subkeys(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut idx = 0u32;
-        loop {
-            let mut name_buf = vec![0u16; 512];
+        enumerate_entries(|idx, name_buf| {
             let mut name_len = name_buf.len() as u32;
-            let res = unsafe {
+            unsafe {
                 RegEnumKeyExW(
                     self.0,
                     idx,
@@ -324,19 +378,10 @@ impl RegKey {
                     PWSTR::null(),
                     None,
                     None,
-                )
-            };
-            if let Err(e) = res {
-                if WIN32_ERROR::from_error(&e) == Some(ERROR_NO_MORE_ITEMS) {
-                    break;
-                }
-                idx += 1;
-                continue;
+                )?;
             }
-            idx += 1;
-            out.push(String::from_utf16_lossy(&name_buf[..name_len as usize]));
-        }
-        out
+            Ok(Some(String::from_utf16_lossy(&name_buf[..name_len as usize])))
+        })
     }
 }
 
@@ -399,4 +444,50 @@ pub fn open_enum_only(root: HKEY, subkey: &str) -> Result<RegKey, RegError> {
         .map_err(RegError::from_error)?;
     }
     Ok(RegKey(hkey))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::ERROR_KEY_DELETED;
+
+    #[test]
+    fn enumeration_stops_on_deleted_key_and_keeps_prior_entries() {
+        let items = enumerate_entries(|idx, _| match idx {
+            0 => Ok(Some("first")),
+            1 => Err(ERROR_KEY_DELETED.into()),
+            _ => panic!("a deleted key must not be queried again"),
+        });
+        assert_eq!(items, ["first"]);
+    }
+
+    #[test]
+    fn enumeration_bounds_retries_when_more_data_persists() {
+        let mut previous_size = 0;
+        let items = enumerate_entries::<()>(|idx, buf| {
+            assert_eq!(idx, 0);
+            assert!(buf.len() > previous_size && buf.len() <= 16_384);
+            previous_size = buf.len();
+            Err(ERROR_MORE_DATA.into())
+        });
+        assert!(items.is_empty());
+        assert_eq!(previous_size, 16_384);
+    }
+
+    #[test]
+    fn enumeration_retries_long_name_at_same_index_and_skips_filtered_values() {
+        let mut indices = Vec::new();
+        let items = enumerate_entries(|idx, buf| {
+            indices.push(idx);
+            match idx {
+                0 if buf.len() < 700 => Err(ERROR_MORE_DATA.into()),
+                0 => Ok(Some("long")),
+                1 => Ok(None),
+                2 => Ok(Some("last")),
+                _ => Err(ERROR_NO_MORE_ITEMS.into()),
+            }
+        });
+        assert_eq!(items, ["long", "last"]);
+        assert_eq!(indices, [0, 0, 1, 2, 3]);
+    }
 }

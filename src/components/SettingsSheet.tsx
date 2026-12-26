@@ -13,6 +13,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { api } from "../api";
+import { version as packageVersion } from "../../package.json";
 import { useI18n, type LocaleMode } from "../i18n";
 import type { AppSettings, StorageInfo, SystemEnv } from "../types";
 import type { ThemeMode } from "../App";
@@ -66,7 +67,7 @@ export function SettingsSheet({
   const [checking, setChecking] = useState(false);
   const [storage, setStorage] = useState<StorageInfo | null>(null);
   const [switchingStorage, setSwitchingStorage] = useState(false);
-  const [appVersion, setAppVersion] = useState("0.5.0");
+  const [appVersion, setAppVersion] = useState(packageVersion);
   const [updateState, setUpdateState] = useState<
     | { status: "idle" }
     | { status: "checking" }
@@ -77,22 +78,25 @@ export function SettingsSheet({
 
   useEffect(() => {
     if (!open) return;
-    api
-      .getStorageInfo()
-      .then(setStorage)
-      .catch(() => {});
-    api
-      .getAppVersion()
-      .then(setAppVersion)
-      .catch(() => {});
-  }, [open]);
+    let cancelled = false;
+    setStorage(null);
+    api.getStorageInfo().then((info) => {
+      if (!cancelled) setStorage(info);
+    }).catch((err) => {
+      if (!cancelled) toast.error(tr("无法读取配置目录，", "Could not read profile folder. ") + String(err));
+    });
+    api.getAppVersion().then(setAppVersion).catch((err) => {
+      console.warn("无法读取桌面端版本，沿用构建版本", err);
+    });
+    return () => { cancelled = true; };
+  }, [open, tr]);
 
   const storageModeLabel = (mode: StorageInfo["mode"]) => {
     switch (mode) {
       case "portable":
         return { text: tr("便携模式", "Portable"), tone: "accent" as const };
       case "custom":
-        return { text: tr("同步目录", "Custom Sync"), tone: "accent" as const };
+        return { text: tr("自定义", "Custom"), tone: "accent" as const };
       default:
         return { text: tr("默认目录", "Default"), tone: "neutral" as const };
     }
@@ -115,25 +119,28 @@ export function SettingsSheet({
       const res = await api.triggerWatchdogCheckNow();
       onCheckCompleted();
       if (!res.has_active_profile) {
-        toast.warning(tr("尚未启用配置", "No active profile yet"));
-      } else if (res.auto_restored_count > 0 && res.abnormal_count === 0) {
-        toast.success(
-          tr(
-            `已自动恢复 ${res.auto_restored_count} 项默认应用`,
-            `Auto-restored ${res.auto_restored_count} defaults`
-          )
+        toast.warning(tr("请先在左上角启用一套配置", "Activate a profile in the top left first"));
+      } else if (res.auto_restored_count > 0) {
+        const message = tr(
+          `已按配置自动改回 ${res.auto_restored_count} 项`,
+          `Auto-restored ${res.auto_restored_count} defaults from the profile`
         );
+        if (res.abnormal_count > 0) {
+          toast.warning(message + tr(`，仍有 ${res.abnormal_count} 项不一致`, `. ${res.abnormal_count} still differ.`));
+        } else {
+          toast.success(message);
+        }
       } else if (res.abnormal_count > 0) {
         toast.warning(
           tr(
-            `发现 ${res.abnormal_count} 项默认应用被修改`,
-            `Detected ${res.abnormal_count} modified defaults`
+            `发现 ${res.abnormal_count} 项与配置不一致`,
+            `Detected ${res.abnormal_count} differences from the profile`
           )
         );
       } else {
         toast.success(
           tr(
-            `检查完成：全部 ${res.matched_count} 项一致`,
+            `核对完成，${res.matched_count} 项与配置一致`,
             `All ${res.matched_count} rules matched`
           )
         );
@@ -154,7 +161,7 @@ export function SettingsSheet({
     try {
       const next = await api.setCustomDataDir(picked, true);
       setStorage(next);
-      toast.success(tr("已切换配置目录并迁入配置", "Storage folder updated"));
+      toast.success(tr("已切换配置目录，历史记录保留在原目录", "Folder changed. History remains in the original folder."));
       onStorageChanged();
     } catch (err) {
       toast.error(tr(`切换目录失败：${String(err)}`, `Failed: ${String(err)}`));
@@ -168,10 +175,10 @@ export function SettingsSheet({
     try {
       const next = await api.setCustomDataDir(null, true);
       setStorage(next);
-      toast.success(tr("已恢复默认本地目录", "Restored default local folder"));
+      toast.success(tr("已改用本机默认目录", "Using the default local folder"));
       onStorageChanged();
     } catch (err) {
-      toast.error(tr(`恢复失败：${String(err)}`, `Failed: ${String(err)}`));
+      toast.error(tr(`无法切换到默认目录，${err}`, `Could not switch to the default folder. ${err}`));
     } finally {
       setSwitchingStorage(false);
     }
@@ -214,6 +221,7 @@ export function SettingsSheet({
   };
 
   const snoozeMins = Math.ceil(snoozeSecs / 60);
+  const checkOnly = !settings.watchdog_enabled || snoozeSecs > 0;
   const modeBadge = storage ? storageModeLabel(storage.mode) : null;
 
   return (
@@ -229,7 +237,7 @@ export function SettingsSheet({
       footer={
         <>
           <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-            Latch v{appVersion} · {tr("本地离线", "Offline-first")}
+            Latch v{appVersion}
           </span>
           <Button
             size="sm"
@@ -237,8 +245,13 @@ export function SettingsSheet({
             icon={<Radar size={13} />}
             loading={checking}
             onClick={handleCheckNow}
+            title={!hasActiveProfile
+              ? tr("请先启用配置", "Activate a profile first")
+              : checkOnly
+              ? tr("仅比较当前默认应用和配置，不做更改", "Compare defaults with your profile without making changes")
+              : tr("会执行当前配置的规则，包括自动改回", "Runs the active rules, including auto-restore")}
           >
-            {tr("立即检查", "Check now")}
+            {checkOnly ? tr("仅核对默认应用", "Check only") : tr("检查并按规则处理", "Check and apply rules")}
           </Button>
         </>
       }
@@ -267,7 +280,7 @@ export function SettingsSheet({
               ariaLabel={tr("语言", "Language")}
               onChange={setLocaleMode}
               options={[
-                { value: "system", label: tr("自动", "Auto") },
+                { value: "system", label: tr("跟随系统", "System") },
                 { value: "zh", label: "中文" },
                 { value: "en", label: "EN" },
               ]}
@@ -277,28 +290,32 @@ export function SettingsSheet({
       </div>
 
       <div>
-        <div className="das-section-label">{tr("守护与通知", "Guard & Alerts")}</div>
+        <div className="das-section-label">{tr("保护与通知", "Protection & alerts")}</div>
         <div className="das-card">
           <div className="das-setting-row">
             <div className="das-setting-text">
-              <span className="das-setting-title">{tr("实时监控变更", "Live tamper guard")}</span>
+              <span className="das-setting-title">{tr("后台保护", "Background protection")}</span>
               <span className="das-setting-sub">
-                {tr("后台监听变更并按规则处理", "Monitor changes in background")}
+                {!hasActiveProfile
+                  ? tr("启用配置后才会生效", "Activate a profile to start protection")
+                  : settings.watchdog_enabled
+                  ? tr("按配置记录差异、提醒或自动改回默认应用", "Log, notify or restore defaults according to your profile")
+                  : tr("已关闭，不会自动记录、提醒或改回", "Off. No automatic logging, alerts or changes.")}
               </span>
             </div>
             <Switch
               disabled={saving}
               checked={settings.watchdog_enabled}
               onChange={(v) => patch({ watchdog_enabled: v })}
-              ariaLabel={tr("实时监控变更", "Live tamper guard")}
+              ariaLabel={tr("后台保护", "Background protection")}
             />
           </div>
 
           <div className="das-setting-row">
             <div className="das-setting-text">
-              <span className="das-setting-title">{tr("右下角恢复浮窗", "Floating alert pill")}</span>
+              <span className="das-setting-title">{tr("右下角快捷提醒", "Quick alerts")}</span>
               <span className="das-setting-sub">
-                {tr("变更时弹出快捷磨砂卡片", "Compact Acrylic card for 1-click restore")}
+                {tr("关闭后仍可能收到 Windows 通知", "Windows notifications may still appear when off")}
               </span>
             </div>
             <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
@@ -307,7 +324,7 @@ export function SettingsSheet({
                 variant="ghost"
                 icon={<Bell size={12} />}
                 onClick={handlePreviewPopup}
-                title={tr("预览右下角通知卡片", "Preview floating alert")}
+                title={tr("预览提醒，操作不会更改默认应用或配置", "Preview only. Actions do not change defaults or profiles.")}
               >
                 {tr("预览", "Preview")}
               </Button>
@@ -315,7 +332,7 @@ export function SettingsSheet({
                 disabled={saving}
                 checked={settings.popup_alert_enabled}
                 onChange={(v) => patch({ popup_alert_enabled: v })}
-                ariaLabel={tr("右下角恢复浮窗", "Floating alert pill")}
+                ariaLabel={tr("右下角快捷提醒", "Quick alerts")}
               />
             </div>
           </div>
@@ -323,11 +340,11 @@ export function SettingsSheet({
           {hasActiveProfile && settings.watchdog_enabled && (
             <div className="das-setting-row">
               <div className="das-setting-text">
-                <span className="das-setting-title">{tr("临时暂停", "Snooze guard")}</span>
+                <span className="das-setting-title">{tr("临时暂停保护", "Pause protection")}</span>
                 <span className="das-setting-sub">
                   {snoozeSecs > 0
                     ? tr(`暂停中（约剩 ${snoozeMins} 分钟）`, `Snoozed (${snoozeMins}m left)`)
-                    : tr("调试时暂不触发提醒或恢复", "Pause alerts while testing apps")}
+                    : tr("暂停期间不自动记录、提醒或改回", "Pause automatic logging, alerts and changes")}
                 </span>
               </div>
               {snoozeSecs > 0 ? (
@@ -337,7 +354,7 @@ export function SettingsSheet({
                   icon={<PlayCircle size={13} />}
                   onClick={() => onSnoozeChange(0)}
                 >
-                  {tr("立即恢复", "Resume")}
+                  {tr("结束暂停", "End pause")}
                 </Button>
               ) : (
                 <Button
@@ -354,31 +371,33 @@ export function SettingsSheet({
 
           <div className="das-setting-row">
             <div className="das-setting-text">
-              <span className="das-setting-title">{tr("关闭窗口驻留托盘", "Close to tray")}</span>
+              <span className="das-setting-title">{tr("关闭窗口后留在托盘", "Close to tray")}</span>
               <span className="das-setting-sub">
-                {tr("关闭窗口后隐藏至托盘继续守护", "Keep lightweight tray guard running")}
+                {settings.close_to_tray
+                  ? tr("如需退出，请右键点击托盘图标", "Right-click the tray icon to quit Latch")
+                  : tr("关闭窗口时退出 Latch", "Closing the window quits Latch")}
               </span>
             </div>
             <Switch
               disabled={saving}
               checked={settings.close_to_tray}
               onChange={(v) => patch({ close_to_tray: v })}
-              ariaLabel={tr("关闭窗口驻留托盘", "Close to tray")}
+              ariaLabel={tr("关闭窗口后留在托盘", "Close to tray")}
             />
           </div>
 
           <div className="das-setting-row">
             <div className="das-setting-text">
-              <span className="das-setting-title">{tr("开机自启", "Launch at startup")}</span>
+              <span className="das-setting-title">{tr("登录时启动", "Start at sign-in")}</span>
               <span className="das-setting-sub">
-                {tr("登录后静默进托盘", "Start minimized in system tray")}
+                {tr("启动后显示托盘图标，不打开主窗口", "Start in the system tray without opening a window")}
               </span>
             </div>
             <Switch
               disabled={saving}
               checked={settings.autostart_enabled}
               onChange={(v) => patch({ autostart_enabled: v })}
-              ariaLabel={tr("开机自启", "Launch at startup")}
+              ariaLabel={tr("登录时启动", "Start at sign-in")}
             />
           </div>
         </div>
@@ -389,12 +408,12 @@ export function SettingsSheet({
         <div className="lt-panel-card">
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-              <span className="das-setting-title">{tr("配置存储目录", "Profile folder")}</span>
+              <span className="das-setting-title">{tr("配置目录", "Profile folder")}</span>
               {modeBadge && (
                 <span className={`das-pill ${modeBadge.tone}`}>{modeBadge.text}</span>
               )}
             </div>
-            {storage?.mode !== "portable" && (
+            {storage && storage.mode !== "portable" && (
               <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                 {storage?.mode === "custom" && (
                   <Button
@@ -404,7 +423,7 @@ export function SettingsSheet({
                     icon={<RotateCcw size={12} />}
                     onClick={handleResetSyncDir}
                   >
-                    {tr("恢复默认", "Reset")}
+                    {tr("改用默认目录", "Use default folder")}
                   </Button>
                 )}
                 <Button
@@ -428,8 +447,8 @@ export function SettingsSheet({
             {storage?.mode === "portable"
               ? tr("已检测到程序旁 data 文件夹，当前为便携模式", "Portable mode active via local data/ folder")
               : tr(
-                  "可指向 OneDrive 同步；程序旁新建 data 文件夹即为便携模式",
-                  "Point to OneDrive to sync, or create data/ beside Latch for portable mode"
+                  "切换时沿用新目录已有设置，只复制缺少的配置。历史和备份留在原目录。",
+                  "Keeps existing settings in the new folder and copies only missing profiles. History and backups stay in the original folder."
                 )}
           </span>
         </div>
@@ -437,9 +456,9 @@ export function SettingsSheet({
         <div className="das-card" style={{ marginTop: 10 }}>
           <div className="das-setting-row">
             <div className="das-setting-text">
-              <span className="das-setting-title">{tr("失效打开方式清理", "Stale Open-With cleanup")}</span>
+              <span className="das-setting-title">{tr("清理失效的打开方式", "Clean up Open with entries")}</span>
               <span className="das-setting-sub">
-                {tr("扫描已卸载软件残留，清理前自动备份", "Scan missing per-user app entries with backup")}
+                {tr("先扫描，确认后再备份并清理", "Scan first. Confirm to back up and remove entries.")}
               </span>
             </div>
             <Button
@@ -451,7 +470,7 @@ export function SettingsSheet({
                 onOpenCleanup();
               }}
             >
-              {tr("开始体检", "Scan")}
+              {tr("扫描", "Scan")}
             </Button>
           </div>
         </div>
@@ -531,15 +550,15 @@ export function SettingsSheet({
               </span>
             </div>
             <div className="lt-env-cell">
-              <span className="lt-env-label">{tr("写入方式", "Hash")}</span>
+              <span className="lt-env-label">{tr("文件关联版本", "Association version")}</span>
               <span className="lt-env-val das-mono">
-                {env?.hash_version && env.hash_version >= 1 ? `V${env.hash_version}` : "V0"}
+                {env?.hash_version != null ? `V${env.hash_version}` : "—"}
               </span>
             </div>
             <div className="lt-env-cell">
-              <span className="lt-env-label">{tr("系统默认保护", "OS Guard")}</span>
+              <span className="lt-env-label">{tr("Windows 保护", "Windows protection")}</span>
               <span className="lt-env-val">
-                {env?.ucpd.running ? tr("已启用", "Active") : tr("未启用", "Off")}
+                {!env ? "—" : env.ucpd.running ? tr("已启用", "Active") : tr("未启用", "Off")}
               </span>
             </div>
           </div>

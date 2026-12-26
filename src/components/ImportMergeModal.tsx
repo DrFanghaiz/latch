@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Download } from "lucide-react";
 import { useI18n } from "../i18n";
 import type { AssocProfile, AssociationRule } from "../types";
@@ -36,6 +36,12 @@ export function ImportMergeModal({
   const [mode, setMode] = useState<ImportMode>(activeProfile ? "merge" : "new");
   const [activateNew, setActivateNew] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const session = useRef<{ incoming: AssocProfile; activeId?: string } | null>(null);
+  const guardLabels = {
+    notify: tr("仅提醒", "Notify"),
+    auto_restore: tr("自动按配置改回", "Auto-restore"),
+    record_only: tr("仅记录", "Log only"),
+  };
 
   const rows = useMemo<RuleDiffRow[]>(() => {
     if (!incoming) return [];
@@ -45,7 +51,8 @@ export function ImportMergeModal({
       let status: RuleDiffRow["status"] = "added";
       if (existing) {
         status =
-          existing.prog_id.toLowerCase() === rule.prog_id.toLowerCase()
+          existing.prog_id.toLowerCase() === rule.prog_id.toLowerCase() &&
+          existing.guard_mode === rule.guard_mode
             ? "same"
             : "changed";
       }
@@ -66,11 +73,21 @@ export function ImportMergeModal({
   const sameCount = rows.filter((r) => r.status === "same").length;
 
   useEffect(() => {
-    if (!open || !incoming) return;
-    setMode(activeProfile ? "merge" : "new");
-    setActivateNew(!activeProfile);
-    setSelected(new Set(actionableRows.map((r) => r.target)));
-  }, [open, incoming, activeProfile, actionableRows]);
+    if (!open || !incoming) {
+      session.current = null;
+      return;
+    }
+    const activeId = activeProfile?.id;
+    const initial = session.current?.incoming !== incoming || session.current.activeId !== activeId;
+    if (initial) {
+      session.current = { incoming, activeId };
+      setMode(activeId ? "merge" : "new");
+      setActivateNew(!activeId);
+    }
+    setSelected((prev) =>
+      new Set(actionableRows.map((r) => r.target).filter((t) => initial || prev.has(t)))
+    );
+  }, [open, incoming, activeProfile?.id, actionableRows]);
 
   const toggle = (target: string) => {
     setSelected((prev) => {
@@ -98,8 +115,9 @@ export function ImportMergeModal({
   };
 
   const totalIncoming = rows.length;
+  const selectedCount = actionableRows.filter((row) => selected.has(row.target)).length;
   const allActionableSelected =
-    actionableRows.length > 0 && actionableRows.every((r) => selected.has(r.target));
+    actionableRows.length > 0 && selectedCount === actionableRows.length;
 
   return (
     <Modal
@@ -120,13 +138,13 @@ export function ImportMergeModal({
             variant="primary"
             loading={busy}
             disabled={
-              totalIncoming === 0 || (mode === "merge" && activeProfile !== null && selected.size === 0)
+              totalIncoming === 0 || (mode === "merge" && activeProfile !== null && selectedCount === 0)
             }
             icon={<Download size={13} />}
             onClick={handleConfirm}
           >
             {mode === "merge" && activeProfile
-              ? tr(`合并所选 (${selected.size})`, `Merge selected (${selected.size})`)
+              ? tr(`合并所选 (${selectedCount})`, `Merge selected (${selectedCount})`)
               : activateNew
                 ? tr(`另存并启用 (${totalIncoming})`, `Save & activate (${totalIncoming})`)
                 : tr(`另存为新配置 (${totalIncoming})`, `Save as profile (${totalIncoming})`)}
@@ -140,11 +158,11 @@ export function ImportMergeModal({
             <SegmentedControl<ImportMode>
               value={mode}
               ariaLabel={tr("导入方式", "Import mode")}
-              onChange={setMode}
+              onChange={(next) => !busy && setMode(next)}
               options={[
                 {
                   value: "merge",
-                  label: tr(`合并至「${activeProfile.name}」`, `Merge into "${activeProfile.name}"`),
+                  label: tr("合并到当前配置", "Merge into active profile"),
                 },
                 {
                   value: "new",
@@ -158,14 +176,14 @@ export function ImportMergeModal({
             <>
               <div className="lt-metric-strip">
                 <div className="lt-metric-cell">
-                  <span className="lt-metric-label">{tr("新增规则", "New rules")}</span>
+                  <span className="lt-metric-label">{tr("可新增", "New")}</span>
                   <span className="lt-metric-val-row">
                     <span className="lt-metric-num accent das-tabular">{addedCount}</span>
                     <span className="lt-metric-unit">{tr("项", "")}</span>
                   </span>
                 </div>
                 <div className="lt-metric-cell">
-                  <span className="lt-metric-label">{tr("覆盖变更", "Will replace")}</span>
+                  <span className="lt-metric-label">{tr("有差异", "Different")}</span>
                   <span className="lt-metric-val-row">
                     <span className="lt-metric-num alert das-tabular">{changedCount}</span>
                     <span className="lt-metric-unit">{tr("项", "")}</span>
@@ -202,13 +220,14 @@ export function ImportMergeModal({
                     }}
                   >
                     <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                      {tr("仅更新配置规则，不会自动改写系统默认", "Updates profile rules only; system defaults stay unchanged")}
+                      {tr(`用文件中的应用和保护方式更新「${activeProfile.name}」`, `Update “${activeProfile.name}” with imported apps and protection modes`)}
                     </span>
                     <div style={{ display: "inline-flex", gap: 4 }}>
                       {addedCount > 0 && changedCount > 0 && (
                         <Button
                           size="sm"
                           variant="ghost"
+                          disabled={busy}
                           onClick={() =>
                             setSelected(
                               new Set(
@@ -225,6 +244,7 @@ export function ImportMergeModal({
                       <Button
                         size="sm"
                         variant="ghost"
+                        disabled={busy}
                         onClick={() =>
                           setSelected(
                             allActionableSelected
@@ -243,11 +263,14 @@ export function ImportMergeModal({
                   <div className="lt-preview-list">
                     {actionableRows.map((row) => {
                       const checked = selected.has(row.target);
+                      const changedApp = row.existing &&
+                        row.existing.prog_id.toLowerCase() !== row.incoming.prog_id.toLowerCase();
                       return (
                         <label key={row.target} className="lt-preview-row">
                           <input
                             type="checkbox"
                             checked={checked}
+                            disabled={busy}
                             onChange={() => toggle(row.target)}
                           />
                           <span
@@ -261,21 +284,35 @@ export function ImportMergeModal({
                           >
                             {row.target}
                           </span>
-                          {row.status === "changed" && row.existing ? (
-                            <span className="lt-preview-diff">
-                              <span className="lt-preview-old" title={row.existing.display_name}>
-                                {row.existing.display_name}
+                          <span style={{ display: "grid", minWidth: 0, gap: 4 }}>
+                            {changedApp && row.existing ? (
+                              <span className="lt-preview-diff">
+                                <span className="lt-preview-old" title={row.existing.display_name}>
+                                  {row.existing.display_name}
+                                </span>
+                                <ArrowRight size={12} color="var(--text-muted)" />
+                                <span className="lt-preview-new" title={row.incoming.display_name}>
+                                  {row.incoming.display_name}
+                                </span>
                               </span>
-                              <ArrowRight size={12} color="var(--text-muted)" />
+                            ) : (
                               <span className="lt-preview-new" title={row.incoming.display_name}>
                                 {row.incoming.display_name}
                               </span>
-                            </span>
-                          ) : (
-                            <span className="lt-preview-new" title={row.incoming.display_name}>
-                              {row.incoming.display_name}
-                            </span>
-                          )}
+                            )}
+                            {row.existing && row.existing.guard_mode !== row.incoming.guard_mode && (
+                              <span className="lt-preview-diff">
+                                <span className="lt-preview-old">{guardLabels[row.existing.guard_mode]}</span>
+                                <ArrowRight size={12} color="var(--text-muted)" />
+                                <span className="lt-preview-new">{guardLabels[row.incoming.guard_mode]}</span>
+                              </span>
+                            )}
+                            {!row.existing && (
+                              <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                                {guardLabels[row.incoming.guard_mode]}
+                              </span>
+                            )}
+                          </span>
                           <span
                             className={`das-pill ${row.status === "changed" ? "danger" : "accent"}`}
                           >
@@ -294,8 +331,8 @@ export function ImportMergeModal({
             <>
               <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
                 {tr(
-                  `共包含 ${totalIncoming} 条关联规则，保存为独立配置档案。`,
-                  `Contains ${totalIncoming} association rules to save as an independent profile.`
+                  `将文件中的全部 ${totalIncoming} 条规则另存为新配置，保留原有配置。`,
+                  `Save all ${totalIncoming} rules from this file as a new profile. Existing profiles stay unchanged.`
                 )}
               </div>
 
@@ -304,11 +341,14 @@ export function ImportMergeModal({
                   <div
                     key={row.target}
                     className="lt-preview-row"
-                    style={{ gridTemplateColumns: "68px minmax(0, 1fr)", cursor: "default" }}
+                    style={{ gridTemplateColumns: "68px minmax(0, 1fr) auto", cursor: "default" }}
                   >
                     <span className="lt-missing-ext">{row.target}</span>
                     <span className="lt-preview-new" title={row.incoming.display_name}>
                       {row.incoming.display_name}
+                    </span>
+                    <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                      {guardLabels[row.incoming.guard_mode]}
                     </span>
                   </div>
                 ))}
@@ -318,6 +358,7 @@ export function ImportMergeModal({
                 <span>{tr("导入后立即启用此配置", "Activate immediately after import")}</span>
                 <Switch
                   checked={activateNew}
+                  disabled={busy}
                   onChange={setActivateNew}
                   ariaLabel={tr("导入后立即启用此配置", "Activate immediately after import")}
                 />

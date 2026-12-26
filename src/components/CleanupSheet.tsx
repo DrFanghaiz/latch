@@ -1,51 +1,65 @@
-import { useEffect, useMemo, useState } from "react";
-import { CheckCircle2, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { CheckCircle2, RefreshCw, RotateCcw, Sparkles, Trash2 } from "lucide-react";
 import { api } from "../api";
+import { HistoryRestoreModal } from "./HistoryRestoreModal";
 import { useI18n } from "../i18n";
 import type { StaleEntryKind, StaleOpenWithItem } from "../types";
 import { Button, ConfirmPopover, Sheet, toast } from "./ui";
 
 interface CleanupSheetProps {
   open: boolean;
+  stateVersion: number;
   onClose: () => void;
   onCleaned: () => void;
 }
 
-export function CleanupSheet({ open, onClose, onCleaned }: CleanupSheetProps) {
+export function CleanupSheet({ open, stateVersion, onClose, onCleaned }: CleanupSheetProps) {
   const { tr } = useI18n();
   const [items, setItems] = useState<StaleOpenWithItem[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [scanning, setScanning] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const scanId = useRef(0);
   const [cleaning, setCleaning] = useState(false);
+  const [latest, setLatest] = useState<{ path: string; count: number } | null>(null);
+  const [showUndo, setShowUndo] = useState(false);
 
   const kindLabel = (kind: StaleEntryKind) => {
     switch (kind) {
       case "file_ext_open_with":
         return tr("打开方式", "Open With");
       case "classes_open_with":
-        return tr("扩展名注册", "Extension Class");
+        return tr("格式关联", "File association");
       case "user_application":
-        return tr("应用残留", "App Entry");
+        return tr("应用记录", "App entry");
     }
   };
 
   const scan = async () => {
+    const id = ++scanId.current;
     setScanning(true);
+    setItems([]);
+    setSelectedIds(new Set());
+    setScanError(null);
     try {
       const list = await api.scanStaleOpenWith();
+      if (id !== scanId.current) return;
       setItems(list);
       setSelectedIds(new Set(list.map((i) => i.id)));
     } catch (err) {
-      toast.error(tr(`扫描失败：${String(err)}`, `Scan failed: ${String(err)}`));
+      if (id === scanId.current) setScanError(String(err));
     } finally {
-      setScanning(false);
+      if (id === scanId.current) setScanning(false);
     }
   };
 
   useEffect(() => {
     if (open) {
+      setLatest(null);
+      setShowUndo(false);
       void scan();
     }
+    return () => { scanId.current += 1; };
   }, [open]);
 
   const targetCount = useMemo(
@@ -70,14 +84,18 @@ export function CleanupSheet({ open, onClose, onCleaned }: CleanupSheetProps) {
   };
 
   const handleClean = async () => {
-    if (selectedItems.length === 0) return;
+    if (scanning || cleaning || selectedItems.length === 0) return;
     setCleaning(true);
     try {
       const rep = await api.cleanStaleOpenWith(selectedItems);
-      if (rep.removed_count > 0 && rep.failed_count === 0) {
+      setLatest(rep.undo_available && rep.backup_path
+        ? { path: rep.backup_path, count: rep.removed_count } : null);
+      if (rep.removed_count && !rep.undo_available) {
+        toast.warning(tr(`已清理 ${rep.removed_count} 项。`, `Cleaned ${rep.removed_count}. `) + rep.errors[0]);
+      } else if (rep.removed_count > 0 && rep.failed_count === 0) {
         toast.success(
           tr(
-            `已清理 ${rep.removed_count} 项残留并自动备份`,
+            `已清理 ${rep.removed_count} 条记录，可在「历史」中撤销`,
             `Cleaned ${rep.removed_count} stale entries with backup`
           )
         );
@@ -89,7 +107,7 @@ export function CleanupSheet({ open, onClose, onCleaned }: CleanupSheetProps) {
           )
         );
       } else {
-        toast.error(tr("未成功清理所选项", "Failed to clean selected items"));
+        toast.error(rep.errors[0] ?? tr("未成功清理所选项", "Failed to clean selected items"));
       }
       onCleaned();
       await scan();
@@ -104,17 +122,17 @@ export function CleanupSheet({ open, onClose, onCleaned }: CleanupSheetProps) {
     <Sheet
       open={open}
       wide
-      onClose={onClose}
+      onClose={() => !cleaning && onClose()}
       title={
         <>
           <Sparkles size={16} color="var(--text-secondary)" />
-          <span>{tr("失效打开方式清理", "Stale Open-With Cleanup")}</span>
+          <span>{tr("清理失效的打开方式", "Clean up Open with entries")}</span>
         </>
       }
       footer={
         <>
           <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-            {tr("仅限当前用户 · 清理前自动备份", "User-scope only · Auto-backup before delete")}
+            {tr("清理前自动备份，可在「历史」中撤销", "Backed up first · Undo in History")}
           </span>
           <div style={{ display: "inline-flex", gap: 6 }}>
             <Button
@@ -129,8 +147,8 @@ export function CleanupSheet({ open, onClose, onCleaned }: CleanupSheetProps) {
             {selectedItems.length > 0 && (
               <ConfirmPopover
                 message={tr(
-                  `清理所选 ${selectedItems.length} 项失效残留？（不影响当前默认软件）`,
-                  `Remove ${selectedItems.length} stale entries? Active defaults stay untouched.`
+                  `移除所选 ${selectedItems.length} 条失效的打开方式记录？不会删除程序文件。`,
+                  `Remove ${selectedItems.length} stale entries? Program files will be kept.`
                 )}
                 confirmLabel={tr("确认清理", "Clean")}
                 onConfirm={handleClean}
@@ -149,9 +167,25 @@ export function CleanupSheet({ open, onClose, onCleaned }: CleanupSheetProps) {
         </>
       }
     >
+      {latest && (
+        <div className="lt-undo-strip">
+          <span>{tr(`最近清理了 ${latest.count} 项`, `${latest.count} entries removed`)}</span>
+          <Button size="sm" variant="soft" icon={<RotateCcw size={12} />} disabled={cleaning}
+            onClick={() => setShowUndo(true)}>
+            {tr("撤销本次清理", "Undo last cleanup")}
+          </Button>
+        </div>
+      )}
+      {latest && showUndo && open && (
+        <HistoryRestoreModal
+          source={{ kind: "cleanup", path: latest.path }} stateVersion={stateVersion}
+          onClose={() => setShowUndo(false)}
+          onChanged={() => { onCleaned(); void scan(); }}
+        />
+      )}
       <div className="lt-metric-strip">
         <div className="lt-metric-cell">
-          <span className="lt-metric-label">{tr("失效残留", "Stale entries")}</span>
+          <span className="lt-metric-label">{tr("失效记录", "Stale entries")}</span>
           <span className="lt-metric-val-row">
             <span
               className={`lt-metric-num ${items.length > 0 ? "alert" : "accent"} das-tabular`}
@@ -171,8 +205,8 @@ export function CleanupSheet({ open, onClose, onCleaned }: CleanupSheetProps) {
         <div className="lt-metric-cell">
           <span className="lt-metric-label">{tr("扫描范围", "Scope")}</span>
           <span className="lt-metric-val-row">
-            <span className="lt-metric-num das-mono" style={{ fontSize: 15 }}>
-              HKCU
+            <span className="lt-metric-num" style={{ fontSize: 14 }}>
+              {tr("当前用户", "Current user")}
             </span>
           </span>
         </div>
@@ -187,6 +221,11 @@ export function CleanupSheet({ open, onClose, onCleaned }: CleanupSheetProps) {
             </div>
           ))}
         </div>
+      ) : scanError !== null ? (
+        <div className="das-card das-empty" role="alert">
+          <div className="das-empty-title">{tr("扫描失败，请重新扫描", "Scan failed. Please rescan.")}</div>
+          <div className="das-empty-desc">{scanError}</div>
+        </div>
       ) : items.length === 0 ? (
         <div className="das-card">
           <div className="das-empty">
@@ -194,12 +233,12 @@ export function CleanupSheet({ open, onClose, onCleaned }: CleanupSheetProps) {
               <CheckCircle2 size={18} color="var(--ok)" />
             </div>
             <div className="das-empty-title">
-              {tr("未发现失效打开方式残留", "No stale Open-With entries found")}
+              {tr("未发现失效的打开方式", "No stale Open with entries found")}
             </div>
             <div className="das-empty-desc">
               {tr(
-                "当前用户的右键「打开方式」候选程序路径均有效，跳过未挂载移动盘与网络路径。",
-                "All per-user Open-With executable paths are valid. Unplugged drives and network paths are safely skipped."
+                "仅检查当前用户的本地程序，跳过未连接的驱动器和网络路径。",
+                "Only local programs for this user were checked. Disconnected drives and network paths were skipped."
               )}
             </div>
           </div>
@@ -208,7 +247,7 @@ export function CleanupSheet({ open, onClose, onCleaned }: CleanupSheetProps) {
         <div>
           <div className="lt-audit-section-head">
             <span className="das-section-label" style={{ marginBottom: 0 }}>
-              {tr("已失效候选程序", "Missing executable entries")}
+              {tr("找不到程序文件的记录", "Entries with missing program files")}
             </span>
             <button
               type="button"

@@ -18,6 +18,7 @@ use das_core::profile::{
     rollback_snapshot, ApplyOptions, AssocProfile, DiffStatus, GuardMode,
 };
 use das_core::reg::{delete_tree, HKEY_CURRENT_USER};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 fn print_usage() {
@@ -52,6 +53,60 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
         .map(|w| w[1].clone())
 }
 
+// Validate the complete command before reading a profile or changing anything. In particular,
+// an unrecognized spelling of --dry-run must never silently turn a preview into a real apply.
+struct WriteArgs<'a> {
+    positional: Vec<&'a str>,
+    options: HashMap<&'a str, &'a str>,
+}
+
+fn parse_write_args<'a>(command: &str, args: &'a [String]) -> Result<WriteArgs<'a>, String> {
+    let mut positional = Vec::new();
+    let mut options = HashMap::new();
+    let mut iter = args.iter().map(String::as_str);
+    while let Some(arg) = iter.next() {
+        if !arg.starts_with('-') {
+            positional.push(arg);
+            continue;
+        }
+        let value = match (command, arg) {
+            ("profile capture", "--all-user")
+            | ("profile apply", "--all" | "--dry-run" | "--json") => "",
+            ("profile capture", "--name" | "--category") | ("profile apply", "--snapshot-dir") => {
+                iter.next()
+                    .filter(|v| !v.starts_with('-') && !v.trim().is_empty())
+                    .ok_or_else(|| format!("Missing value for {arg}"))?
+            }
+            _ => return Err(format!("Unknown option for {command}: {arg}")),
+        };
+        if options.insert(arg, value).is_some() {
+            return Err(format!("Duplicate option: {arg}"));
+        }
+    }
+    let count = positional.len();
+    let valid = match command {
+        "profile capture" => {
+            let selectors = usize::from(options.contains_key("--all-user"))
+                + usize::from(options.contains_key("--category"))
+                + usize::from(count > 1);
+            if selectors > 1 {
+                return Err("Choose only one of --all-user, --category or explicit targets".into());
+            }
+            count >= 1
+        }
+        "profile apply" | "snapshot rollback" => count == 1,
+        "export-xml" => count == 2,
+        "custom register" => count >= 3,
+        "custom unregister" => count >= 1,
+        "self-test" => count == 0,
+        _ => return Err(format!("Unknown command: {command}")),
+    };
+    if !valid {
+        return Err(format!("Invalid arguments for {command}. See das-cli --help"));
+    }
+    Ok(WriteArgs { positional, options })
+}
+
 fn cmd_scan(args: &[String]) -> Result<(), String> {
     let as_json = has_flag(args, "--json");
     let all_user = has_flag(args, "--all-user");
@@ -71,7 +126,7 @@ fn cmd_scan(args: &[String]) -> Result<(), String> {
         scan_targets(&user_targets)
     } else {
         scan_curated(cat_filter)
-    };
+    }?;
 
     if as_json {
         println!(
@@ -147,48 +202,27 @@ fn cmd_profile(args: &[String]) -> Result<(), String> {
 
     match sub {
         "capture" => {
-            let out_path = rest
-                .first()
-                .ok_or_else(|| "Missing output profile JSON path".to_string())?;
-            let name = flag_value(rest, "--name").unwrap_or_else(|| "My Default Profile".into());
-            let all_user = has_flag(rest, "--all-user");
-            let cat_opt = flag_value(rest, "--category");
-
-            let targets: Vec<String> = if all_user {
+            let args = parse_write_args("profile capture", rest)?;
+            let out_path = args.positional[0];
+            let name = args.options.get("--name").copied().unwrap_or("My Default Profile");
+            let targets = if args.options.contains_key("--all-user") {
                 discover_user_configured_targets()
-            } else if let Some(cat_str) = cat_opt {
-                let cat = AssocCategory::from_str_loose(&cat_str)
+            } else if let Some(cat_str) = args.options.get("--category") {
+                let cat = AssocCategory::from_str_loose(cat_str)
                     .ok_or_else(|| format!("Unknown category: {cat_str}"))?;
                 cat.preset_targets().iter().map(|s| (*s).to_string()).collect()
+            } else if args.positional.len() > 1 {
+                args.positional[1..].iter().map(|s| s.to_string()).collect()
             } else {
-                // Positional targets after <out.json>, skipping flags and their values
-                let mut pos = Vec::new();
-                let mut i = 1usize;
-                while i < rest.len() {
-                    if rest[i] == "--name" || rest[i] == "--category" {
-                        i += 2;
-                        continue;
-                    }
-                    if rest[i].starts_with("--") {
-                        i += 1;
-                        continue;
-                    }
-                    pos.push(rest[i].clone());
-                    i += 1;
-                }
-                if pos.is_empty() {
-                    AssocCategory::all_curated()
-                        .iter()
-                        .flat_map(|c| c.preset_targets().iter().copied())
-                        .map(|s| s.to_string())
-                        .collect()
-                } else {
-                    pos
-                }
+                AssocCategory::all_curated()
+                    .iter()
+                    .flat_map(|c| c.preset_targets().iter().copied())
+                    .map(|s| s.to_string())
+                    .collect()
             };
 
             let mut profile =
-                AssocProfile::capture_from_system(name, &targets, GuardMode::Notify);
+                AssocProfile::capture_from_system(name, &targets, GuardMode::Notify)?;
             profile.save_to_file(Path::new(out_path))?;
             println!(
                 "Captured profile '{}' with {} rule(s) -> {}",
@@ -204,7 +238,7 @@ fn cmd_profile(args: &[String]) -> Result<(), String> {
                 .ok_or_else(|| "Missing profile JSON path".to_string())?;
             let as_json = has_flag(rest, "--json");
             let profile = AssocProfile::load_from_file(Path::new(path))?;
-            let report = diff_profile(&profile);
+            let report = diff_profile(&profile)?;
             if as_json {
                 println!(
                     "{}",
@@ -243,13 +277,13 @@ fn cmd_profile(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "apply" => {
-            let path = rest
-                .first()
-                .ok_or_else(|| "Missing profile JSON path".to_string())?;
-            let dry_run = has_flag(rest, "--dry-run");
-            let only_drifted = !has_flag(rest, "--all");
-            let as_json = has_flag(rest, "--json");
-            let snapshot_dir = flag_value(rest, "--snapshot-dir")
+            let args = parse_write_args("profile apply", rest)?;
+            let path = args.positional[0];
+            let dry_run = args.options.contains_key("--dry-run");
+            let only_drifted = !args.options.contains_key("--all");
+            let as_json = args.options.contains_key("--json");
+            let snapshot_dir = args.options
+                .get("--snapshot-dir")
                 .map(PathBuf::from)
                 .or_else(|| Some(default_data_dir().join("snapshots")));
 
@@ -270,8 +304,9 @@ fn cmd_profile(args: &[String]) -> Result<(), String> {
                 );
                 return Ok(());
             }
+            let count_label = if dry_run { "planned" } else { "applied" };
             println!(
-                "Apply '{}' (dry_run={}): applied={}, skipped_matched={}, ucpd_protected={}, missing_target={}, failed={}",
+                "Apply '{}' (dry_run={}): {count_label}={}, skipped_matched={}, ucpd_protected={}, missing_target={}, failed={}",
                 report.profile_name,
                 report.dry_run,
                 report.applied_count,
@@ -291,8 +326,15 @@ fn cmd_profile(args: &[String]) -> Result<(), String> {
                         mechanism,
                         ..
                     }) => {
+                        let status = if dry_run {
+                            "PLANNED"
+                        } else if *verified_match {
+                            "APPLIED"
+                        } else {
+                            "UNVERIFIED"
+                        };
                         println!(
-                            "  [APPLIED] {:<8} -> {} via {} (verified={})",
+                            "  [{status}] {:<8} -> {} via {} (verified={})",
                             item.target, item.expected_prog_id, mechanism, verified_match
                         );
                     }
@@ -345,16 +387,16 @@ fn cmd_snapshot(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "rollback" => {
-            let path = rest
-                .first()
-                .ok_or_else(|| "Missing snapshot JSON path".to_string())?;
+            let args = parse_write_args("snapshot rollback", rest)?;
+            let path = args.positional[0];
             let env = probe_system_env()?;
             let report = rollback_snapshot(&env, Path::new(path))?;
             println!(
-                "Rollback finished: applied={}, skipped={}, ucpd_protected={}, failed={}",
+                "Rollback finished: applied={}, skipped={}, ucpd_protected={}, missing_target={}, failed={}",
                 report.applied_count,
                 report.skipped_matched_count,
                 report.ucpd_protected_count,
+                report.missing_target_count,
                 report.failed_count
             );
             Ok(())
@@ -364,9 +406,7 @@ fn cmd_snapshot(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_export_xml(args: &[String]) -> Result<(), String> {
-    if args.len() < 2 {
-        return Err("Usage: das-cli export-xml <profile.json> <out.xml>".into());
-    }
+    parse_write_args("export-xml", args)?;
     let profile = AssocProfile::load_from_file(Path::new(&args[0]))?;
     let xml = export_dism_xml(&profile);
     std::fs::write(&args[1], &xml).map_err(|e| format!("Write XML failed: {e}"))?;
@@ -394,9 +434,7 @@ fn cmd_custom(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "register" => {
-            if rest.len() < 3 {
-                return Err("Usage: das-cli custom register <exe> <display_name> <ext...>".into());
-            }
+            parse_write_args("custom register", rest)?;
             let info = register_custom_app(&CustomAppRequest {
                 exe_path: rest[0].clone(),
                 display_name: rest[1].clone(),
@@ -408,9 +446,8 @@ fn cmd_custom(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "unregister" => {
-            let pid = rest
-                .first()
-                .ok_or_else(|| "Missing Latch.Custom.* ProgId".to_string())?;
+            parse_write_args("custom unregister", rest)?;
+            let pid = &rest[0];
             unregister_custom_app(pid, &rest[1..])?;
             println!("Unregistered custom ProgId: {pid}");
             Ok(())
@@ -492,7 +529,7 @@ fn cmd_self_test() -> Result<(), String> {
     }
     let profile_path = temp_dir.join("work.profile.json");
     let mut profile =
-        AssocProfile::capture_from_system("Phase1 Test Profile", &[EXT.into()], GuardMode::Notify);
+        AssocProfile::capture_from_system("Phase1 Test Profile", &[EXT.into()], GuardMode::Notify)?;
     profile.save_to_file(&profile_path)?;
     let reloaded = AssocProfile::load_from_file(&profile_path)?;
     assert_eq!(reloaded.rules.len(), 1);
@@ -510,7 +547,7 @@ fn cmd_self_test() -> Result<(), String> {
     if !matches!(tamper_b, ApplyOutcome::Applied { verified_match: true, .. }) {
         return Err(format!("Simulated tamper to App B failed: {tamper_b:?}"));
     }
-    let diff = diff_profile(&reloaded);
+    let diff = diff_profile(&reloaded)?;
     if diff.drifted_count != 1 || diff.items[0].status != DiffStatus::Drifted {
         return Err(format!("Diff failed to detect drift: {diff:?}"));
     }
@@ -560,7 +597,7 @@ fn cmd_self_test() -> Result<(), String> {
     // 8. Verify PNG icon extraction for real UWP (.txt) & Win32 (.zip / .pdf) icons
     let mut icon_checks = Vec::new();
     for sample in [".txt", ".zip", ".pdf"] {
-        let sum = build_summary(sample);
+        let sum = build_summary(sample)?;
         let ok = sum
             .resolved_icon
             .as_deref()
@@ -594,7 +631,7 @@ fn main() {
         "snapshot" => cmd_snapshot(rest),
         "export-xml" => cmd_export_xml(rest),
         "custom" => cmd_custom(rest),
-        "self-test" => cmd_self_test(),
+        "self-test" => parse_write_args("self-test", rest).and_then(|_| cmd_self_test()),
         "-h" | "--help" | "help" => {
             print_usage();
             Ok(())
@@ -605,5 +642,71 @@ fn main() {
     if let Err(e) = res {
         eprintln!("Error: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn accepts(command: &str, args: &[&str]) -> bool {
+        let args: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
+        parse_write_args(command, &args).is_ok()
+    }
+
+    #[test]
+    fn apply_preserves_documented_options_and_paths() {
+        let args = ["my profile.json", "--all", "--snapshot-dir", r"C:\我的备份", "--dry-run", "--json"]
+            .map(String::from);
+        let parsed = parse_write_args("profile apply", &args).unwrap();
+        assert_eq!(parsed.positional, ["my profile.json"]);
+        assert_eq!(parsed.options["--snapshot-dir"], r"C:\我的备份");
+        for flag in ["--all", "--dry-run", "--json"] {
+            assert!(parsed.options.contains_key(flag));
+        }
+    }
+
+    #[test]
+    fn apply_rejects_misspelled_preview_and_incomplete_options() {
+        for args in [
+            &["p.json", "--dryrun"][..],
+            &["p.json", "-n"],
+            &["p.json", "--dry-run=false"],
+            &["p.json", "--snapshot-dir"],
+            &["p.json", "--snapshot-dir", "--dry-run"],
+            &["p.json", "--all", "--all"],
+            &["p.json", "extra"],
+            &["--json"],
+        ] {
+            assert!(!accepts("profile apply", args), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn capture_preserves_targets_and_rejects_conflicting_selectors() {
+        let args = ["p.json", "--name", "办公", ".pdf", "https"].map(String::from);
+        let parsed = parse_write_args("profile capture", &args).unwrap();
+        assert_eq!(parsed.positional, ["p.json", ".pdf", "https"]);
+        assert_eq!(parsed.options["--name"], "办公");
+        assert!(accepts("profile capture", &["p.json", "--category", "docs"]));
+        assert!(accepts("profile capture", &["p.json", "--all-user"]));
+        assert!(!accepts("profile capture", &["p.json", "--category"]));
+        assert!(!accepts("profile capture", &["p.json", "--all-user", ".pdf"]));
+    }
+
+    #[test]
+    fn positional_commands_reject_unsupported_preview_before_running() {
+        for (command, args) in [
+            ("snapshot rollback", &["s.json"][..]),
+            ("export-xml", &["p.json", "out.xml"]),
+            ("custom register", &["app.exe", "App", ".txt"]),
+            ("custom unregister", &["Latch.Custom.App"]),
+            ("self-test", &[]),
+        ] {
+            assert!(accepts(command, args));
+            let mut extra = args.to_vec();
+            extra.push("--dry-run");
+            assert!(!accepts(command, &extra));
+        }
     }
 }

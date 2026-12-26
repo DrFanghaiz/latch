@@ -3,7 +3,7 @@
 //! Requires zero administrator privileges and namespaces all managed ProgIds under `Latch.Custom.*`.
 
 use crate::applier::notify_shell_assoc_changed;
-use crate::reg::{delete_tree, query_string, to_wide_null, RegKey, HKEY_CURRENT_USER};
+use crate::reg::{delete_tree, query_string, to_wide_null, RegError, RegKey, HKEY_CURRENT_USER};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use windows::core::PCWSTR;
@@ -55,9 +55,99 @@ fn sanitize_prog_id_suffix(raw: &str) -> String {
     }
 }
 
+// Keep the original ID for existing profiles, even if an earlier numbered slot was freed.
+fn choose_prog_id(
+    suffix: &str,
+    exe_path: &str,
+    explicit: bool,
+    apps: &[CustomAppInfo],
+) -> Result<String, String> {
+    let base = format!("{CUSTOM_PROG_ID_PREFIX}{}", sanitize_prog_id_suffix(suffix));
+    let prefix = format!("{}_", base.to_ascii_lowercase());
+    for app in apps {
+        let numbered = !explicit
+            && app
+                .prog_id
+                .to_ascii_lowercase()
+                .strip_prefix(&prefix)
+                .is_some_and(|s| s.parse::<usize>().is_ok());
+        if (app.prog_id.eq_ignore_ascii_case(&base) || numbered)
+            && app.exe_path.eq_ignore_ascii_case(exe_path)
+        {
+            return Ok(app.prog_id.clone());
+        }
+    }
+    let mut candidate = base.clone();
+    let mut index = 2;
+    while apps
+        .iter()
+        .any(|app| app.prog_id.eq_ignore_ascii_case(&candidate))
+    {
+        if explicit {
+            return Err(format!("已有其他软件使用此标识：{base}"));
+        }
+        candidate = format!("{base}_{index}");
+        index += 1;
+    }
+    Ok(candidate)
+}
+
+fn registered_extensions(
+    base: &str,
+    additional: &[String],
+    expected_exe: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let stored = match RegKey::open_read(HKEY_CURRENT_USER, base) {
+        Ok(key) => {
+            if key.query_string("DASManaged").map_err(|e| e.to_string())? != "1" {
+                return Err(format!("无法更改非 Latch 注册项：{base}"));
+            }
+            if let Some(exe) = expected_exe {
+                let existing = key.query_string("DASExePath").map_err(|e| e.to_string())?;
+                if !existing.eq_ignore_ascii_case(exe) {
+                    return Err(format!("已有其他软件使用此标识：{base}"));
+                }
+            }
+            match key.query_string("DASExtensions") {
+                Ok(exts) => exts,
+                Err(RegError::NotFound) => String::new(),
+                Err(e) => return Err(format!("Cannot read DASExtensions: {e}")),
+            }
+        }
+        Err(RegError::NotFound) => String::new(),
+        Err(e) => return Err(format!("Cannot read {base}: {e}")),
+    };
+    merge_extensions(&stored, additional)
+}
+
+fn merge_extensions(stored: &str, additional: &[String]) -> Result<Vec<String>, String> {
+    let mut merged = Vec::new();
+    for ext in stored
+        .split(';')
+        .filter(|s| !s.is_empty())
+        .chain(additional.iter().map(String::as_str))
+    {
+        let ext = ext.trim().to_lowercase();
+        if !ext.starts_with('.')
+            || ext.trim_matches('.').is_empty()
+            || ext.contains(['\\', '/', ';', '\0'])
+        {
+            return Err(format!("无效的文件扩展名：{ext}"));
+        }
+        if !merged.contains(&ext) {
+            merged.push(ext);
+        }
+    }
+    Ok(merged)
+}
+
 pub fn register_custom_app(req: &CustomAppRequest) -> Result<CustomAppInfo, String> {
     let exe = Path::new(&req.exe_path);
-    if !exe.exists() || !exe.is_file() {
+    if !exe
+        .metadata()
+        .map_err(|e| format!("{}: {e}", req.exe_path))?
+        .is_file()
+    {
         return Err(format!("Executable does not exist: {}", req.exe_path));
     }
 
@@ -67,7 +157,14 @@ pub fn register_custom_app(req: &CustomAppRequest) -> Result<CustomAppInfo, Stri
             .unwrap_or("App")
             .to_string()
     });
-    let prog_id = format!("{CUSTOM_PROG_ID_PREFIX}{}", sanitize_prog_id_suffix(&raw_suffix));
+    let prog_id = choose_prog_id(
+        &raw_suffix,
+        &req.exe_path,
+        req.id_suffix.is_some(),
+        &list_custom_apps(),
+    )?;
+    let base_path = format!(r"Software\Classes\{prog_id}");
+    let normalized_exts = registered_extensions(&base_path, &req.extensions, Some(&req.exe_path))?;
 
     let display_name = if req.display_name.trim().is_empty() {
         raw_suffix
@@ -84,7 +181,6 @@ pub fn register_custom_app(req: &CustomAppRequest) -> Result<CustomAppInfo, Stri
     let command = format!("\"{}\" {}", req.exe_path, args);
     let default_icon = format!("\"{}\",0", req.exe_path);
 
-    let base_path = format!(r"Software\Classes\{prog_id}");
     let root = RegKey::create_write(HKEY_CURRENT_USER, &base_path)
         .map_err(|e| format!("Failed creating {base_path}: {e}"))?;
     root.set_string("", &display_name)
@@ -108,28 +204,24 @@ pub fn register_custom_app(req: &CustomAppRequest) -> Result<CustomAppInfo, Stri
         .set_string("ApplicationName", &display_name)
         .map_err(|e| format!("set ApplicationName: {e}"))?;
 
-    let cmd_key =
-        RegKey::create_write(HKEY_CURRENT_USER, &format!(r"{base_path}\shell\open\command"))
-            .map_err(|e| format!("create shell\\open\\command: {e}"))?;
+    let cmd_key = RegKey::create_write(
+        HKEY_CURRENT_USER,
+        &format!(r"{base_path}\shell\open\command"),
+    )
+    .map_err(|e| format!("create shell\\open\\command: {e}"))?;
     cmd_key
         .set_string("", &command)
         .map_err(|e| format!("set command: {e}"))?;
 
-    let mut normalized_exts: Vec<String> = Vec::new();
-    for ext in &req.extensions {
-        let ext_norm = ext.trim().to_lowercase();
-        if !ext_norm.starts_with('.') {
-            continue;
-        }
-        if !normalized_exts.contains(&ext_norm) {
-            normalized_exts.push(ext_norm.clone());
-        }
+    // Persist the complete cleanup list before creating any OpenWithProgids values.
+    root.set_string("DASExtensions", &normalized_exts.join(";"))
+        .map_err(|e| format!("set DASExtensions: {e}"))?;
+    for ext_norm in &normalized_exts {
         let owp = format!(r"Software\Classes\{ext_norm}\OpenWithProgids");
-        if let Ok(k) = RegKey::create_write(HKEY_CURRENT_USER, &owp) {
-            let _ = k.set_string(&prog_id, "");
-        }
+        RegKey::create_write(HKEY_CURRENT_USER, &owp)
+            .and_then(|key| key.set_string(&prog_id, ""))
+            .map_err(|e| format!("Failed registering {ext_norm}: {e}"))?;
     }
-    let _ = root.set_string("DASExtensions", &normalized_exts.join(";"));
 
     notify_shell_assoc_changed();
 
@@ -153,11 +245,15 @@ pub fn list_custom_apps() -> Vec<CustomAppInfo> {
             continue;
         }
         let base = format!(r"Software\Classes\{sub}");
-        let display_name = query_string(HKEY_CURRENT_USER, &base, "")
-            .unwrap_or_else(|_| sub.clone());
+        let display_name =
+            query_string(HKEY_CURRENT_USER, &base, "").unwrap_or_else(|_| sub.clone());
         let exe_path = query_string(HKEY_CURRENT_USER, &base, "DASExePath").unwrap_or_default();
-        let command = query_string(HKEY_CURRENT_USER, &format!(r"{base}\shell\open\command"), "")
-            .unwrap_or_default();
+        let command = query_string(
+            HKEY_CURRENT_USER,
+            &format!(r"{base}\shell\open\command"),
+            "",
+        )
+        .unwrap_or_default();
         let default_icon = query_string(HKEY_CURRENT_USER, &format!(r"{base}\DefaultIcon"), "")
             .unwrap_or_default();
         let extensions = query_string(HKEY_CURRENT_USER, &base, "DASExtensions")
@@ -175,44 +271,92 @@ pub fn list_custom_apps() -> Vec<CustomAppInfo> {
             extensions,
         });
     }
-    apps.sort_by(|a, b| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()));
+    apps.sort_by(|a, b| {
+        a.display_name
+            .to_lowercase()
+            .cmp(&b.display_name.to_lowercase())
+    });
     apps
 }
 
 pub fn unregister_custom_app(prog_id: &str, extensions: &[String]) -> Result<(), String> {
-    if !prog_id.starts_with(CUSTOM_PROG_ID_PREFIX) {
+    if !prog_id.starts_with(CUSTOM_PROG_ID_PREFIX)
+        || prog_id == CUSTOM_PROG_ID_PREFIX
+        || prog_id.contains(['\\', '/', '\0'])
+    {
         return Err(format!(
             "Refusing to unregister non-managed ProgId '{prog_id}' (must start with '{CUSTOM_PROG_ID_PREFIX}')"
         ));
     }
 
     let base = format!(r"Software\Classes\{prog_id}");
-    let mut all_exts: Vec<String> = query_string(HKEY_CURRENT_USER, &base, "DASExtensions")
-        .unwrap_or_default()
-        .split(';')
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| s.starts_with('.'))
-        .collect();
-    for ext in extensions {
-        let ext_norm = ext.trim().to_lowercase();
-        if ext_norm.starts_with('.') && !all_exts.contains(&ext_norm) {
-            all_exts.push(ext_norm);
-        }
-    }
-
-    delete_tree(HKEY_CURRENT_USER, &base)
-        .map_err(|e| format!("Failed removing Software\\Classes\\{prog_id}: {e}"))?;
-
+    let all_exts = registered_extensions(&base, extensions, None)?;
     let wide_prog = to_wide_null(prog_id);
     for ext_norm in all_exts {
         let owp = format!(r"Software\Classes\{ext_norm}\OpenWithProgids");
-        if let Ok(k) = RegKey::open_write(HKEY_CURRENT_USER, &owp) {
-            unsafe {
-                let _ = RegDeleteValueW(k.raw(), PCWSTR(wide_prog.as_ptr()));
-            }
+        let result = RegKey::open_write(HKEY_CURRENT_USER, &owp).and_then(|key| {
+            unsafe { RegDeleteValueW(key.raw(), PCWSTR(wide_prog.as_ptr())) }
+                .map_err(RegError::from_error)
+        });
+        match result {
+            Ok(()) | Err(RegError::NotFound) => {}
+            Err(e) => return Err(format!("Failed unregistering {ext_norm}: {e}")),
         }
     }
+    // Keep metadata available for retry if any extension could not be removed.
+    delete_tree(HKEY_CURRENT_USER, &base)
+        .map_err(|e| format!("Failed removing Software\\Classes\\{prog_id}: {e}"))?;
 
     notify_shell_assoc_changed();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_filenames_are_distinct_and_repeat_registrations_reuse_ids() {
+        let mut app = CustomAppInfo {
+            prog_id: "Latch.Custom.viewer".into(),
+            exe_path: r"C:\A\viewer.exe".into(),
+            display_name: String::new(),
+            command: String::new(),
+            default_icon: String::new(),
+            extensions: Vec::new(),
+        };
+        let apps = std::slice::from_ref(&app);
+        let path = r"D:\B\viewer.exe";
+        assert!(choose_prog_id("viewer", path, true, apps).is_err());
+        let second = choose_prog_id("viewer", path, false, apps).unwrap();
+        assert_eq!(second, "Latch.Custom.viewer_2");
+        app.prog_id = second.clone();
+        app.exe_path = path.into();
+        assert_eq!(
+            choose_prog_id(
+                "viewer",
+                r"d:\b\VIEWER.exe",
+                false,
+                std::slice::from_ref(&app)
+            )
+            .unwrap(),
+            second
+        );
+        app.prog_id = "Latch.Custom.App".into();
+        app.exe_path = r"C:\工具\看图.exe".into();
+        assert_eq!(
+            choose_prog_id("阅读", r"C:\工具\阅读.exe", false, &[app]).unwrap(),
+            "Latch.Custom.App_2"
+        );
+    }
+
+    #[test]
+    fn repeated_extensions_merge_without_accepting_registry_paths() {
+        assert_eq!(
+            merge_extensions(".txt;.docx", &[".TXT".into(), ".pdf".into()]).unwrap(),
+            [".txt", ".docx", ".pdf"]
+        );
+        assert!(merge_extensions("", &[r".txt\other".into()]).is_err());
+        assert!(merge_extensions("", &[".pdf;.txt".into()]).is_err());
+    }
 }

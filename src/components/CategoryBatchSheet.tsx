@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, ExternalLink, Layers } from "lucide-react";
+import { Check, Layers } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
+import { applyIssueSummary } from "../utils/applyFeedback";
+import { BatchSettingsPanel, type BatchSettingsReport } from "./BatchSettingsPanel";
 import type {
   AssocCategory,
+  AssocProfile,
   AssocSummary,
-  BatchApplyReport,
   CategoryAppOption,
 } from "../types";
 import { AppIcon } from "./AppIcon";
@@ -25,27 +27,29 @@ interface CategoryBatchSheetProps {
   open: boolean;
   initialCategory: AssocCategory;
   associations: AssocSummary[];
-  activeProfileId: string | null;
-  hasActiveProfile: boolean;
+  activeProfile: AssocProfile | null;
   stateVersion: number;
   onClose: () => void;
   onApplied: () => void;
 }
 
-function shortExeSub(opt: CategoryAppOption): string {
+function pendingTargets(app: CategoryAppOption) {
+  return Object.keys(app.target_prog_ids).filter((t) => !app.already_current_targets.includes(t));
+}
+
+function shortExeSub(opt: CategoryAppOption, storeLabel: string): string {
   if (opt.executable) {
     const parts = opt.executable.split(/[\\/]/);
     return parts[parts.length - 1] || opt.executable;
   }
-  return opt.is_uwp ? "Microsoft Store 应用" : "";
+  return opt.is_uwp ? storeLabel : "";
 }
 
 export function CategoryBatchSheet({
   open,
   initialCategory,
   associations,
-  activeProfileId,
-  hasActiveProfile,
+  activeProfile,
   stateVersion,
   onClose,
   onApplied,
@@ -55,11 +59,13 @@ export function CategoryBatchSheet({
   const [loading, setLoading] = useState(false);
   const [apps, setApps] = useState<CategoryAppOption[]>([]);
   const [icons, setIcons] = useState<Record<string, string>>({});
-  const [selectedAppKey, setSelectedAppKey] = useState<string | null>(null);
-  const [checkedTargets, setCheckedTargets] = useState<Set<string>>(new Set());
+  // null is a fresh session. A missing key after a refresh needs a new user choice.
+  const [selection, setSelection] = useState<{ key: string | null; checked: Set<string> } | null>(null);
+  const selectedAppKey = selection?.key;
+  const checkedTargets = selection?.checked ?? new Set<string>();
   const [syncActiveProfile, setSyncActiveProfile] = useState(true);
   const [applying, setApplying] = useState(false);
-  const [lastReport, setLastReport] = useState<BatchApplyReport | null>(null);
+  const [lastReport, setLastReport] = useState<BatchSettingsReport | null>(null);
 
   const prevContextRef = useRef<{ open: boolean; category: AssocCategory } | null>(null);
   const reqSeqRef = useRef(0);
@@ -82,11 +88,11 @@ export function CategoryBatchSheet({
   const fetchCandidates = useCallback(
     async (targets: string[], preserveSelection: boolean) => {
       const seq = ++reqSeqRef.current;
+      setLoading(true);
       if (!preserveSelection) {
-        setLoading(true);
+        setApps([]);
         setLastReport(null);
-        setSelectedAppKey(null);
-        setCheckedTargets(new Set());
+        setSelection(null);
       }
       try {
         const list = await api.getCategoryCandidates(targets);
@@ -94,22 +100,13 @@ export function CategoryBatchSheet({
         setApps(list);
         setLoading(false);
 
-        setSelectedAppKey((prevKey) => {
-          const matched =
-            preserveSelection && prevKey
-              ? list.find((a) => a.app_key === prevKey)
-              : undefined;
-          const targetApp = matched ?? list[0] ?? null;
-          if (targetApp) {
-            const allTargets = Object.keys(targetApp.target_prog_ids);
-            const pending = allTargets.filter(
-              (t) => !targetApp.already_current_targets.includes(t)
-            );
-            setCheckedTargets(new Set(pending.length > 0 ? pending : allTargets));
-            return targetApp.app_key;
-          }
-          setCheckedTargets(new Set());
-          return null;
+        setSelection((prev) => {
+          const app = prev ? list.find((a) => a.app_key === prev.key) : list[0];
+          const pending = app ? pendingTargets(app) : [];
+          return {
+            key: app?.app_key ?? null,
+            checked: new Set(pending.filter((t) => !prev || prev.checked.has(t))),
+          };
         });
 
         const missingSpecs = Array.from(
@@ -123,7 +120,12 @@ export function CategoryBatchSheet({
           )
         );
         if (missingSpecs.length > 0) {
-          const map = await api.getIconsBatch(missingSpecs);
+          const map = await api.getIconsBatch(missingSpecs).catch((err) => {
+            if (seq === reqSeqRef.current) {
+              toast.error(tr(`读取图标失败：${String(err)}`, `Failed to load icons: ${String(err)}`));
+            }
+            return {};
+          });
           if (Object.keys(map).length > 0) {
             setIcons((prev) => {
               const next = { ...prev, ...map };
@@ -134,12 +136,13 @@ export function CategoryBatchSheet({
         }
       } catch (err) {
         if (seq === reqSeqRef.current) {
+          setApps([]);
           setLoading(false);
-          toast.error(`读取分类应用失败：${String(err)}`);
+          toast.error(tr(`读取分类应用失败：${String(err)}`, `Failed to load apps: ${String(err)}`));
         }
       }
     },
-    []
+    [tr]
   );
 
   useEffect(() => {
@@ -169,22 +172,21 @@ export function CategoryBatchSheet({
   );
 
   const handleSelectApp = (app: CategoryAppOption) => {
-    setSelectedAppKey(app.app_key);
+    if (app.app_key === selectedAppKey) return;
+    setSelection({ key: app.app_key, checked: new Set(pendingTargets(app)) });
     setLastReport(null);
-    const allTargets = Object.keys(app.target_prog_ids);
-    const pending = allTargets.filter((t) => !app.already_current_targets.includes(t));
-    setCheckedTargets(new Set(pending.length > 0 ? pending : allTargets));
   };
 
   const toggleTarget = (target: string) => {
-    setCheckedTargets((prev) => {
-      const next = new Set(prev);
+    setSelection((prev) => {
+      if (!prev) return prev;
+      const next = new Set(prev.checked);
       if (next.has(target)) {
         next.delete(target);
       } else {
         next.add(target);
       }
-      return next;
+      return { ...prev, checked: next };
     });
   };
 
@@ -193,12 +195,7 @@ export function CategoryBatchSheet({
     [selectedApp]
   );
 
-  const selectableTargets = useMemo(() => {
-    if (!selectedApp) return [];
-    return supportedTargets.filter(
-      (t) => !selectedApp.already_current_targets.includes(t)
-    );
-  }, [selectedApp, supportedTargets]);
+  const selectableTargets = useMemo(() => selectedApp ? pendingTargets(selectedApp) : [], [selectedApp]);
 
   const actionableTargets = useMemo(
     () => selectableTargets.filter((t) => checkedTargets.has(t)),
@@ -210,15 +207,12 @@ export function CategoryBatchSheet({
     selectableTargets.every((t) => checkedTargets.has(t));
 
   const handleToggleAll = () => {
-    if (allSelected) {
-      setCheckedTargets(new Set());
-    } else {
-      setCheckedTargets(new Set(selectableTargets));
-    }
+    if (!selection) return;
+    setSelection({ ...selection, checked: new Set(allSelected ? [] : selectableTargets) });
   };
 
   const handleApply = async () => {
-    if (!selectedApp || actionableTargets.length === 0) return;
+    if (loading || !selectedApp || actionableTargets.length === 0) return;
     const mappings: Record<string, string> = {};
     for (const target of actionableTargets) {
       const pid = selectedApp.target_prog_ids[target];
@@ -231,53 +225,29 @@ export function CategoryBatchSheet({
       const rep = await api.applyCategoryBatch(
         `${categoryLabel(category)} → ${selectedApp.display_name}`,
         mappings,
-        hasActiveProfile && syncActiveProfile
+        activeProfile && syncActiveProfile ? activeProfile.id : null
       );
-      setLastReport(rep);
-      if (rep.applied_count > 0 && rep.ucpd_protected_count === 0) {
-        toast.success(`已将 ${rep.applied_count} 项设为 ${selectedApp.display_name}`);
+      const issues = applyIssueSummary(rep, tr);
+      if (issues) {
+        setLastReport({ ...rep, app: selectedApp });
+        toast.warning(rep.applied_count ? tr(`已切换 ${rep.applied_count} 项，${issues}`, `Updated ${rep.applied_count}. ${issues}`) : issues);
+        onApplied();
+      } else if (rep.applied_count > 0) {
+        toast.success(tr(
+          `已将 ${rep.applied_count} 项设为 ${selectedApp.display_name}`,
+          `Switched ${rep.applied_count} formats to ${selectedApp.display_name}`
+        ));
         onApplied();
         onClose();
-      } else if (rep.ucpd_protected_count > 0) {
-        toast.warning(
-          `已切换 ${rep.applied_count} 项，${rep.ucpd_protected_count} 项需在系统设置确认`
-        );
-        onApplied();
-        fetchCandidates(categoryTargets, true);
       } else {
-        toast.info("当前所选项均已是默认");
+        toast.info(tr("所选格式都已使用此应用", "Selected formats already use this app"));
       }
     } catch (err) {
-      toast.error(`批量应用失败：${String(err)}`);
+      toast.error(tr(`批量应用失败：${String(err)}`, `Batch update failed: ${String(err)}`));
     } finally {
       setApplying(false);
     }
   };
-
-  const handleOpenBatchUcpd = async (target: string, progId: string, uri: string) => {
-    if (hasActiveProfile && syncActiveProfile && activeProfileId && selectedApp) {
-      try {
-        await api.upsertRuleInProfile(activeProfileId, target, {
-          prog_id: progId,
-          display_name: selectedApp.display_name,
-          executable_hint: selectedApp.executable
-            ? selectedApp.executable.split(/[\\/]/).pop() ?? null
-            : null,
-          guard_mode: "notify",
-        });
-        toast.info(`已更新 ${target} 期望，请在系统设置中确认`);
-        onApplied();
-      } catch {
-        // still open settings
-      }
-    }
-    await api.openSettingsDeeplink(uri);
-  };
-
-  const ucpdReportItems =
-    lastReport?.items.filter(
-      (i) => "Ok" in i.outcome && i.outcome.Ok.kind === "ucpd_protected"
-    ) ?? [];
 
   const hasProtectedTargets = Boolean(
     selectedApp &&
@@ -288,7 +258,7 @@ export function CategoryBatchSheet({
     <Sheet
       open={open}
       wide
-      onClose={onClose}
+      onClose={() => !applying && onClose()}
       title={
         <>
           <Layers size={16} color="var(--text-secondary)" />
@@ -297,13 +267,14 @@ export function CategoryBatchSheet({
       }
       footer={
         <>
-          {hasActiveProfile ? (
+          {activeProfile ? (
             <label className="lt-inline-switch">
-              <span>{tr("同步更新当前配置", "Sync to active profile")}</span>
+              <span>{tr("同时更新当前配置", "Also update profile")}</span>
               <Switch
                 checked={syncActiveProfile}
+                disabled={applying}
                 onChange={setSyncActiveProfile}
-                ariaLabel={tr("同步更新当前配置", "Sync to active profile")}
+                ariaLabel={tr("同时更新当前配置", "Also update profile")}
               />
             </label>
           ) : (
@@ -313,12 +284,16 @@ export function CategoryBatchSheet({
             variant="primary"
             size="sm"
             loading={applying}
-            disabled={actionableTargets.length === 0}
+            disabled={loading || actionableTargets.length === 0}
             onClick={handleApply}
           >
             {actionableTargets.length > 0
-              ? tr(`应用到 ${actionableTargets.length} 项`, `Apply to ${actionableTargets.length}`)
-              : tr("已是默认", "Already default")}
+              ? tr(`设为默认应用 (${actionableTargets.length})`, `Set as default (${actionableTargets.length})`)
+              : !selectedApp
+                ? tr("选择默认应用", "Choose app")
+                : selectableTargets.length > 0
+                  ? tr("请选择格式", "Select formats")
+                  : tr("已是默认", "Already default")}
           </Button>
         </>
       }
@@ -327,7 +302,7 @@ export function CategoryBatchSheet({
         <SegmentedControl<AssocCategory>
           value={category}
           ariaLabel={tr("选择分类", "Category")}
-          onChange={setCategory}
+          onChange={(next) => !applying && setCategory(next)}
           options={BATCH_CATEGORIES.map((cat) => ({
             value: cat,
             label: categoryLabel(cat),
@@ -335,36 +310,19 @@ export function CategoryBatchSheet({
         />
       </div>
 
-      {ucpdReportItems.length > 0 && (
-        <div className="lt-panel-card">
-          <div style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text-primary)" }}>
-            以下 {ucpdReportItems.length} 项受 Windows 系统保护，请点击直达系统设置确认：
-          </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-            {ucpdReportItems.map((it) => {
-              if (!("Ok" in it.outcome) || it.outcome.Ok.kind !== "ucpd_protected") {
-                return null;
-              }
-              const uri = it.outcome.Ok.deeplink.uri;
-              return (
-                <Button
-                  key={it.target}
-                  size="sm"
-                  variant="secondary"
-                  icon={<ExternalLink size={12} />}
-                  onClick={() =>
-                    handleOpenBatchUcpd(it.target, it.expected_prog_id, uri)
-                  }
-                >
-                  {it.target}
-                </Button>
-              );
-            })}
-          </div>
-        </div>
+      {lastReport && (
+        <BatchSettingsPanel
+          report={lastReport}
+          busy={loading || applying}
+          setApplying={setApplying}
+          onReport={setLastReport}
+          associations={associations}
+          syncTo={syncActiveProfile ? activeProfile : null}
+          onChanged={onApplied}
+        />
       )}
 
-      {loading ? (
+      {loading && apps.length === 0 ? (
         <div className="das-card">
           {[0, 1, 2].map((i) => (
             <div key={i} className="das-skeleton-row">
@@ -379,9 +337,9 @@ export function CategoryBatchSheet({
       ) : apps.length === 0 ? (
         <div className="das-card">
           <div className="das-empty">
-            <div className="das-empty-title">暂无可选应用</div>
+            <div className="das-empty-title">{tr("暂无可选应用", "No apps available")}</div>
             <div className="das-empty-desc">
-              该分类下未检测到已注册的程序。
+              {tr("该分类下未检测到已注册的程序。", "No registered apps found in this category.")}
             </div>
           </div>
         </div>
@@ -390,7 +348,7 @@ export function CategoryBatchSheet({
           <div>
             <div className="lt-audit-section-head">
               <span className="das-section-label" style={{ marginBottom: 0 }}>
-                {tr("选择目标软件", "Choose app")}
+                {tr("选择默认应用", "Choose app")}
               </span>
               <span className="lt-count-quiet">
                 {tr(`共 ${apps.length} 个`, `${apps.length} apps`)}
@@ -402,12 +360,13 @@ export function CategoryBatchSheet({
                 const selected = app.app_key === selectedAppKey;
                 const total = Object.keys(app.target_prog_ids).length;
                 const already = app.already_current_targets.length;
-                const sub = shortExeSub(app);
+                const sub = shortExeSub(app, tr("Microsoft Store 应用", "Microsoft Store app"));
 
                 return (
                   <button
                     key={app.app_key}
                     type="button"
+                    disabled={applying}
                     className={`das-cand-item ${selected ? "current" : ""}`}
                     onClick={() => handleSelectApp(app)}
                   >
@@ -420,7 +379,7 @@ export function CategoryBatchSheet({
                       <div className="das-app-info">
                         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                           <span className="das-app-name">{app.display_name}</span>
-                          {app.is_custom && <span className="das-pill accent">便携</span>}
+                          {app.is_custom && <span className="das-pill accent">{tr("便携", "Portable")}</span>}
                         </div>
                         {sub && (
                           <span
@@ -439,7 +398,7 @@ export function CategoryBatchSheet({
                       } das-tabular`}
                     >
                       {already === total
-                        ? tr(`全部默认 (${total})`, `All set (${total})`)
+                        ? tr(`全部已设置 (${total})`, `All set (${total})`)
                         : tr(`支持 ${total} 项`, `${total} formats`)}
                     </span>
                   </button>
@@ -452,12 +411,13 @@ export function CategoryBatchSheet({
             <div>
               <div className="lt-audit-section-head">
                 <span className="das-section-label" style={{ marginBottom: 0 }}>
-                  {tr("勾选应用格式", "Formats to apply")}
+                  {tr("选择要更改的格式", "Choose formats to change")}
                 </span>
                 {selectableTargets.length > 0 && (
                   <button
                     type="button"
                     className="lt-link-toggle"
+                    disabled={applying}
                     style={{ color: "var(--accent-text)" }}
                     onClick={handleToggleAll}
                   >
@@ -477,16 +437,17 @@ export function CategoryBatchSheet({
                       <button
                         key={target}
                         type="button"
+                        disabled={applying || isAlready}
                         className={`das-ext-chip ${
                           isAlready ? "already" : isChecked ? "checked" : ""
                         }`}
                         onClick={() => !isAlready && toggleTarget(target)}
                         title={
                           isAlready
-                            ? "当前已由该软件打开"
-                            : isUcpd
-                            ? "受系统保护，应用后将引导打开 Windows 设置确认"
-                            : "点击勾选或取消"
+                              ? tr("当前已由该软件打开", "Already handled by this app")
+                              : isUcpd
+                                ? tr("可能需要在 Windows 设置中确认", "May need confirmation in Windows Settings")
+                                : tr("点击勾选或取消", "Select or clear")
                         }
                       >
                         {isAlready ? (
@@ -504,10 +465,10 @@ export function CategoryBatchSheet({
                   <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
                     {[
                       selectedApp.already_current_targets.length > 0
-                        ? tr("灰显项已是默认", "Muted items are already default")
+                        ? tr("灰色格式已使用此应用", "Dimmed formats already use this app")
                         : null,
                       hasProtectedTargets
-                        ? tr("部分项需在系统设置确认", "Some require Windows Settings")
+                        ? tr("部分格式可能需要在 Windows 设置中确认", "Some formats may need confirmation in Windows Settings")
                         : null,
                     ]
                       .filter(Boolean)

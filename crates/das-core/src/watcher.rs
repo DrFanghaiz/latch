@@ -1,21 +1,33 @@
 //! Zero-polling registry change watcher using `RegNotifyChangeKeyValue`.
 
-use crate::reg::to_wide_null;
+use crate::reg::RegKey;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_NOTIFY,
-    REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME,
+    RegNotifyChangeKeyValue, HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET,
+    REG_NOTIFY_CHANGE_NAME,
 };
 use windows::Win32::System::Threading::{
     CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects,
 };
 
+fn create_event(name: &str) -> Result<OwnedHandle, String> {
+    let event = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }
+        .map_err(|e| format!("CreateEventW({name}) failed: {e}"))?;
+    // CreateEventW returned a new handle which must be closed exactly once.
+    Ok(unsafe { OwnedHandle::from_raw_handle(event.0 as _) })
+}
+
+fn event_handle(event: &OwnedHandle) -> HANDLE {
+    HANDLE(event.as_raw_handle() as isize)
+}
+
 unsafe fn reset_and_arm(hkey: HKEY, change_ev: HANDLE) -> Result<(), windows::core::Error> {
-    let _ = ResetEvent(change_ev);
+    ResetEvent(change_ev)?;
     RegNotifyChangeKeyValue(
         hkey,
         true,
@@ -27,7 +39,7 @@ unsafe fn reset_and_arm(hkey: HKEY, change_ev: HANDLE) -> Result<(), windows::co
 
 pub struct RegistryWatcher {
     stop_flag: Arc<AtomicBool>,
-    stop_event_raw: usize,
+    stop_event: OwnedHandle,
     join_handle: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -40,42 +52,25 @@ impl RegistryWatcher {
     where
         F: FnMut() + Send + 'static,
     {
-        let wide = to_wide_null(subkey);
-        let mut hkey = HKEY::default();
-        unsafe {
-            RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                PCWSTR(wide.as_ptr()),
-                0,
-                KEY_NOTIFY,
-                &mut hkey,
-            )
+        let key = RegKey::open_with_access(HKEY_CURRENT_USER, subkey, KEY_NOTIFY)
             .map_err(|e| format!("RegOpenKeyExW(KEY_NOTIFY) failed: {e}"))?;
-        }
-
-        let change_event = unsafe {
-            CreateEventW(None, true, false, PCWSTR::null())
-                .map_err(|e| format!("CreateEventW(change) failed: {e}"))?
-        };
-        let stop_event = unsafe {
-            CreateEventW(None, true, false, PCWSTR::null())
-                .map_err(|e| format!("CreateEventW(stop) failed: {e}"))?
-        };
+        let change_event = create_event("change")?;
+        let stop_event = create_event("stop")?;
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let stop_flag_bg = stop_flag.clone();
-        let hkey_raw = hkey.0 as usize;
-        let change_raw = change_event.0 as usize;
-        let stop_raw = stop_event.0 as usize;
-
-        let join_handle = std::thread::spawn(move || {
-            let hkey = HKEY(hkey_raw as isize);
-            let change_ev = HANDLE(change_raw as isize);
-            let stop_ev = HANDLE(stop_raw as isize);
+        // The watcher owns this event until after join, even if the worker exits early.
+        let stop_ev = event_handle(&stop_event);
+        let worker = move || {
+            let change_ev = event_handle(&change_event);
             let handles = [stop_ev, change_ev];
             let max_coalesce = debounce.saturating_mul(3).max(Duration::from_millis(600));
-
-            let mut armed = unsafe { reset_and_arm(hkey, change_ev).is_ok() };
+            let arm = || {
+                unsafe { reset_and_arm(key.raw(), change_ev) }
+                    .inspect_err(|e| eprintln!("Registry notification failed: {e}"))
+                    .is_ok()
+            };
+            let mut armed = arm();
 
             while armed && !stop_flag_bg.load(Ordering::Relaxed) {
                 let wait = unsafe { WaitForMultipleObjects(&handles, false, u32::MAX) };
@@ -83,6 +78,10 @@ impl RegistryWatcher {
                     break;
                 }
                 if wait.0 != WAIT_OBJECT_0.0 + 1 {
+                    eprintln!(
+                        "Registry watcher wait failed: {:?}",
+                        windows::core::Error::from_win32()
+                    );
                     break;
                 }
 
@@ -94,7 +93,7 @@ impl RegistryWatcher {
                             armed = false;
                             break;
                         }
-                        if unsafe { reset_and_arm(hkey, change_ev) }.is_err() {
+                        if !arm() {
                             armed = false;
                             break;
                         }
@@ -114,11 +113,15 @@ impl RegistryWatcher {
                             // Quiet window elapsed; watch remains armed for changes during on_change().
                             break;
                         } else {
+                            eprintln!(
+                                "Registry debounce wait failed: {:?}",
+                                windows::core::Error::from_win32()
+                            );
                             armed = false;
                             break;
                         }
                     }
-                } else if unsafe { reset_and_arm(hkey, change_ev) }.is_err() {
+                } else if !arm() {
                     armed = false;
                 }
 
@@ -128,37 +131,88 @@ impl RegistryWatcher {
                 on_change();
             }
 
-            unsafe {
-                let _ = CloseHandle(change_ev);
-                let _ = CloseHandle(stop_ev);
-                let _ = RegCloseKey(hkey);
-            }
-        });
+            // Cancel pending notifications before releasing the event they signal.
+            drop(key);
+        };
+        let join_handle = std::thread::Builder::new()
+            .spawn(worker)
+            .map_err(|e| format!("Could not start registry watcher: {e}"))?;
 
         Ok(Self {
             stop_flag,
-            stop_event_raw: stop_raw,
+            stop_event,
             join_handle: Some(join_handle),
         })
     }
 
-    pub fn stop(mut self) {
-        self.stop_inner();
-    }
-
-    fn stop_inner(&mut self) {
-        self.stop_flag.store(true, Ordering::Relaxed);
-        unsafe {
-            let _ = SetEvent(HANDLE(self.stop_event_raw as isize));
-        }
-        if let Some(h) = self.join_handle.take() {
-            let _ = h.join();
-        }
+    pub fn stop(self) {
+        drop(self);
     }
 }
 
 impl Drop for RegistryWatcher {
     fn drop(&mut self) {
-        self.stop_inner();
+        let Some(worker) = self.join_handle.take() else {
+            return;
+        };
+        self.stop_flag.store(true, Ordering::Relaxed);
+        if let Err(e) = unsafe { SetEvent(event_handle(&self.stop_event)) } {
+            eprintln!("Could not signal registry watcher to stop: {e}");
+        }
+        if worker.join().is_err() {
+            eprintln!("Registry watcher thread panicked");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Threading::WaitForSingleObject;
+
+    #[test]
+    fn explicit_stop_signals_once_and_joins_worker() {
+        let stop_event = create_event("test").unwrap();
+        let witness = stop_event.try_clone().unwrap();
+        let worker_event = event_handle(&stop_event);
+        let (done, finished) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            assert_eq!(
+                unsafe { WaitForSingleObject(worker_event, 5000) },
+                WAIT_OBJECT_0
+            );
+            unsafe { ResetEvent(worker_event) }.unwrap();
+            done.send(()).unwrap();
+        });
+        RegistryWatcher {
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            stop_event,
+            join_handle: Some(worker),
+        }
+        .stop();
+        finished.try_recv().unwrap();
+        assert_eq!(
+            unsafe { WaitForSingleObject(event_handle(&witness), 0) },
+            WAIT_TIMEOUT
+        );
+    }
+
+    #[test]
+    fn implicit_drop_can_signal_after_worker_returns() {
+        let stop_event = create_event("test").unwrap();
+        let witness = stop_event.try_clone().unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || done.send(()).unwrap());
+        let watcher = RegistryWatcher {
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            stop_event,
+            join_handle: Some(worker),
+        };
+        finished.recv().unwrap();
+        drop(watcher);
+        assert_eq!(
+            unsafe { WaitForSingleObject(event_handle(&witness), 0) },
+            WAIT_OBJECT_0
+        );
     }
 }

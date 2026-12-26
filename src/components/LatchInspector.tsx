@@ -30,17 +30,19 @@ interface LatchInspectorProps {
   stateVersion: number;
   onClose: () => void;
   onChanged: () => void;
+  restoring: boolean;
+  onRestoreOne: (item: DiffItem) => void;
   onOpenPortableRegister: (ext: string) => void;
 }
 
 type PolicyChoice = "off" | GuardMode;
 
-function shortSub(cand: ProgIdCandidate): string {
+function shortSub(cand: ProgIdCandidate, storeLabel: string): string {
   if (cand.executable) {
     const parts = cand.executable.split(/[\\/]/);
     return parts[parts.length - 1] || cand.executable;
   }
-  if (cand.is_uwp) return "Microsoft Store 应用";
+  if (cand.is_uwp) return storeLabel;
   return cand.prog_id;
 }
 
@@ -52,16 +54,18 @@ export function LatchInspector({
   stateVersion,
   onClose,
   onChanged,
+  restoring,
+  onRestoreOne,
   onOpenPortableRegister,
 }: LatchInspectorProps) {
   const { tr, categoryLabel } = useI18n();
   const [loading, setLoading] = useState(false);
   const [candidates, setCandidates] = useState<ProgIdCandidate[]>([]);
+  const [candidateError, setCandidateError] = useState(false);
   const [liveSummary, setLiveSummary] = useState<AssocSummary | null>(null);
   const [icons, setIcons] = useState<Record<string, string>>({});
   const [applyingProgId, setApplyingProgId] = useState<string | null>(null);
   const [policyBusy, setPolicyBusy] = useState(false);
-  const [restoring, setRestoring] = useState(false);
   const [ucpdBlock, setUcpdBlock] = useState<{
     progId: string;
     displayName: string;
@@ -70,53 +74,60 @@ export function LatchInspector({
   } | null>(null);
 
   useEffect(() => {
-    if (!target) {
-      setLiveSummary(null);
-      return;
-    }
+    setUcpdBlock(null);
+  }, [target, activeProfile?.id]);
+
+  const needsSummary = !summary;
+  useEffect(() => {
+    setCandidates([]);
+    setCandidateError(false);
+    setLiveSummary(null);
+    if (!target) return;
     let cancelled = false;
     setLoading(true);
-    setUcpdBlock(null);
 
-    if (summary) {
-      setLiveSummary(summary);
-    } else {
+    if (needsSummary) {
       api
         .inspectTarget(target)
         .then((res) => {
           if (!cancelled) setLiveSummary(res);
         })
-        .catch(() => {
-          if (!cancelled) setLiveSummary(null);
+        .catch((err) => {
+          if (!cancelled) toast.error(tr(`无法读取 ${target} 的默认应用，${err}`, `Could not read the default for ${target}. ${err}`));
         });
     }
 
     api
       .getCandidates(target)
-      .then(async (list) => {
+      .then((list) => {
         if (cancelled) return;
         setCandidates(list);
+        setUcpdBlock((prev) => prev && list.some((c) =>
+          !c.is_current && c.prog_id.toLowerCase() === prev.progId.toLowerCase()
+        ) ? prev : null);
         setLoading(false);
         const specs = list
           .map((c) => c.resolved_icon)
           .filter((s): s is string => Boolean(s));
         if (specs.length > 0) {
-          const map = await api.getIconsBatch(specs);
-          if (!cancelled) setIcons((prev) => ({ ...prev, ...map }));
+          api.getIconsBatch(specs).then((map) => {
+            if (!cancelled) setIcons((prev) => ({ ...prev, ...map }));
+          }).catch((err) => console.warn("无法加载软件图标", err));
         }
       })
       .catch((err) => {
         if (!cancelled) {
           setLoading(false);
-          toast.error(`读取可选软件失败：${String(err)}`);
+          setCandidateError(true);
+          toast.error(tr(`无法读取可选应用，${err}`, `Could not load available apps. ${err}`));
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [target, summary, stateVersion]);
+  }, [target, needsSummary, stateVersion, tr]);
 
-  const effectiveSummary = summary ?? liveSummary;
+  const effectiveSummary = summary ?? (liveSummary?.target === target ? liveSummary : null);
 
   const currentRule = target && activeProfile ? activeProfile.rules[target] ?? null : null;
   const currentPolicy: PolicyChoice = currentRule ? currentRule.guard_mode : "off";
@@ -129,7 +140,7 @@ export function LatchInspector({
       if (choice === "off") {
         if (activeProfile && currentRule) {
           await api.removeRuleFromProfile(activeProfile.id, target);
-          toast.info(`已取消 ${target} 的防篡改保护`);
+          toast.info(tr(`已从「${activeProfile.name}」移除 ${target}，默认应用保持不变`, `Removed ${target} from “${activeProfile.name}”. The default app is unchanged.`));
           onChanged();
         }
         return;
@@ -137,10 +148,10 @@ export function LatchInspector({
 
       if (!activeProfile) {
         if (!effectiveSummary?.effective_prog_id) {
-          toast.warning(`${target} 尚未设置默认软件，请先在上方选择一个软件`);
+          toast.warning(tr(`请先为 ${target} 选择默认应用`, `Choose a default app for ${target} first`));
           return;
         }
-        const created = await api.captureProfile("我的配置", "", [target], true);
+        const created = await api.captureProfile(tr("我的配置", "My profile"), "", [target], true);
         if (choice !== "notify") {
           const rule = created.rules[target];
           if (rule) {
@@ -150,7 +161,7 @@ export function LatchInspector({
             });
           }
         }
-        toast.success(`已创建「我的配置」并保护 ${target}`);
+        toast.success(tr(`已启用「${created.name}」并保存 ${target} 的打开方式`, `Activated “${created.name}” and saved the default for ${target}`));
         onChanged();
         return;
       }
@@ -162,7 +173,7 @@ export function LatchInspector({
         });
       } else {
         if (!effectiveSummary?.effective_prog_id) {
-          toast.warning(`${target} 尚未设置默认软件，请先在上方选择一个软件`);
+          toast.warning(tr(`请先为 ${target} 选择默认应用`, `Choose a default app for ${target} first`));
           return;
         }
         await api.upsertRuleInProfile(activeProfile.id, target, {
@@ -176,34 +187,13 @@ export function LatchInspector({
       }
 
       if (effectiveSummary?.likely_ucpd_protected && choice === "auto_restore") {
-        toast.info("此格式受 Windows 保护，被改写时将转为提醒并引导系统设置");
+        toast.info(tr("此格式可能需要在 Windows 设置中手动确认", "Windows may ask you to confirm this format in Settings"));
       }
       onChanged();
     } catch (err) {
-      toast.error(`更新保护规则失败：${String(err)}`);
+      toast.error(tr(`无法更新保护规则，${err}`, `Could not update the rule. ${err}`));
     } finally {
       setPolicyBusy(false);
-    }
-  };
-
-  const handleRestoreOwner = async () => {
-    if (!activeProfile || !target || !diff) return;
-    setRestoring(true);
-    try {
-      const rep = await api.applyProfileById(activeProfile.id, true, [target]);
-      if (rep.applied_count > 0) {
-        toast.success(`${target} 已恢复为 ${diff.expected_display_name}`);
-        onChanged();
-      } else if (rep.ucpd_protected_count > 0) {
-        toast.warning(`${target} 需在 Windows 设置确认，正在打开系统设置`);
-        await api.openSettingsDeeplink(diff.deeplink.uri);
-      } else {
-        toast.info("当前已一致");
-      }
-    } catch (err) {
-      toast.error(`恢复失败：${String(err)}`);
-    } finally {
-      setRestoring(false);
     }
   };
 
@@ -212,6 +202,7 @@ export function LatchInspector({
     setPolicyBusy(true);
     try {
       await api.upsertRuleInProfile(activeProfile.id, target, {
+        ...currentRule,
         prog_id: diff.actual_prog_id,
         display_name: diff.actual_display_name ?? diff.actual_prog_id,
         executable_hint: effectiveSummary?.executable
@@ -219,10 +210,11 @@ export function LatchInspector({
           : null,
         guard_mode: diff.guard_mode,
       });
-      toast.success(`已将 ${target} 的配置更新为 ${diff.actual_display_name ?? diff.actual_prog_id}`);
+      const name = diff.actual_display_name ?? diff.actual_prog_id;
+      toast.success(tr(`已将 ${target} 当前使用的 ${name} 存入「${activeProfile.name}」`, `Saved ${name} for ${target} in “${activeProfile.name}”`));
       onChanged();
     } catch (err) {
-      toast.error(`更新失败：${String(err)}`);
+      toast.error(tr(`无法更新配置，${err}`, `Could not update the profile. ${err}`));
     } finally {
       setPolicyBusy(false);
     }
@@ -232,20 +224,24 @@ export function LatchInspector({
     if (!target || cand.is_current) return;
     setApplyingProgId(cand.prog_id);
     setUcpdBlock(null);
-    const shouldSync = Boolean(activeProfile && currentRule);
+    const syncProfileId = activeProfile && currentRule ? activeProfile.id : null;
     try {
-      const res = await api.applySingle(target, cand.prog_id, shouldSync);
+      const res = await api.applySingle(target, cand.prog_id, syncProfileId);
       if (res.outcome.kind === "applied") {
         if (res.outcome.verified_match) {
           toast.success(
-            shouldSync
-              ? `${target} 已切换为 ${cand.display_name}，并同步更新配置`
-              : `${target} 已切换为 ${cand.display_name}`
+            res.updated_active_profile
+              ? tr(`${target} 已改用 ${cand.display_name}，并更新当前配置`, `${target} now uses ${cand.display_name}. Profile updated.`)
+              : tr(`${target} 已改用 ${cand.display_name}`, `${target} now uses ${cand.display_name}`)
           );
           onChanged();
         } else {
-          toast.warning("已写入设置，但系统未立即生效");
+          toast.warning(tr(`尚未确认 ${target} 已改用 ${cand.display_name}，请刷新核对`, `Could not verify ${cand.display_name} for ${target}. Refresh to check.`));
+          onChanged();
         }
+      } else if (res.outcome.kind === "already_matched") {
+        toast.info(tr("当前已使用此软件", "Already using this app"));
+        onChanged();
       } else if (
         res.outcome.kind === "ucpd_protected" ||
         res.outcome.kind === "unsupported_hash_version"
@@ -257,10 +253,10 @@ export function LatchInspector({
           deeplink: res.outcome.deeplink,
         });
       } else if (res.outcome.kind === "target_prog_id_missing") {
-        toast.error("该软件当前不可用");
+        toast.error(tr("找不到此应用，请重新选择", "App unavailable. Choose another app."));
       }
     } catch (err) {
-      toast.error(`切换失败：${String(err)}`);
+      toast.error(tr(`无法更改默认应用，${err}`, `Could not change the default app. ${err}`));
     } finally {
       setApplyingProgId(null);
     }
@@ -271,6 +267,7 @@ export function LatchInspector({
     if (activeProfile && currentRule) {
       try {
         await api.upsertRuleInProfile(activeProfile.id, target, {
+          ...currentRule,
           prog_id: ucpdBlock.progId,
           display_name: ucpdBlock.displayName,
           executable_hint: ucpdBlock.executable
@@ -278,13 +275,18 @@ export function LatchInspector({
             : null,
           guard_mode: currentRule.guard_mode,
         });
-        toast.info(`已同步配置目标为 ${ucpdBlock.displayName}，请在系统设置中确认`);
+        toast.info(tr(`配置已更新，请在 Windows 设置中选择 ${ucpdBlock.displayName}`, `Profile updated. Choose ${ucpdBlock.displayName} in Windows Settings.`));
         onChanged();
-      } catch {
-        // still open settings
+      } catch (err) {
+        toast.error(tr(`无法更新配置，${err}`, `Could not update the profile. ${err}`));
+        return;
       }
     }
-    await api.openSettingsDeeplink(ucpdBlock.deeplink.uri);
+    try {
+      await api.openSettingsDeeplink(ucpdBlock.deeplink.uri);
+    } catch (err) {
+      toast.error(tr(`无法打开 Windows 设置，${err}`, `Could not open Windows Settings. ${err}`));
+    }
   };
 
   return (
@@ -341,14 +343,11 @@ export function LatchInspector({
       {isBroken && diff && (
         <div className="lt-inspector-drift">
           <div style={{ fontSize: 12.5, color: "var(--text-primary)", lineHeight: 1.5 }}>
-            {tr("配置为 ", "Expected ")}
-            <strong>{diff.expected_display_name}</strong>
             {diff.status === "unset"
-              ? tr("，当前关联已清空", " — currently cleared")
-              : tr(
-                  `，现被 ${diff.actual_display_name ?? "其他软件"} 接管`,
-                  `, currently ${diff.actual_display_name ?? "another app"}`
-                )}
+              ? tr("尚未设置默认应用", "No default app")
+              : tr(`当前使用 ${diff.actual_display_name ?? diff.actual_prog_id}`, `Currently using ${diff.actual_display_name ?? diff.actual_prog_id}`)}
+            {tr(`，配置「${activeProfile?.name}」中使用 `, `. “${activeProfile?.name}” uses `)}
+            <strong>{diff.expected_display_name}</strong>
           </div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             <Button
@@ -356,18 +355,19 @@ export function LatchInspector({
               variant="primary"
               loading={restoring}
               icon={<RotateCcw size={12} />}
-              onClick={handleRestoreOwner}
+              disabled={policyBusy}
+              onClick={() => onRestoreOne(diff)}
             >
-              {tr(`恢复为 ${diff.expected_display_name}`, `Restore ${diff.expected_display_name}`)}
+              {diff.status === "unset" ? tr("按配置设置", "Use saved app") : tr("按配置改回", "Use saved app")}
             </Button>
             {diff.status === "drifted" && diff.actual_prog_id && (
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={policyBusy}
+                disabled={policyBusy || restoring}
                 onClick={handleAcceptActual}
               >
-                {tr("保留当前应用", "Keep current")}
+                {tr("用当前应用更新配置", "Save current to profile")}
               </Button>
             )}
           </div>
@@ -375,22 +375,23 @@ export function LatchInspector({
       )}
 
       {/* UCPD guidance when direct switch is blocked */}
-      {ucpdBlock && (
+      {ucpdBlock && !candidateError && (
         <div className="das-banner warning">
           <div className="das-banner-main">
             <ShieldAlert size={15} style={{ flexShrink: 0 }} />
-            <span>{tr("受系统保护，请在 Windows 设置中确认", "OS-protected format — confirm in Windows Settings")}</span>
+            <span>{tr(`请在 Windows 设置中为 ${target} 选择 ${ucpdBlock.displayName}`, `Choose ${ucpdBlock.displayName} for ${target} in Windows Settings`)}</span>
           </div>
           <div>
             <Button
               variant="secondary"
               size="sm"
               icon={<ExternalLink size={13} />}
+              disabled={loading}
               onClick={handleOpenUcpdSettings}
             >
               {activeProfile && currentRule
-                ? tr(`同步配置并打开设置 · ${ucpdBlock.displayName}`, `Sync & open Settings · ${ucpdBlock.displayName}`)
-                : tr(`打开系统设置 · ${ucpdBlock.displayName}`, `Open Settings · ${ucpdBlock.displayName}`)}
+                ? tr("先更新配置，再打开设置", "Update profile and open Settings")
+                : tr("打开 Windows 设置", "Open Windows Settings")}
             </Button>
           </div>
         </div>
@@ -407,7 +408,7 @@ export function LatchInspector({
         >
           <span className="lt-inspector-label">{tr("默认打开方式", "Default app")}</span>
           <span style={{ fontSize: 11.5, color: "var(--text-muted)" }} className="das-tabular">
-            {tr(`${candidates.length} 个可选`, `${candidates.length} available`)}
+            {currentRule ? tr("更换后同时更新配置", "Switching also updates the profile") : tr(`${candidates.length} 个可选`, `${candidates.length} available`)}
           </span>
         </div>
 
@@ -423,10 +424,14 @@ export function LatchInspector({
               </div>
             ))}
           </div>
+        ) : candidateError ? (
+          <div className="das-empty" role="alert">
+            {tr("读取可选软件失败，请重新打开此格式", "Could not load apps. Reopen this format to retry.")}
+          </div>
         ) : candidates.length === 0 ? (
           <div className="das-empty" style={{ padding: "24px 16px" }}>
-            <div className="das-empty-title">暂无可选软件</div>
-            <div className="das-empty-desc">可点击左下角添加本地 .exe 程序。</div>
+            <div className="das-empty-title">{tr("暂无可选应用", "No available apps")}</div>
+            <div className="das-empty-desc">{tr("可在下方添加本地 .exe 程序。", "Add a local .exe below.")}</div>
           </div>
         ) : (
           <div className="das-cand-list">
@@ -456,7 +461,7 @@ export function LatchInspector({
                         className={`das-app-sub ${cand.executable ? "das-mono" : ""}`}
                         title={cand.executable ?? cand.prog_id}
                       >
-                        {shortSub(cand)}
+                        {shortSub(cand, tr("Microsoft Store 应用", "Microsoft Store app"))}
                       </span>
                     </div>
                   </div>
@@ -493,18 +498,18 @@ export function LatchInspector({
         >
           <span className="lt-inspector-label">{tr("防篡改保护", "Tamper protection")}</span>
           {isBroken ? (
-            <span className="das-pill danger">
-              {tr("已被修改 · ", "Modified · ")}
-              {activeProfile?.name}
+            <span className="das-pill danger" title={activeProfile?.name}>
+              {tr("与配置不同 · ", "Mismatch · ")}
+              <span className="lt-profile-name">{activeProfile?.name}</span>
             </span>
           ) : currentPolicy !== "off" ? (
-            <span className="das-pill accent">
-              <Shield size={10} /> {tr("已保护 · ", "Guarded · ")}
-              {activeProfile?.name}
+            <span className="das-pill accent" title={activeProfile?.name}>
+              <Shield size={10} /> {tr("已加入 · ", "In profile · ")}
+              <span className="lt-profile-name">{activeProfile?.name}</span>
             </span>
           ) : (
             <span className="das-pill neutral">
-              <ShieldOff size={10} /> {tr("未保护", "Off")}
+              <ShieldOff size={10} /> {tr("未加入配置", "Not in profile")}
             </span>
           )}
         </div>
@@ -512,9 +517,9 @@ export function LatchInspector({
         <div className="lt-policy-grid" role="group" aria-label={tr("防篡改保护方式", "Protection mode")}>
           {(
             [
-              { value: "off", label: tr("不保护", "Off") },
+              { value: "off", label: currentRule ? tr("移出配置", "Remove") : tr("不保护", "Off") },
               { value: "notify", label: tr("仅提醒", "Notify") },
-              { value: "auto_restore", label: tr("自动恢复", "Auto") },
+              { value: "auto_restore", label: tr("自动改回", "Auto-restore") },
               { value: "record_only", label: tr("仅记录", "Log") },
             ] as { value: PolicyChoice; label: string }[]
           ).map((opt) => (
@@ -523,6 +528,7 @@ export function LatchInspector({
               type="button"
               disabled={policyBusy}
               className={`lt-policy-btn ${currentPolicy === opt.value ? "active" : ""}`}
+              aria-pressed={currentPolicy === opt.value}
               onClick={() => handlePolicyChange(opt.value)}
             >
               <span>{opt.label}</span>
@@ -532,12 +538,12 @@ export function LatchInspector({
 
         <div style={{ fontSize: 11.5, color: "var(--text-muted)", lineHeight: 1.45 }}>
           {currentPolicy === "off"
-            ? tr("不监控此格式", "Not monitored")
+            ? tr("选择保护方式后，会将当前默认应用存入配置。", "Choose a protection mode to save the current app in a profile.")
             : currentPolicy === "auto_restore"
-            ? tr("被修改时自动恢复（高频冲突时自动转为提醒）", "Auto-restore when changed (falls back to notify on rapid loops)")
+            ? tr(`默认应用变化时，自动改回配置中的 ${currentRule?.display_name}。`, `When the default changes, restore ${currentRule?.display_name} from the profile.`)
             : currentPolicy === "record_only"
-            ? tr("仅记入日志，不弹窗", "Log changes silently without alerts")
-            : tr("被修改时提醒并支持一键恢复", "Alert when changed with 1-click restore")}
+            ? tr("只记录差异，不提醒，也不更改默认应用。", "Log differences without alerts or changes to defaults.")
+            : tr("发现差异时提醒你，由你决定是否按配置改回。", "Get an alert and decide whether to use the saved app.")}
         </div>
       </div>
     </Sheet>

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { version as packageVersion } from "../package.json";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -11,6 +12,9 @@ import type {
   BatchApplyReport,
   CategoryAppOption,
   CleanupReport,
+  CleanupBackupMeta,
+  CleanupUndoReport,
+  CleanupUndoRow,
   CustomAppInfo,
   CustomAppRequest,
   DiffReport,
@@ -19,6 +23,7 @@ import type {
   ProgIdCandidate,
   SingleApplyResult,
   SnapshotMeta,
+  SnapshotComparison,
   StaleOpenWithItem,
   StorageInfo,
   SystemEnv,
@@ -75,7 +80,7 @@ const mockState = {
     mode: "default",
     active_dir: "C:\\Users\\demo\\AppData\\Local\\Latch",
     default_dir: "C:\\Users\\demo\\AppData\\Local\\Latch",
-    portable_dir: "E:\\Projects\\deafultAppSelect\\data",
+    portable_dir: "D:\\Tools\\Latch\\data",
     custom_dir: null,
   } as StorageInfo,
   pendingAlert: {
@@ -447,13 +452,14 @@ const mockState = {
       source_profile_name: "日常主力配置",
       entry_count: 2,
       entries: [
-        { target: ".mp4", prog_id: "QQMusic.mp4", display_name: "QQ 音乐" },
-        { target: ".png", prog_id: "WPS.PIC.png", display_name: "WPS 图片" },
+        { target: ".mp4", prog_id: "PotPlayerMini64.mp4", display_name: "PotPlayer", intended_prog_id: "QQMusic.mp4" },
+        { target: ".png", prog_id: "AppX4mntx4h978m1v9gtzv0ewksfd6pmwsre", display_name: "照片查看器", intended_prog_id: "Paint.Picture" },
       ],
     },
-  ] as SnapshotMeta[],
+  ],
   snoozeSecs: 0,
   customApps: [] as CustomAppInfo[],
+  cleanupHistory: [] as Array<CleanupBackupMeta & { items: StaleOpenWithItem[] }>,
   staleOpenWith: [
     {
       id: "FileExtOpenWith:.mp4:OldPlayer.mp4",
@@ -497,7 +503,7 @@ const mockState = {
       actual_app: "WPS Office",
       actual_prog_id: "WPP.PPTX.6",
       actual_executable: "C:\\Program Files\\Kingsoft\\WPS Office\\office6\\wps.exe",
-      source_clue: "检测到 wps.exe 正在运行",
+      observation: { detected_via: "change", same_name_process: true, file_modified_within_30m: true },
     },
     {
       id: "ev-2",
@@ -757,7 +763,7 @@ export const api = {
   async applyCategoryBatch(
     label: string,
     mappings: Record<string, string>,
-    alsoUpdateActiveProfile: boolean
+    syncProfileId: string | null
   ): Promise<BatchApplyReport> {
     if (!isTauriRuntime()) {
       let applied = 0;
@@ -788,7 +794,8 @@ export const api = {
     return invoke<BatchApplyReport>("apply_category_batch", {
       label,
       mappings,
-      alsoUpdateActiveProfile,
+      alsoUpdateActiveProfile: syncProfileId !== null,
+      expectedProfileId: syncProfileId,
     });
   },
 
@@ -807,7 +814,7 @@ export const api = {
   async applySingle(
     target: string,
     progId: string,
-    alsoUpdateActiveProfile: boolean
+    syncProfileId: string | null
   ): Promise<SingleApplyResult> {
     if (!isTauriRuntime()) {
       const item = mockState.associations.find((a) => a.target === target);
@@ -839,13 +846,14 @@ export const api = {
           computed_hash: "mockHash==",
         },
         snapshot_path: "mock-snapshot.json",
-        updated_active_profile: alsoUpdateActiveProfile,
+        updated_active_profile: syncProfileId !== null,
       };
     }
     return invoke<SingleApplyResult>("apply_single", {
       target,
       progId,
-      alsoUpdateActiveProfile,
+      alsoUpdateActiveProfile: syncProfileId !== null,
+      expectedProfileId: syncProfileId,
     });
   },
 
@@ -1058,7 +1066,8 @@ export const api = {
   async applyProfileById(
     id: string,
     onlyDrifted = true,
-    targets?: string[]
+    targets?: string[],
+    expected?: Record<string, string>
   ): Promise<BatchApplyReport> {
     if (!isTauriRuntime()) {
       const prof = mockState.profiles.find((p) => p.id === id) ?? mockState.profiles[0];
@@ -1088,6 +1097,7 @@ export const api = {
       id,
       onlyDrifted,
       targets: targets ?? null,
+      expected: expected ?? null,
     });
   },
 
@@ -1112,16 +1122,19 @@ export const api = {
 
   async mergeProfileRules(
     targetProfileId: string,
-    incomingRules: Record<string, AssociationRule>
+    incomingRules: Record<string, AssociationRule>,
+    removeTargets: string[] = []
   ): Promise<AssocProfile> {
     if (!isTauriRuntime()) {
       const p = mockState.profiles.find((x) => x.id === targetProfileId)!;
+      for (const target of removeTargets) delete p.rules[target];
       Object.assign(p.rules, incomingRules);
       return structuredClone(p);
     }
     return invoke<AssocProfile>("merge_profile_rules", {
       targetProfileId,
       incomingRules,
+      removeTargets,
     });
   },
 
@@ -1142,11 +1155,21 @@ export const api = {
   async cleanStaleOpenWith(items: StaleOpenWithItem[]): Promise<CleanupReport> {
     if (!isTauriRuntime()) {
       const ids = new Set(items.map((i) => i.id));
+      const path = `mock-cleanup-${Date.now()}.json`;
+      mockState.cleanupHistory.unshift({
+        path,
+        created_at: new Date().toISOString(),
+        entry_count: items.length,
+        labels: [...new Set(items.map((i) => i.display_name))].slice(0, 3),
+        items: structuredClone(items),
+        unavailable_reason: null,
+      });
       mockState.staleOpenWith = mockState.staleOpenWith.filter((i) => !ids.has(i.id));
       return {
         removed_count: items.length,
         failed_count: 0,
-        backup_path: "mock-cleanup-backup.json",
+        backup_path: path,
+        undo_available: true,
         errors: [],
       };
     }
@@ -1166,8 +1189,84 @@ export const api = {
     return invoke<SnapshotMeta[]>("list_all_snapshots");
   },
 
-  async rollbackSnapshot(path: string): Promise<BatchApplyReport> {
-    return invoke<BatchApplyReport>("rollback_snapshot_file", { path });
+  async previewSnapshot(path: string): Promise<SnapshotComparison[]> {
+    if (!isTauriRuntime()) {
+      const snap = mockState.snapshots.find((s) => s.path === path);
+      if (!snap) throw new Error("找不到该还原点");
+      return snap.entries.map(({ intended_prog_id, ...entry }) => {
+        const cur = mockState.associations.find((a) => a.target === entry.target);
+        const current = cur?.effective_prog_id?.toLowerCase();
+        return {
+          ...entry,
+          current_prog_id: cur?.effective_prog_id ?? null,
+          current_name: cur?.display_name ?? null,
+          status: current === entry.prog_id?.toLowerCase() ? "same"
+            : !intended_prog_id ? "unknown" : current === intended_prog_id.toLowerCase() ? "ready" : "changed",
+          error: null,
+        };
+      });
+    }
+    return invoke<SnapshotComparison[]>("preview_snapshot_file", { path });
+  },
+
+  async rollbackSnapshot(path: string, selected: SnapshotComparison[]): Promise<BatchApplyReport> {
+    if (!isTauriRuntime()) {
+      const preview = await this.previewSnapshot(path);
+      for (const row of selected) {
+        const before = preview.find((v) => v.target === row.target);
+        if (!before || before.current_prog_id !== row.current_prog_id || before.prog_id !== row.prog_id) {
+          throw new Error("打开方式已变化，请重新核对");
+        }
+      }
+      for (const row of selected) {
+        const cur = mockState.associations.find((a) => a.target === row.target);
+        if (cur) {
+          cur.effective_prog_id = row.prog_id;
+          cur.display_name = row.display_name;
+        }
+      }
+      return {
+        profile_name: "历史还原", dry_run: false, snapshot_path: null,
+        applied_count: selected.length, skipped_matched_count: 0, ucpd_protected_count: 0,
+        missing_target_count: 0, failed_count: 0, items: [],
+      };
+    }
+    return invoke<BatchApplyReport>("rollback_snapshot_file", { path, selected });
+  },
+
+  async listCleanupHistory(): Promise<CleanupBackupMeta[]> {
+    if (!isTauriRuntime()) return structuredClone(mockState.cleanupHistory);
+    return invoke<CleanupBackupMeta[]>("list_cleanup_history");
+  },
+
+  async previewCleanupBackup(path: string): Promise<CleanupUndoRow[]> {
+    if (!isTauriRuntime()) {
+      const backup = mockState.cleanupHistory.find((b) => b.path === path);
+      if (!backup) throw new Error("找不到清理备份");
+      return backup.items.map((item) => ({
+        ...item,
+        blocked_reason: mockState.staleOpenWith.some((v) => v.id === item.id) ? "该打开方式已存在，未覆盖" : null,
+      }));
+    }
+    return invoke<CleanupUndoRow[]>("preview_cleanup_backup", { path });
+  },
+
+  async undoCleanupBackup(path: string, ids: string[]): Promise<CleanupUndoReport> {
+    if (!isTauriRuntime()) {
+      const items = await this.previewCleanupBackup(path);
+      const result: CleanupUndoReport = { restored_ids: [], errors: {} };
+      for (const item of items) {
+        if (!ids.includes(item.id)) continue;
+        if (item.blocked_reason) {
+          result.errors[item.id] = item.blocked_reason;
+        } else {
+          mockState.staleOpenWith.push(item);
+          result.restored_ids.push(item.id);
+        }
+      }
+      return result;
+    }
+    return invoke<CleanupUndoReport>("undo_cleanup_backup", { path, ids });
   },
 
   async listCustomApps(): Promise<CustomAppInfo[]> {
@@ -1302,14 +1401,14 @@ export const api = {
     return invoke<void>("alert_open_main");
   },
 
-  async alertRestoreAll(): Promise<BatchApplyReport | null> {
+  async alertRestoreAll(displayed: PendingAlertPayload): Promise<BatchApplyReport | null> {
     if (!isTauriRuntime()) return null;
-    return invoke<BatchApplyReport | null>("alert_restore_all");
+    return invoke<BatchApplyReport | null>("alert_restore_all", { displayed });
   },
 
-  async alertKeepCurrent(): Promise<void> {
+  async alertKeepCurrent(displayed: PendingAlertPayload): Promise<void> {
     if (!isTauriRuntime()) return;
-    return invoke<void>("alert_keep_current");
+    return invoke<void>("alert_keep_current", { displayed });
   },
 
   async previewAlertPopup(): Promise<void> {
@@ -1323,7 +1422,7 @@ export const api = {
   },
 
   async getAppVersion(): Promise<string> {
-    if (!isTauriRuntime()) return "0.5.0";
+    if (!isTauriRuntime()) return packageVersion;
     return invoke<string>("get_app_version");
   },
 

@@ -92,11 +92,11 @@ export function ProfilePopover({
         className="lt-profile-trigger"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        title={activeProfile ? `当前配置：${activeProfile.name}` : "选择或新建配置"}
+        title={activeProfile ? tr(`当前配置 · ${activeProfile.name}`, `Active profile · ${activeProfile.name}`) : tr("选择或新建配置", "Choose or create a profile")}
       >
         <span className={`lt-status-dot ${statusTone}`} />
         <span className="lt-profile-name">
-          {activeProfile ? activeProfile.name : tr("未启用配置", "No Profile")}
+          {activeProfile ? activeProfile.name : tr("我的配置", "Profiles")}
         </span>
         <ChevronDown
           size={14}
@@ -132,6 +132,7 @@ export function ProfilePopover({
                     <button
                       key={p.id}
                       type="button"
+                      title={p.name}
                       className={`das-menu-item ${isActive ? "selected" : ""}`}
                       onClick={() => run(() => onSelectProfile(p.id))}
                     >
@@ -173,7 +174,7 @@ export function ProfilePopover({
                   >
                     <span className="das-menu-left" style={{ color: "var(--text-muted)" }}>
                       <Unlock size={13} />
-                      <span>{tr("暂不启用配置", "Deactivate profile")}</span>
+                      <span>{tr("停用当前配置", "Deactivate profile")}</span>
                     </span>
                   </button>
                 )}
@@ -188,11 +189,7 @@ export function ProfilePopover({
             >
               <span className="das-menu-left">
                 <BookmarkPlus size={14} />
-                <span>
-                  {activeProfile
-                    ? tr("保存 / 更新当前配置", "Save / Update profile")
-                    : tr("保存当前打开方式", "Save current defaults")}
-                </span>
+                <span>{tr("保存当前打开方式…", "Save current defaults…")}</span>
               </span>
             </button>
 
@@ -203,7 +200,7 @@ export function ProfilePopover({
             >
               <span className="das-menu-left">
                 <Sparkles size={14} />
-                <span>{tr("选择内置推荐配置", "Built-in presets")}</span>
+                <span>{tr("选择推荐配置…", "Choose a preset…")}</span>
               </span>
             </button>
 
@@ -214,7 +211,7 @@ export function ProfilePopover({
             >
               <span className="das-menu-left">
                 <Upload size={14} />
-                <span>{tr("导入 / 合并配置 JSON", "Import / Merge JSON")}</span>
+                <span>{tr("导入或合并配置（JSON）", "Import or merge (JSON)")}</span>
               </span>
             </button>
 
@@ -232,7 +229,7 @@ export function ProfilePopover({
                 >
                   <span className="das-menu-left">
                     <Pencil size={13} />
-                    <span>{tr("重命名 / 备注", "Rename / Notes")}</span>
+                    <span>{tr("编辑名称和备注", "Edit name and notes")}</span>
                   </span>
                 </button>
 
@@ -251,7 +248,7 @@ export function ProfilePopover({
                     >
                       <span className="lt-clasp protected" />
                     </span>
-                    <span>{tr("全部保护 → 仅提醒", "All rules → Notify")}</span>
+                    <span>{tr("全部格式 → 仅提醒", "All rules → Notify")}</span>
                   </span>
                 </button>
 
@@ -270,7 +267,7 @@ export function ProfilePopover({
                     >
                       <span className="lt-clasp protected" />
                     </span>
-                    <span>{tr("全部保护 → 自动恢复", "All rules → Auto restore")}</span>
+                    <span>{tr("全部格式 → 自动按配置改回", "All rules → Auto-restore")}</span>
                   </span>
                 </button>
 
@@ -289,7 +286,7 @@ export function ProfilePopover({
                     >
                       <span className="lt-clasp record" />
                     </span>
-                    <span>{tr("全部保护 → 仅记录", "All rules → Log only")}</span>
+                    <span>{tr("全部格式 → 仅记录", "All rules → Log only")}</span>
                   </span>
                 </button>
 
@@ -302,7 +299,7 @@ export function ProfilePopover({
                 >
                   <span className="das-menu-left">
                     <Download size={13} />
-                    <span>{tr("导出 JSON", "Export JSON")}</span>
+                    <span>{tr("导出此配置（JSON）", "Export profile (JSON)")}</span>
                   </span>
                 </button>
 
@@ -313,7 +310,7 @@ export function ProfilePopover({
                 >
                   <span className="das-menu-left">
                     <FileCode2 size={13} />
-                    <span>{tr("导出系统配置 XML", "Export DISM XML")}</span>
+                    <span>{tr("导出 Windows 部署文件（XML）", "Export for deployment (XML)")}</span>
                   </span>
                 </button>
 

@@ -141,7 +141,7 @@ export function LatchLedger({
                   onLatchFilterChange(latchFilter === "latched" ? "all" : "latched")
                 }
               >
-                {tr("已保护", "Guarded")}
+                {tr("已加入配置", "In profile")}
               </button>
               <button
                 type="button"
@@ -150,7 +150,7 @@ export function LatchLedger({
                   onLatchFilterChange(latchFilter === "free" ? "all" : "free")
                 }
               >
-                {tr("未纳入", "Unlisted")}
+                {tr("未加入配置", "Not in profile")}
               </button>
             </div>
           )}
@@ -174,16 +174,16 @@ export function LatchLedger({
         <div className="lt-hint-bar">
           <span>
             {tr(
-              "点扩展名切换 · 点软件名批量替换 · 可拖入文件",
-              "Click format to switch · Click app for batch actions · Drop any file"
+              "点格式更换默认应用 · 点应用名批量修改 · 可拖入文件",
+              "Click a format to change its app · Click an app for batch actions · Or drop a file"
             )}
           </span>
           <div className="lt-legend-items" aria-label={tr("状态说明", "Legend")}>
             <span className="lt-legend-item">
-              <span className="lt-clasp protected" /> {tr("已保护", "Guarded")}
+              <span className="lt-clasp protected" /> {tr("与配置一致", "Matches profile")}
             </span>
             <span className="lt-legend-item">
-              <span className="lt-clasp broken" /> {tr("已被修改", "Modified")}
+              <span className="lt-clasp broken" /> {tr("与配置不同", "Differs from profile")}
             </span>
           </div>
         </div>
@@ -194,7 +194,7 @@ export function LatchLedger({
           <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
             <span className="das-ext">{customTargetOffer}</span>
             <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
-              {tr("未收录格式，可直接设置默认软件", "Custom format — inspect & set default")}
+              {tr("列表中没有此格式，可单独查看", "This format is outside the list. Check its default app.")}
             </span>
           </div>
           <Button
@@ -253,7 +253,7 @@ export function LatchLedger({
                     return appEntries.map(([key, rows], idx) => {
                       const first = rows[0];
                       const isUnset = !first.effective_prog_id;
-                      const name = first.display_name ?? first.effective_prog_id ?? "未设置";
+                      const name = first.display_name ?? first.effective_prog_id ?? tr("未设置", "Not set");
                       const isLast = idx === appEntries.length - 1;
                       const naturalWide = appEntries.length === 1 || rows.length >= 6;
                       // Span full width when naturalWide OR when last item would otherwise leave an orphan half-row
@@ -271,7 +271,7 @@ export function LatchLedger({
                           <button
                             type="button"
                             className="lt-app-meta lt-app-trigger"
-                            title={`${first.executable ?? name}\n点击批量替换或让「${name}」接管更多格式`}
+                            title={tr(`${first.executable ?? name}\n更换默认应用，或让更多格式用「${name}」打开`, `${first.executable ?? name}\nSwitch apps or use ${name} for more formats`)}
                             onClick={() =>
                               onSelectApp({
                                 key,
@@ -323,21 +323,19 @@ export function LatchLedger({
                               ? "protected"
                               : null;
 
-                            const tipLines = [`${row.target} · 当前打开方式：${name}`];
+                            const tipLines = [tr(`${row.target} · 当前使用 ${name}`, `${row.target} · Currently using ${name}`)];
                             if (isBroken && diff) {
-                              tipLines.push(`已被修改 · 原配置为 ${diff.expected_display_name}`);
+                              tipLines.push(tr(`配置中使用 ${diff.expected_display_name}`, `Saved app · ${diff.expected_display_name}`));
                             } else if (isMissing && diff) {
-                              tipLines.push(`原配置程序未安装 (${diff.expected_display_name})`);
+                              tipLines.push(tr(`找不到配置中的 ${diff.expected_display_name}`, `Saved app unavailable · ${diff.expected_display_name}`));
                             } else if (diff) {
-                              const modeText =
-                                diff.guard_mode === "auto_restore"
-                                  ? "自动恢复"
-                                  : diff.guard_mode === "record_only"
-                                  ? "仅记录"
-                                  : "被改时提醒";
-                              tipLines.push(`已保护 · ${modeText}`);
+                              tipLines.push(diff.guard_mode === "auto_restore"
+                                ? tr("自动按配置改回", "Auto-restore from profile")
+                                : diff.guard_mode === "record_only"
+                                ? tr("仅记录", "Log only")
+                                : tr("仅提醒", "Notify only"));
                             } else {
-                              tipLines.push("点击更换默认软件");
+                              tipLines.push(tr("点击更换默认应用", "Click to change the default app"));
                             }
 
                             return (

@@ -135,9 +135,9 @@ pub struct AssocSummary {
     pub deeplink: Option<DeepLinkResult>,
 }
 
-pub fn build_summary(target: &str) -> AssocSummary {
+pub fn build_summary(target: &str) -> Result<AssocSummary, String> {
     let norm = normalize_target(target);
-    let effective_prog_id = query_current_default(&norm).ok().flatten();
+    let effective_prog_id = query_current_default(&norm)?;
     let executable = effective_prog_id
         .as_deref()
         .and_then(resolve_prog_id_executable);
@@ -151,7 +151,7 @@ pub fn build_summary(target: &str) -> AssocSummary {
         .as_deref()
         .map(|pid| resolve_settings_deeplink(pid, Some(&norm)));
 
-    AssocSummary {
+    Ok(AssocSummary {
         category: categorize_target(&norm),
         is_protocol: is_protocol(&norm),
         likely_ucpd_protected: is_likely_ucpd_protected(&norm),
@@ -161,20 +161,17 @@ pub fn build_summary(target: &str) -> AssocSummary {
         executable,
         resolved_icon,
         deeplink,
-    }
+    })
 }
 
 fn build_summary_with_ctx(
     target: &str,
-    session: Option<&AssocQuerySession>,
+    session: &AssocQuerySession,
     deeplink_index: &mut DeepLinkIndex,
     meta_cache: &mut ProgIdMetaCache,
-) -> AssocSummary {
+) -> Result<AssocSummary, String> {
     let norm = normalize_target(target);
-    let effective_prog_id = match session {
-        Some(s) => s.query_current_default(&norm).ok().flatten(),
-        None => query_current_default(&norm).ok().flatten(),
-    };
+    let effective_prog_id = session.query_current_default(&norm)?;
     let (display_name, executable, resolved_icon, deeplink) = match effective_prog_id.as_deref() {
         Some(pid) => {
             let exe = meta_cache.executable(pid);
@@ -186,7 +183,7 @@ fn build_summary_with_ctx(
         None => (None, None, None, None),
     };
 
-    AssocSummary {
+    Ok(AssocSummary {
         category: categorize_target(&norm),
         is_protocol: is_protocol(&norm),
         likely_ucpd_protected: is_likely_ucpd_protected(&norm),
@@ -196,27 +193,27 @@ fn build_summary_with_ctx(
         executable,
         resolved_icon,
         deeplink,
-    }
+    })
 }
 
-pub fn scan_targets(targets: &[String]) -> Vec<AssocSummary> {
-    let session = AssocQuerySession::new().ok();
+pub fn scan_targets(targets: &[String]) -> Result<Vec<AssocSummary>, String> {
+    let session = AssocQuerySession::new()?;
     let mut deeplink_index = DeepLinkIndex::build();
     let mut meta_cache = ProgIdMetaCache::default();
     targets
         .iter()
-        .map(|t| build_summary_with_ctx(t, session.as_ref(), &mut deeplink_index, &mut meta_cache))
+        .map(|t| build_summary_with_ctx(t, &session, &mut deeplink_index, &mut meta_cache))
         .collect()
 }
 
-pub fn scan_curated(category_filter: Option<AssocCategory>) -> Vec<AssocSummary> {
+pub fn scan_curated(category_filter: Option<AssocCategory>) -> Result<Vec<AssocSummary>, String> {
     scan_associations(category_filter, false)
 }
 
 pub fn scan_associations(
     category_filter: Option<AssocCategory>,
     include_all_user: bool,
-) -> Vec<AssocSummary> {
+) -> Result<Vec<AssocSummary>, String> {
     let mut targets: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
@@ -318,7 +315,13 @@ mod tests {
 
     #[test]
     fn repeated_scans_preserve_target_order() {
-        let targets = || scan_curated(None).into_iter().map(|row| row.target).collect::<Vec<_>>();
+        let targets = || {
+            scan_curated(None)
+                .unwrap()
+                .into_iter()
+                .map(|row| row.target)
+                .collect::<Vec<_>>()
+        };
         let first = targets();
         assert!(!first.is_empty());
         assert_eq!(first, targets());

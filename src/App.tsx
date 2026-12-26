@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { api, isTauriRuntime } from "./api";
 import { useI18n } from "./i18n";
+import { applyIssueSummary } from "./utils/applyFeedback";
 import {
   allRecommendedTargets,
   buildPresetProfile,
@@ -25,7 +26,6 @@ import {
   type AssocProfile,
   type AssociationRule,
   type AssocSummary,
-  type BatchApplyReport,
   type CategoryAppOption,
   type DiffItem,
   type DiffReport,
@@ -81,6 +81,7 @@ export default function App() {
 
   const [profiles, setProfiles] = useState<AssocProfile[]>([]);
   const [activeDiff, setActiveDiff] = useState<DiffReport | null>(null);
+  const [profileLoadFailed, setProfileLoadFailed] = useState(false);
 
   // Canvas filters & selection
   const [selectedCat, setSelectedCat] = useState<AssocCategory | "all">("all");
@@ -94,7 +95,6 @@ export default function App() {
   const [missingWizardOpen, setMissingWizardOpen] = useState(false);
   const [restoringAll, setRestoringAll] = useState(false);
   const [restoringOne, setRestoringOne] = useState<string | null>(null);
-  const [ucpdReport, setUcpdReport] = useState<BatchApplyReport | null>(null);
 
   // Drag & drop file overlay state
   const [dragPaths, setDragPaths] = useState<string[] | null>(null);
@@ -118,7 +118,7 @@ export default function App() {
   const [captureMode, setCaptureMode] = useState<"update" | "new">("new");
   const [captureScope, setCaptureScope] = useState<"all" | "category">("all");
   const [captureSetActive, setCaptureSetActive] = useState(true);
-  const [captureName, setCaptureName] = useState("日常配置");
+  const [captureName, setCaptureName] = useState("");
   const [captureDesc, setCaptureDesc] = useState("");
   const [capturing, setCapturing] = useState(false);
 
@@ -182,8 +182,8 @@ export default function App() {
   const assocInFlightRef = useRef<{ allUser: boolean } | null>(null);
   const assocPendingRef = useRef<{ allUser: boolean } | null>(null);
 
-  const profileReqSeqRef = useRef(0);
-  const profileInFlightRef = useRef(false);
+  const activeIdRef = useRef<string | null>(null);
+  const profileInFlightRef = useRef<Promise<DiffReport | null> | null>(null);
   const profilePendingRef = useRef(false);
 
   const loadAssociations = useCallback(async (allUser: boolean) => {
@@ -222,11 +222,11 @@ export default function App() {
               return next;
             });
           })
-          .catch(() => {});
+          .catch((err) => console.warn("无法加载软件图标", err));
       }
     } catch (err) {
       if (seq === assocReqSeqRef.current) {
-        toast.error(`读取默认应用失败：${String(err)}`);
+        toast.error(tr(`无法读取默认应用，${err}`, `Could not read default apps. ${err}`));
       }
     } finally {
       if (seq === assocReqSeqRef.current) {
@@ -239,51 +239,68 @@ export default function App() {
         }
       }
     }
-  }, []);
+  }, [tr]);
 
-  const loadProfilesAndDiff = useCallback(async () => {
+  const loadProfilesAndDiff = useCallback(() => {
     if (profileInFlightRef.current) {
       profilePendingRef.current = true;
-      return;
+      return profileInFlightRef.current;
     }
 
-    profilePendingRef.current = false;
-    const seq = ++profileReqSeqRef.current;
-    profileInFlightRef.current = true;
-    try {
-      const [profs, curSettings, snooze] = await Promise.all([
-        api.listProfiles(),
-        api.getAppSettings(),
-        api.getWatchdogSnoozeRemaining(),
-      ]);
-      if (seq !== profileReqSeqRef.current) return;
-      setProfiles(profs);
-      setSettings(curSettings);
-      setSnoozeSecs(snooze);
-      if (
-        curSettings.active_profile_id &&
-        profs.some((p) => p.id === curSettings.active_profile_id)
-      ) {
-        const diff = await api.diffProfileById(curSettings.active_profile_id);
-        if (seq !== profileReqSeqRef.current) return;
-        setActiveDiff(diff);
-      } else {
-        setActiveDiff(null);
-      }
-    } catch (err) {
-      if (seq === profileReqSeqRef.current) {
-        toast.error(`加载方案失败：${String(err)}`);
-      }
-    } finally {
-      if (seq === profileReqSeqRef.current) {
-        profileInFlightRef.current = false;
-        if (profilePendingRef.current) {
-          profilePendingRef.current = false;
-          void loadProfilesAndDiff();
+    // Coalesce focus and backend events. All callers wait for the latest comparison.
+    const refresh = async () => {
+      let diff: DiffReport | null = null;
+      do {
+        profilePendingRef.current = false;
+        try {
+          const [profs, curSettings, snooze] = await Promise.all([
+            api.listProfiles(),
+            api.getAppSettings(),
+            api.getWatchdogSnoozeRemaining(),
+          ]);
+          if (profilePendingRef.current) continue;
+          const id = curSettings.active_profile_id;
+          const switching = id !== activeIdRef.current;
+          if (switching) {
+            activeIdRef.current = id;
+            setProfiles(profs);
+            setActiveDiff(null);
+            setApplyPreviewOpen(false);
+            setMissingWizardOpen(false);
+            setImportPreviewPath(null);
+            setImportPreviewProfile(null);
+            setBatchOpen(false);
+            setSelectedApp(null);
+            setRenameOpen(false);
+            setDeleteOpen(false);
+            setCaptureOpen(false);
+            setLatchFilter("all");
+          }
+          setSettings(curSettings);
+          setSnoozeSecs(snooze);
+          if (id && !profs.some((p) => p.id === id)) throw new Error(tr("找不到已启用的配置", "Active profile not found"));
+          diff = id ? await api.diffProfileById(id) : null;
+          if (profilePendingRef.current) continue;
+          // Publish edited rules and their comparison together, including same-ID refreshes.
+          if (!switching) setProfiles(profs);
+          setActiveDiff(diff);
+          setProfileLoadFailed(false);
+        } catch (err) {
+          if (profilePendingRef.current) continue;
+          diff = null;
+          setActiveDiff(null);
+          setProfileLoadFailed(true);
+          setApplyPreviewOpen(false);
+          setMissingWizardOpen(false);
+          toast.error(tr(`无法加载配置，${err}`, `Could not load profiles. ${err}`));
         }
-      }
-    }
-  }, []);
+      } while (profilePendingRef.current);
+      profileInFlightRef.current = null;
+      return diff;
+    };
+    profileInFlightRef.current = refresh();
+    return profileInFlightRef.current;
+  }, [tr]);
 
   const syncFromSystem = useCallback(() => {
     setStateVersion((v) => v + 1);
@@ -292,9 +309,9 @@ export default function App() {
   }, [loadAssociations, loadProfilesAndDiff]);
 
   useEffect(() => {
-    api.getSystemEnv().then(setEnv).catch(() => {});
+    api.getSystemEnv().then(setEnv).catch((err) => toast.error(tr(`无法读取系统信息，${err}`, `Could not read system information. ${err}`)));
     void loadProfilesAndDiff();
-  }, [loadProfilesAndDiff]);
+  }, [loadProfilesAndDiff, tr]);
 
   useEffect(() => {
     void loadAssociations(includeAllUser);
@@ -367,7 +384,7 @@ export default function App() {
       const base = first.split(/[\\/]/).pop() ?? "";
       const dotIdx = base.lastIndexOf(".");
       if (dotIdx <= 0 || dotIdx === base.length - 1) {
-        toast.warning("拖入的文件没有可识别的扩展名（如 .pdf、.mp4 或 .exe）");
+        toast.warning(tr("请拖入带扩展名的文件，例如 .pdf 或 .mp4", "Drop a file with an extension such as .pdf or .mp4"));
         return;
       }
       const ext = base.slice(dotIdx).toLowerCase();
@@ -375,7 +392,7 @@ export default function App() {
         setPortablePrefillExt(null);
         setPortablePrefillExe(first);
         setPortableOpen(true);
-        toast.info(`已识别可执行文件 ${base}，可直接添加为便携软件`);
+        toast.info(tr(`已填入 ${base} 的路径，请确认后添加`, `Path filled in for ${base}. Review before adding.`));
       } else {
         setSelectedApp(null);
         setInspectorTarget(ext);
@@ -397,7 +414,7 @@ export default function App() {
       disposed = true;
       unlistenDrop?.();
     };
-  }, []);
+  }, [tr]);
 
   useEffect(() => {
     if (snoozeSecs <= 0) return;
@@ -433,6 +450,11 @@ export default function App() {
       .sort((a, b) => order[a.status] - order[b.status] || a.target.localeCompare(b.target));
   }, [activeDiff]);
 
+  const missingItems = useMemo(
+    () => abnormalItems.filter((item) => item.status === "target_missing"),
+    [abnormalItems]
+  );
+
   const validAllTargets = useMemo(
     () => associations.filter((a) => Boolean(a.effective_prog_id)).map((a) => a.target),
     [associations]
@@ -450,46 +472,52 @@ export default function App() {
 
   // Recovery handlers
   const handleConfirmRestoreSelected = async (targets: string[]) => {
-    if (!activeProfile || targets.length === 0) return;
+    if (!activeProfile || !activeDiff || restoringAll || restoringOne || targets.length === 0) return;
     setRestoringAll(true);
     try {
-      const rep = await api.applyProfileById(activeProfile.id, true, targets);
+      const expected = Object.fromEntries(targets.map((t) => [t, activeProfile.rules[t].prog_id]));
+      const rep = await api.applyProfileById(activeProfile.id, true, targets, expected);
       setApplyPreviewOpen(false);
-      if (rep.applied_count > 0 && rep.ucpd_protected_count === 0) {
-        toast.success(`已恢复 ${rep.applied_count} 项默认应用`);
-        setUcpdReport(null);
-      } else if (rep.ucpd_protected_count > 0) {
-        toast.warning(
-          `已恢复 ${rep.applied_count} 项，另有 ${rep.ucpd_protected_count} 项需在系统设置确认`
-        );
-        setUcpdReport(rep);
+      const issues = applyIssueSummary(rep, tr);
+      if (issues) {
+        toast.warning(rep.applied_count ? tr(`已按「${activeProfile.name}」更改 ${rep.applied_count} 项，${issues}`, `Applied “${activeProfile.name}” to ${rep.applied_count} formats. ${issues}`) : issues);
+      } else if (rep.applied_count > 0) {
+        toast.success(tr(`已按「${activeProfile.name}」更改 ${rep.applied_count} 项默认应用`, `Applied “${activeProfile.name}” to ${rep.applied_count} formats`));
       } else {
-        toast.info("所有格式均已与配置一致");
+        toast.info(tr("所选格式已与配置一致", "Selected formats already match"));
       }
       syncFromSystem();
     } catch (err) {
-      toast.error(`恢复失败：${String(err)}`);
+      toast.error(tr(`未能按配置更改默认应用，${err}`, `Could not apply the profile. ${err}`));
     } finally {
       setRestoringAll(false);
     }
   };
 
   const handleRestoreOne = async (item: DiffItem) => {
-    if (!activeProfile) return;
+    if (!activeProfile || restoringAll || restoringOne) return;
     setRestoringOne(item.target);
     try {
-      const rep = await api.applyProfileById(activeProfile.id, true, [item.target]);
-      if (rep.applied_count > 0) {
-        toast.success(`${item.target} 已恢复为 ${item.expected_display_name}`);
+      const rep = await api.applyProfileById(activeProfile.id, true, [item.target], {
+        [item.target]: item.expected_prog_id,
+      });
+      if (rep.failed_count || rep.missing_target_count) {
+        toast.warning(`${item.target} · ${applyIssueSummary(rep, tr)}`);
+        syncFromSystem();
+      } else if (rep.applied_count > 0) {
+        toast.success(tr(`${item.target} 已按配置改为 ${item.expected_display_name}`, `${item.target} now uses ${item.expected_display_name} from the profile`));
         syncFromSystem();
       } else if (rep.ucpd_protected_count > 0) {
-        toast.warning(`${item.target} 需在系统设置确认，正在打开 Windows 设置`);
-        await api.openSettingsDeeplink(item.deeplink.uri);
+        syncFromSystem();
+        toast.warning(tr(`请在 Windows 设置中为 ${item.target} 选择 ${item.expected_display_name}`, `Choose ${item.expected_display_name} for ${item.target} in Windows Settings`));
+        await api.openSettingsDeeplink(item.deeplink.uri).catch((err) =>
+          toast.error(tr(`无法打开 Windows 设置，${err}`, `Could not open Windows Settings. ${err}`))
+        );
       } else {
-        toast.info("无需变更");
+        toast.info(tr(`${item.target} 已与配置一致`, `${item.target} already matches the profile`));
       }
     } catch (err) {
-      toast.error(`恢复失败：${String(err)}`);
+      toast.error(tr(`未能按配置更改默认应用，${err}`, `Could not apply the profile. ${err}`));
     } finally {
       setRestoringOne(null);
     }
@@ -500,6 +528,7 @@ export default function App() {
     try {
       const assoc = associations.find((a) => a.target === item.target);
       await api.upsertRuleInProfile(activeProfile.id, item.target, {
+        ...activeProfile.rules[item.target],
         prog_id: item.actual_prog_id,
         display_name: item.actual_display_name ?? item.actual_prog_id,
         executable_hint: assoc?.executable
@@ -507,26 +536,11 @@ export default function App() {
           : null,
         guard_mode: item.guard_mode,
       });
-      toast.success(`已更新配置：${item.target} 保留为 ${item.actual_display_name ?? item.actual_prog_id}`);
+      const name = item.actual_display_name ?? item.actual_prog_id;
+      toast.success(tr(`已将 ${item.target} 当前使用的 ${name} 存入「${activeProfile.name}」`, `Saved ${name} for ${item.target} in “${activeProfile.name}”`));
       syncFromSystem();
     } catch (err) {
-      toast.error(`更新失败：${String(err)}`);
-    }
-  };
-
-  const handleAcceptFallback = async (item: DiffItem, fallbackProgId: string) => {
-    if (!activeProfile) return;
-    try {
-      await api.upsertRuleInProfile(activeProfile.id, item.target, {
-        prog_id: fallbackProgId,
-        display_name: item.expected_display_name,
-        executable_hint: activeProfile.rules[item.target]?.executable_hint ?? null,
-        guard_mode: item.guard_mode,
-      });
-      toast.success(`已为 ${item.target} 匹配本机程序`);
-      syncFromSystem();
-    } catch (err) {
-      toast.error(`匹配失败：${String(err)}`);
+      toast.error(tr(`无法更新配置，${err}`, `Could not update the profile. ${err}`));
     }
   };
 
@@ -534,16 +548,15 @@ export default function App() {
   const handleSelectProfile = async (id: string | null) => {
     try {
       await api.setActiveProfile(id);
-      setUcpdReport(null);
       if (id) {
         const p = profiles.find((x) => x.id === id);
-        toast.success(`已启用配置「${p?.name ?? ""}」`);
+        toast.success(tr(`已启用配置「${p?.name ?? ""}」`, `Activated “${p?.name ?? ""}”`));
       } else {
-        toast.info("已停用当前配置，暂不监控变更");
+        toast.info(tr("已停用配置，默认应用保持不变", "Profile deactivated. Windows defaults are unchanged."));
       }
       await loadProfilesAndDiff();
     } catch (err) {
-      toast.error(`切换失败：${String(err)}`);
+      toast.error(tr(`无法切换配置，${err}`, `Could not switch profiles. ${err}`));
     }
   };
 
@@ -551,7 +564,7 @@ export default function App() {
     setCaptureMode(activeProfile ? "update" : "new");
     setCaptureScope(forceAll || selectedCat === "all" ? "all" : "category");
     setCaptureSetActive(!activeProfile);
-    setCaptureName(activeProfile ? `${activeProfile.name} 备份` : "日常配置");
+    setCaptureName(activeProfile ? tr(`${activeProfile.name}（当前）`, `${activeProfile.name} (current)`) : tr("日常配置", "Everyday"));
     setCaptureDesc("");
     setCaptureOpen(true);
   };
@@ -559,18 +572,18 @@ export default function App() {
   const handleCaptureSubmit = async () => {
     const targets = captureScope === "all" ? validAllTargets : validCategoryTargets;
     if (targets.length === 0) {
-      toast.warning("所选范围内没有已设置的默认应用");
+      toast.warning(tr("所选格式尚未设置默认应用", "The selected formats have no default apps"));
       return;
     }
     if (captureMode === "update" && activeProfile) {
       setCapturing(true);
       try {
         await api.mergeCaptureIntoProfile(activeProfile.id, targets);
-        toast.success(`已将 ${targets.length} 项合并更新至「${activeProfile.name}」`);
+        toast.success(tr(`已用当前打开方式更新「${activeProfile.name}」`, `Updated “${activeProfile.name}” with current defaults`));
         setCaptureOpen(false);
         await loadProfilesAndDiff();
       } catch (err) {
-        toast.error(`更新失败：${String(err)}`);
+        toast.error(tr(`无法更新配置，${err}`, `Could not update the profile. ${err}`));
       } finally {
         setCapturing(false);
       }
@@ -578,7 +591,7 @@ export default function App() {
     }
 
     if (!captureName.trim()) {
-      toast.warning("请输入配置名称");
+      toast.warning(tr("请输入配置名称", "Enter a profile name"));
       return;
     }
     setCapturing(true);
@@ -591,13 +604,13 @@ export default function App() {
       );
       toast.success(
         captureSetActive
-          ? `已保存配置「${created.name}」并开始保护`
-          : `已另存配置「${created.name}」`
+          ? tr(`已保存并启用「${created.name}」`, `Saved and activated “${created.name}”`)
+          : tr(`已另存为「${created.name}」`, `Saved as “${created.name}”`)
       );
       setCaptureOpen(false);
       await loadProfilesAndDiff();
     } catch (err) {
-      toast.error(`保存失败：${String(err)}`);
+      toast.error(tr(`无法保存配置，${err}`, `Could not save the profile. ${err}`));
     } finally {
       setCapturing(false);
     }
@@ -612,7 +625,7 @@ export default function App() {
       setPresetExcluded([]);
       setPresetOpen(true);
     } catch (err) {
-      toast.error(`读取本机应用失败：${String(err)}`);
+      toast.error(tr(`无法读取本机应用，${err}`, `Could not load installed apps. ${err}`));
     } finally {
       setPresetBusy(false);
     }
@@ -646,11 +659,11 @@ export default function App() {
       await loadProfilesAndDiff();
       toast.success(
         activateImmediately
-          ? `已保存并启用「${name}」配置`
-          : `已保存「${name}」，可在左上角配置菜单中随时启用`
+          ? tr(`已保存并启用「${name}」，默认应用保持不变`, `Activated “${name}”. Defaults are unchanged.`)
+          : tr(`已保存「${name}」，可在左上角启用`, `Saved “${name}”. Activate it in the profile menu.`)
       );
     } catch (err) {
-      toast.error(`创建配置失败：${String(err)}`);
+      toast.error(tr(`无法创建配置，${err}`, `Could not create the profile. ${err}`));
     } finally {
       setPresetBusy(false);
     }
@@ -677,14 +690,13 @@ export default function App() {
       await api.mergeProfileRules(activeProfile.id, selectedRules);
       setImportPreviewPath(null);
       setImportPreviewProfile(null);
-      await loadProfilesAndDiff();
-      const diff = await api.diffProfileById(activeProfile.id);
+      const diff = await loadProfilesAndDiff();
       const count = Object.keys(selectedRules).length;
-      if (diff.missing_target_count > 0) {
+      if (diff && activeIdRef.current === activeProfile.id && diff.missing_target_count > 0) {
         toast.warning(
           tr(
-            `已合并 ${count} 项规则，检测到 ${diff.missing_target_count} 项原软件未安装`,
-            `Merged ${count} rules; ${diff.missing_target_count} apps are not installed`
+            `已合并 ${count} 条规则。当前配置有 ${diff.missing_target_count} 项找不到指定应用。`,
+            `Merged ${count} rules. Apps for ${diff.missing_target_count} formats in the active profile are unavailable.`
           )
         );
         setMissingWizardOpen(true);
@@ -713,14 +725,13 @@ export default function App() {
       }
       setImportPreviewPath(null);
       setImportPreviewProfile(null);
-      await loadProfilesAndDiff();
-      if (activate) {
-        const diff = await api.diffProfileById(imported.id);
+      const diff = await loadProfilesAndDiff();
+      if (activate && diff && activeIdRef.current === imported.id) {
         if (diff.missing_target_count > 0) {
           toast.warning(
             tr(
-              `已导入「${imported.name}」，${diff.missing_target_count} 项原软件未安装`,
-              `Imported "${imported.name}"; ${diff.missing_target_count} apps missing`
+              `已启用「${imported.name}」，有 ${diff.missing_target_count} 项找不到指定应用`,
+              `Activated “${imported.name}”. Apps for ${diff.missing_target_count} formats are unavailable.`
             )
           );
           setMissingWizardOpen(true);
@@ -741,41 +752,41 @@ export default function App() {
 
   const handleExportJson = async () => {
     if (!activeProfile) return;
-    const dest = await api.pickSaveFile("导出方案 JSON", `${activeProfile.name}.json`, ["json"]);
+    const dest = await api.pickSaveFile(tr("导出配置（JSON）", "Export profile (JSON)"), `${activeProfile.name}.json`, ["json"]);
     if (!dest) return;
     try {
       await api.exportProfileFile(activeProfile.id, dest);
-      toast.success("已导出 JSON");
+      toast.success(tr("已导出配置文件（JSON）", "Exported profile (JSON)"));
     } catch (err) {
-      toast.error(`导出失败：${String(err)}`);
+      toast.error(tr(`导出失败，${err}`, `Export failed. ${err}`));
     }
   };
 
   const handleExportXml = async () => {
     if (!activeProfile) return;
-    const dest = await api.pickSaveFile("导出 DISM XML", "DefaultAssociations.xml", ["xml"]);
+    const dest = await api.pickSaveFile(tr("导出 Windows 部署文件（XML）", "Export for Windows deployment (XML)"), "DefaultAssociations.xml", ["xml"]);
     if (!dest) return;
     try {
       await api.exportDismXmlFile(activeProfile.id, dest);
-      toast.success("已导出 DISM XML");
+      toast.success(tr("已导出 Windows 部署文件（XML）", "Exported Windows deployment file (XML)"));
     } catch (err) {
-      toast.error(`导出失败：${String(err)}`);
+      toast.error(tr(`导出失败，${err}`, `Export failed. ${err}`));
     }
   };
 
   const handleRenameSubmit = async () => {
     if (!activeProfile || !editName.trim()) {
-      toast.warning("请输入方案名称");
+      toast.warning(tr("请输入配置名称", "Enter a profile name"));
       return;
     }
     setSavingMeta(true);
     try {
       await api.updateProfileMeta(activeProfile.id, editName.trim(), editDesc.trim());
-      toast.success("已更新方案信息");
+      toast.success(tr("已保存配置名称和备注", "Profile name and notes saved"));
       setRenameOpen(false);
       await loadProfilesAndDiff();
     } catch (err) {
-      toast.error(`保存失败：${String(err)}`);
+      toast.error(tr(`无法保存配置，${err}`, `Could not save the profile. ${err}`));
     } finally {
       setSavingMeta(false);
     }
@@ -784,16 +795,16 @@ export default function App() {
   const handleBatchGuardMode = async (mode: GuardMode) => {
     if (!activeProfile) return;
     const labels: Record<GuardMode, string> = {
-      notify: "提醒",
-      auto_restore: "自动恢复",
-      record_only: "仅记录",
+      notify: tr("仅提醒", "Notify"),
+      auto_restore: tr("自动按配置改回", "Auto-restore from profile"),
+      record_only: tr("仅记录", "Log only"),
     };
     try {
       await api.batchUpdateGuardMode(activeProfile.id, mode);
-      toast.success(`已将全部规则策略设为「${labels[mode]}」`);
+      toast.success(tr(`「${activeProfile.name}」中的所有格式已设为“${labels[mode]}”`, `All rules in “${activeProfile.name}” now use “${labels[mode]}”`));
       await loadProfilesAndDiff();
     } catch (err) {
-      toast.error(`更新失败：${String(err)}`);
+      toast.error(tr(`无法更新配置，${err}`, `Could not update the profile. ${err}`));
     }
   };
 
@@ -801,28 +812,28 @@ export default function App() {
     if (!activeProfile) return;
     try {
       await api.deleteProfile(activeProfile.id);
-      toast.success(`已删除「${activeProfile.name}」`);
+      toast.success(tr(`已删除配置「${activeProfile.name}」`, `Deleted profile “${activeProfile.name}”`));
       setDeleteOpen(false);
-      setUcpdReport(null);
       await loadProfilesAndDiff();
     } catch (err) {
-      toast.error(`删除失败：${String(err)}`);
+      toast.error(tr(`删除配置失败，${err}`, `Could not delete the profile. ${err}`));
     }
   };
 
   const handleUpdateSettings = async (next: AppSettings) => {
     const saved = await api.updateAppSettings(next);
-    setSettings(saved);
-    toast.success("已保存");
+    if (saved.active_profile_id === activeIdRef.current) setSettings(saved);
+    else await loadProfilesAndDiff();
+    toast.success(tr("设置已保存", "Settings saved"));
   };
 
   const handleSnoozeChange = async (minutes: number) => {
     const secs = await api.snoozeWatchdog(minutes);
     setSnoozeSecs(secs);
     if (secs > 0) {
-      toast.info(`已临时暂停守护 ${minutes} 分钟`);
+      toast.info(tr(`已暂停后台保护 ${minutes} 分钟`, `Background protection paused for ${minutes} minutes`));
     } else {
-      toast.success("已恢复实时守护");
+      toast.success(tr("已结束临时暂停", "Pause ended"));
     }
   };
 
@@ -835,7 +846,7 @@ export default function App() {
       ? "alert"
       : snoozeSecs > 0
       ? "idle"
-      : settings.watchdog_enabled && activeProfile
+      : settings.watchdog_enabled && activeProfile && activeDiff
       ? "ok"
       : "idle";
 
@@ -874,42 +885,51 @@ export default function App() {
 
             <span className="lt-topbar-sep" aria-hidden="true" />
 
-            {abnormalCount > 0 ? (
+            {profileLoadFailed ? (
+              <button type="button" className="lt-guard-summary clickable" onClick={syncFromSystem}>
+                {tr("核对失败，重试", "Check failed. Retry")}
+              </button>
+            ) : activeProfile && !activeDiff ? (
+              <span className="lt-guard-summary">{tr("正在核对…", "Checking…")}</span>
+            ) : !activeProfile ? (
+              <span className="lt-guard-summary">{tr("未启用配置", "No active profile")}</span>
+            ) : !settings.watchdog_enabled ? (
               <button
                 type="button"
-                className="lt-guard-summary clickable alert"
-                onClick={() => workspaceRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
-                title={tr("查看被修改的默认应用", "View modified defaults")}
+                className="lt-guard-summary clickable"
+                onClick={() => handleUpdateSettings({ ...settings, watchdog_enabled: true }).catch((err) =>
+                  toast.error(tr(`无法开启后台保护，${err}`, `Could not turn on protection. ${err}`))
+                )}
+                title={tr("点击开启后台保护", "Click to turn on background protection")}
               >
-                <span className="das-tabular">{abnormalCount}</span>{" "}
-                {tr("项被修改", "modified")}
+                {tr("后台保护已关闭", "Protection off")}
               </button>
             ) : snoozeSecs > 0 ? (
               <button
                 type="button"
                 className="lt-guard-summary clickable"
                 onClick={() => handleSnoozeChange(0)}
-                title={tr("点击立即恢复保护", "Click to resume guard")}
+                title={tr("结束临时暂停", "End pause")}
               >
-                {tr(`暂停中（剩余 ${snoozeMins}m）`, `Snoozed (${snoozeMins}m)`)}
-              </button>
-            ) : activeProfile && settings.watchdog_enabled ? (
-              <span className="lt-guard-summary">
-                {tr("保护中 · ", "Guarding · ")}
-                <span className="das-tabular">{latchedRuleCount}</span>{" "}
-                {tr("项一致", "matched")}
-              </span>
-            ) : activeProfile ? (
-              <button
-                type="button"
-                className="lt-guard-summary clickable"
-                onClick={() => handleUpdateSettings({ ...settings, watchdog_enabled: true })}
-                title={tr("点击开启后台防篡改监控", "Click to enable live guard")}
-              >
-                {tr("后台监控已暂停", "Guard paused")}
+                {tr(`已暂停 · 剩 ${snoozeMins} 分钟`, `Paused · ${snoozeMins}m left`)}
               </button>
             ) : (
-              <span className="lt-guard-summary">{tr("未开启防篡改", "Guard off")}</span>
+              <span className="lt-guard-summary">
+                {tr("保护中", "Guarding")}
+                {abnormalCount === 0 && tr(` · ${latchedRuleCount} 项一致`, ` · ${latchedRuleCount} matched`)}
+              </span>
+            )}
+
+            {abnormalCount > 0 && (
+              <button
+                type="button"
+                className="lt-guard-summary clickable alert"
+                onClick={() => workspaceRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
+                title={tr("查看与配置不同的默认应用", "Show defaults that differ from the profile")}
+              >
+                <span className="das-tabular">{abnormalCount}</span>{" "}
+                {tr("项不一致", "differ")}
+              </button>
             )}
           </div>
 
@@ -1000,23 +1020,23 @@ export default function App() {
       <main ref={workspaceRef} className="lt-workspace">
         <div className="lt-canvas">
           <InterceptionStage
+            key={activeProfile?.id ?? ""}
             activeProfile={activeProfile}
-            loading={loadingAssoc}
+            loading={loadingAssoc || profileLoadFailed}
             associations={associations}
             icons={icons}
             abnormalItems={abnormalItems}
             restoringAll={restoringAll}
             restoringTarget={restoringOne}
-            ucpdReport={ucpdReport}
+            pending={activeDiff?.pending}
+            onRetry={handleConfirmRestoreSelected}
             validAllCount={validAllTargets.length}
             presetBusy={presetBusy}
             onSelectTarget={(t) => setInspectorTarget(t)}
             onRestoreAll={() => setApplyPreviewOpen(true)}
             onRestoreOne={handleRestoreOne}
             onAcceptActual={handleAcceptActual}
-            onAcceptFallback={handleAcceptFallback}
             onOpenMissingWizard={() => setMissingWizardOpen(true)}
-            onDismissUcpdReport={() => setUcpdReport(null)}
             onOpenPreset={handleOpenPreset}
             onOpenCaptureAll={() => openCaptureModal(true)}
           />
@@ -1029,7 +1049,7 @@ export default function App() {
             diffMap={diffMap}
             selectedCat={selectedCat}
             onSelectCat={setSelectedCat}
-            latchFilter={latchFilter}
+            latchFilter={activeDiff ? latchFilter : "all"}
             onLatchFilterChange={setLatchFilter}
             includeAllUser={includeAllUser}
             onToggleIncludeAllUser={setIncludeAllUser}
@@ -1049,11 +1069,11 @@ export default function App() {
               <FileUp size={22} />
             </div>
             <div className="lt-drop-title">
-              {dragPaths.some((p) => p.toLowerCase().endsWith(".exe"))
-                ? tr("松开添加便携软件", "Drop to register portable app")
-                : tr("松开查看默认软件", "Drop to inspect default app")}
+              {dragPaths.find((p) => p.trim())?.toLowerCase().endsWith(".exe")
+                ? tr("松开以填写程序路径", "Drop to fill in the app path")
+                : tr("松开查看默认应用", "Drop to view the default app")}
             </div>
-            <div className="lt-drop-sub">{tr("支持任意文件或 .exe 程序", "Supports any file or .exe")}</div>
+            <div className="lt-drop-sub">{tr("一次处理一个文件", "Only the first file will be used")}</div>
           </div>
         </div>
       )}
@@ -1065,6 +1085,8 @@ export default function App() {
         diff={inspectorTarget ? diffMap.get(inspectorTarget) ?? null : null}
         activeProfile={activeProfile}
         stateVersion={stateVersion}
+        restoring={restoringOne !== null && restoringOne === inspectorTarget}
+        onRestoreOne={handleRestoreOne}
         onClose={() => setInspectorTarget(null)}
         onChanged={syncFromSystem}
         onOpenPortableRegister={(ext) => {
@@ -1103,6 +1125,7 @@ export default function App() {
       {/* HKCU Stale Open-With Cleanup Sheet */}
       <CleanupSheet
         open={cleanupOpen}
+        stateVersion={stateVersion}
         onClose={() => setCleanupOpen(false)}
         onCleaned={syncFromSystem}
       />
@@ -1110,6 +1133,7 @@ export default function App() {
       {/* Selective Restore Dry-Run Preview Modal */}
       {activeProfile && (
         <ApplyPreviewModal
+          key={activeProfile.id}
           open={applyPreviewOpen}
           profileName={activeProfile.name}
           items={abnormalItems}
@@ -1123,7 +1147,7 @@ export default function App() {
       <MissingAppsModal
         open={missingWizardOpen}
         profile={activeProfile}
-        missingItems={abnormalItems.filter((i) => i.status === "target_missing")}
+        missingItems={missingItems}
         onClose={() => setMissingWizardOpen(false)}
         onUpdated={syncFromSystem}
       />
@@ -1133,8 +1157,7 @@ export default function App() {
         open={batchOpen}
         initialCategory={selectedCat === "all" ? "documents" : selectedCat}
         associations={associations}
-        activeProfileId={activeProfile?.id ?? null}
-        hasActiveProfile={Boolean(activeProfile)}
+        activeProfile={activeProfile}
         stateVersion={stateVersion}
         onClose={() => setBatchOpen(false)}
         onApplied={syncFromSystem}
@@ -1142,6 +1165,7 @@ export default function App() {
 
       <RecordsSheet
         open={recordsOpen}
+        guardedProfile={settings.watchdog_enabled && snoozeSecs === 0 ? activeProfile : null}
         stateVersion={stateVersion}
         onClose={() => setRecordsOpen(false)}
         onRollbackDone={syncFromSystem}
@@ -1151,7 +1175,7 @@ export default function App() {
         open={portableOpen}
         prefillExtension={portablePrefillExt}
         prefillExePath={portablePrefillExe}
-        hasActiveProfile={Boolean(activeProfile)}
+        activeProfileId={activeProfile?.id ?? null}
         onClose={() => setPortableOpen(false)}
         onConsumedPrefill={() => {
           setPortablePrefillExt(null);
@@ -1182,8 +1206,8 @@ export default function App() {
         onClose={() => setCaptureOpen(false)}
         title={
           activeProfile
-            ? tr("保存或更新我的配置", "Save or Update Profile")
-            : tr("保存当前默认应用为配置", "Save Current Defaults")
+            ? tr("将当前打开方式存入配置", "Save current defaults to a profile")
+            : tr("将当前打开方式保存为配置", "Save current defaults as a profile")
         }
         footer={
           <>
@@ -1197,9 +1221,9 @@ export default function App() {
               onClick={handleCaptureSubmit}
             >
               {captureMode === "update" && activeProfile
-                ? tr(`合并更新 ${captureScopeCount} 项`, `Update ${captureScopeCount} rules`)
+                ? tr(`更新配置 (${captureScopeCount})`, `Update ${captureScopeCount} rules`)
                 : captureSetActive
-                ? tr(`保存并开始保护 (${captureScopeCount})`, `Save & guard (${captureScopeCount})`)
+                ? tr(`保存并启用 (${captureScopeCount})`, `Save & activate (${captureScopeCount})`)
                 : tr(`另存配置 (${captureScopeCount})`, `Save profile (${captureScopeCount})`)}
             </Button>
           </>
@@ -1213,7 +1237,7 @@ export default function App() {
               ariaLabel={tr("保存方式", "Action")}
               onChange={setCaptureMode}
               options={[
-                { value: "update", label: tr(`更新「${activeProfile.name}」`, `Update "${activeProfile.name}"`) },
+                { value: "update", label: tr("更新当前配置", "Update active profile") },
                 { value: "new", label: tr("另存为新配置", "Save as new") },
               ]}
             />
@@ -1221,12 +1245,12 @@ export default function App() {
         )}
 
         <div className="das-field">
-          <span className="das-field-label">{tr("包含范围", "Scope")}</span>
+          <span className="das-field-label">{tr("保存范围", "Scope")}</span>
           {selectedCat === "all" ? (
             <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
-              {tr("当前已设置的 ", "Currently assigned ")}
+              {tr("已读取的 ", "All ")}
               <strong className="das-tabular">{validAllTargets.length}</strong>{" "}
-              {tr("项默认应用", "default apps")}
+              {tr("项默认应用", "detected defaults")}
             </div>
           ) : (
             <SegmentedControl<"all" | "category">
@@ -1234,7 +1258,7 @@ export default function App() {
               ariaLabel={tr("保存范围", "Scope")}
               onChange={setCaptureScope}
               options={[
-                { value: "all", label: tr("全部常用", "All common"), count: validAllTargets.length },
+                { value: "all", label: tr("全部格式", "All scanned formats"), count: validAllTargets.length },
                 {
                   value: "category",
                   label: tr(`仅${categoryLabel(selectedCat)}`, `${categoryLabel(selectedCat)} only`),
@@ -1245,11 +1269,14 @@ export default function App() {
           )}
         </div>
 
+        {(search.trim() || latchFilter !== "all") && (
+          <div className="lt-review-note">{tr("搜索和列表筛选不影响保存范围。", "Search and list filters do not limit what gets saved.")}</div>
+        )}
         {captureMode === "update" && activeProfile ? (
           <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
             {tr(
-              `仅更新所选范围至「${activeProfile.name}」，其余规则不变。`,
-              `Updates selected scope in "${activeProfile.name}". Other rules stay intact.`
+              `用 Windows 当前的默认应用更新「${activeProfile.name}」，保留已有的保护方式。`,
+              `Update “${activeProfile.name}” from Windows defaults. Existing protection modes stay unchanged.`
             )}
           </div>
         ) : (
@@ -1316,7 +1343,7 @@ export default function App() {
               disabled={!chosenPresetCount}
               onClick={() => handleSavePreset(true)}
             >
-              {tr(`保存并开始保护 (${chosenPresetCount})`, `Save & guard (${chosenPresetCount})`)}
+              {tr(`保存并启用 (${chosenPresetCount})`, `Save & activate (${chosenPresetCount})`)}
             </Button>
           </>
         }
@@ -1340,8 +1367,8 @@ export default function App() {
         />
         <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
           {tr(
-            `${PRESET_TEMPLATES[presetKey].description} · 仅保存规则，不改动现有默认`,
-            "Matches installed apps on this PC · Saves rules only, does not change current defaults"
+            "保存后，Windows 默认应用保持不变。新配置的保护方式为「仅提醒」。",
+            "Save the checked defaults as notify-only rules. Windows defaults stay unchanged."
           )}
         </div>
         {presetPreview.length === 0 ? (
@@ -1437,8 +1464,8 @@ export default function App() {
       >
         <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>
           {tr(
-            `删除「${activeProfile?.name ?? ""}」？不影响系统当前默认软件。`,
-            `Delete "${activeProfile?.name ?? ""}"? System defaults will not be changed.`
+            `删除「${activeProfile?.name ?? ""}」并停用它的所有保护规则？Windows 默认应用保持不变。`,
+            `Delete “${activeProfile?.name ?? ""}” and stop using its rules? Windows defaults will stay unchanged.`
           )}
         </div>
       </Modal>

@@ -121,7 +121,7 @@ export function buildPresetProfile(
     schema_version: 1,
     id: `${presetKey}-${crypto.randomUUID()}`,
     name,
-    description: `${tpl.description}默认仅在被修改时提醒。`,
+    description: `${tpl.description}。默认应用与配置不同时仅提醒。`,
     created_at: now,
     updated_at: now,
     rules,
