@@ -10,23 +10,28 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-156a4d?style=flat-square" alt="GPLv3" /></a>
   </p>
   <p>
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/Latch_0.6.0_x64-setup.exe"><strong>Download the Windows installer</strong></a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/Latch-v0.6.0-x64-portable.exe">Portable EXE</a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/Latch_0.6.0_x64_en-US.msi">MSI</a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/tag/v0.6.0">What’s new in v0.6.0</a>
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/Latch_0.7.0_x64-setup.exe"><strong>Download the Windows installer</strong></a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/Latch-v0.7.0-x64-portable.exe">Portable EXE</a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/Latch_0.7.0_x64_en-US.msi">MSI</a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/tag/v0.7.0">What’s new in v0.7.0</a>
   </p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/defaults-dark-en.png" />
-    <img src="docs/screenshots/defaults-light-en.png" width="960" alt="Compare the current Windows apps for MP4, PNG and PPTX with the apps saved in a profile" />
+    <img src="docs/screenshots/defaults-light-en.png" width="960" alt="Compare defaults by app and restore DOCX and PPTX together from the WPS Office group" />
   </picture>
   <p><sub>Screenshots use sample data. The apps you see depend on what is installed.</sub></p>
 </div>
 
-## Start with the defaults you want
+## Get started
 
-1. **Already opening in the wrong app?** Drop a file onto Latch, or search for an extension such as `.docx` or `.mp4`. Click the format to choose an app. You can also change several formats by app or category.
-2. **Happy with your defaults?** Choose **Save defaults** and select the formats to keep. **Presets** offers Daily Office, Developer, and Media & Reading based on the apps on your PC. Saving a preset creates notification rules and leaves Windows defaults alone.
-3. **Choose what should happen next time.** Activate your profile and check **Settings → Protection & alerts → Background protection**. Each format can notify you, automatically switch back, or just log changes. Start with notifications if you want to review each change.
+- **Your defaults changed before you saved a profile.** Choose **Check defaults**. Review the available apps on your PC, select the formats you want to manage, then choose **Save & activate**. Your new profile starts in notification mode. You get a separate review before Latch changes any Windows defaults.
+- **Your defaults are already right.** Choose **Save defaults** and select the formats to keep. **Presets** also offers Daily Office, Developer, and Media & Reading.
+- **You want to change one format.** Drop a file into Latch or search for an extension such as `.docx` or `.mp4`. Click the format to choose an app. Click an app name or **Batch** to handle several formats at once.
+
+<p align="center">
+  <img src="docs/screenshots/check-light-en.png" width="648" alt="Default app check with DOCX and MP4 selected and PPTX left unchecked" /><br />
+  <sub>Suggestions depend on installed apps. A difference alone cannot tell you whether another program changed your defaults.</sub>
+</p>
 
 ## Which action should I use?
 
@@ -34,21 +39,25 @@ Suppose your profile says **PotPlayer** for `.mp4` files, but Windows now opens 
 
 | What you want | Action | What changes |
 | --- | --- | --- |
-| Go back to PotPlayer | **Use saved app** | Windows uses your saved choice for `.mp4`. The profile stays the same. |
-| Keep QQ Music from now on | **Save current to profile** | Latch saves QQ Music in your profile. Windows stays as it is. |
-| Fix several defaults | **Apply profile…** in the main window | Review the differences and select the formats you want to change. |
-| Go back to a specific point in time | **History → Snapshots → Compare & restore…** | Pick a dated backup and restore selected formats. Your profile stays the same. |
+| Go back to PotPlayer | **Use saved app** | Windows uses the saved app. Your profile stays the same. |
+| Keep QQ Music from now on | **Save current to profile** | Latch saves QQ Music in the profile. Windows stays as it is. |
+| Try a different player temporarily | Open `.mp4` → **Pause protection for .mp4 for 15 min**, then switch apps | The original rule stays in your profile. Other formats remain protected. |
+| Fix a group of defaults | Search or filter, then choose **Apply profile…** or **Apply to group…** | Only eligible differences within that selection are preselected. Review them before applying. |
+| Undo the last change | Press **Ctrl+Z** in the main window or choose **History → Undo last change…** | Review the latest backup and confirm which formats to restore. |
+| Return to an earlier state | In **History → Snapshots**, search by format, choose a date and click **Compare & restore…** | Only checked formats are restored. Your profile stays the same. |
 
 <p align="center"><img src="docs/screenshots/restore-light-en.png" width="560" alt="Only MP4 is selected for restoration. PNG needs review." /></p>
 
-If some changes are still pending, open **Pending**. You can retry failed items, choose a replacement for a missing app, or finish a change in Windows Settings. Return to Latch to check the result. Latch leaves Windows protection in place.
+> When a pause ends, Latch checks that format against its saved rule. An auto-restore rule may switch the app back. Switching profiles or quitting Latch clears individual pauses.
 
-> Check your auto-restore rules before restoring a backup. If a rule conflicts with the backup, it may switch the app back again. Pause protection first if needed.
+Open **Pending** to retry failed changes or choose a replacement for a missing app. If Windows requires confirmation, follow the prompts in Windows Settings, then return to Latch to check the result.
 
-## Two more changes in v0.6.0
+## Background protection and history
 
-- **Undo cleanup.** Go to **History → Cleanup** and choose **Undo cleanup**. Latch restores removed *Open with* entries for the current user and skips entries that already exist. This does not reinstall apps. Older summary-only records lack the original data needed to undo a cleanup.
-- **Inspect a change.** In **History → Log**, filter by app or format and expand **Evidence**. Check when and how the change was detected and which program was in use. A matching process name or recent file modification alone cannot tell you who changed a default.
+- Enable **Background protection** in **Settings → Protection & alerts**. Each format can notify you, switch back automatically or just log changes. When started at sign-in, Latch goes straight to the tray and loads the main window when you open it.
+- Quick alerts let you restore the saved app or update your profile. To register a portable app, open the profile menu in the upper left, choose **Portable apps** under **More**, or drop an `.exe` onto Latch.
+- Under **History → Log**, filter by format or expand **View by app**. **Evidence** shows when a change was detected and what Latch observed. It cannot identify who made the change.
+- Choose **History → Cleanup → Undo cleanup** to put back removed *Open with* entries. Existing entries are skipped. Summary-only backups from older versions lack the data needed to undo a cleanup.
 
 <details>
 <summary>See an example from the change log</summary>
@@ -59,12 +68,12 @@ If some changes are still pending, open **Pending**. You can retry failed items,
 
 ## Download and upgrade
 
-For Windows 10 and 11 on x64. The [EXE installer](https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/Latch_0.6.0_x64-setup.exe) installs for the current user. You can also run the [portable EXE](https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/Latch-v0.6.0-x64-portable.exe) directly or download the [MSI](https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/Latch_0.6.0_x64_en-US.msi) for Windows Installer. Quit Latch from the system tray before upgrading. If you use the portable edition, replace the executable and keep your `data` folder.
+For Windows 10 and 11 on x64. The [EXE installer](https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/Latch_0.7.0_x64-setup.exe) installs for the current user. You can also run the [portable EXE](https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/Latch-v0.7.0-x64-portable.exe) directly or download the [MSI](https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/Latch_0.7.0_x64_en-US.msi) for Windows Installer. Quit Latch from the system tray before upgrading. If you use the portable edition, replace the executable and keep your `data` folder.
 
-This release is unsigned. Download it from [GitHub Releases](https://github.com/DrFanghaiz/latch/releases/latest). To check your download, run this command in PowerShell from the download folder and compare the result with the matching line in [SHA256SUMS.txt](https://github.com/DrFanghaiz/latch/releases/download/v0.6.0/SHA256SUMS.txt).
+This release is unsigned. Download it from [GitHub Releases](https://github.com/DrFanghaiz/latch/releases/latest). To check your download, run this command in PowerShell from the download folder and compare the result with the matching line in [SHA256SUMS.txt](https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/SHA256SUMS.txt).
 
 ```powershell
-Get-FileHash .\Latch_0.6.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Latch_0.7.0_x64-setup.exe -Algorithm SHA256
 ```
 
 ### Where does Latch store my data?

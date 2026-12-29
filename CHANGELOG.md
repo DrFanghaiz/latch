@@ -4,6 +4,25 @@ All notable changes to **Latch** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0](https://github.com/DrFanghaiz/latch/releases/tag/v0.7.0) - 2026-12-29
+
+### 新增
+
+- 默认应用体检会显示本机可用的应用。勾选格式后可新建仅提醒配置，修改 Windows 默认应用前单独确认。
+- 差异按当前应用分组。可只处理一组，也可按搜索结果、类别或是否加入配置筛选。
+- 主界面按 `Ctrl+Z`，或在历史中选择「撤销上次修改…」，先核对最近一次备份，再还原所选格式。
+- 可单独暂停某个格式的保护 15 分钟。暂停期间在格式详情里更换默认应用，会保留原有配置。
+
+### 改进与修复
+
+- 登录启动时直接进入托盘。修复关闭窗口即退出的偏好导致后台启动自行退出的问题。
+- 右下角提醒优先使用 Windows 原生窗口。修复关闭主窗口后预览提醒可能残留的问题。
+- 恢复预览只预选当前范围内可处理的差异。重新核对时不扩大勾选范围。
+- 列表与配置核对共用本次扫描结果，按需查询 Windows 设置入口。历史备份每页显示 20 份，支持按格式搜索和展开详情。
+- 配置菜单合并了批量保护和导出选项。便携软件移至配置菜单的「更多」，日志中的应用统计默认折叠。
+
+[与 v0.6.0 比较](https://github.com/DrFanghaiz/latch/compare/v0.6.0...v0.7.0) · [架构与验证记录](docs/HEALTH_CHECK.md)
+
 ## [0.6.0](https://github.com/DrFanghaiz/latch/releases/tag/v0.6.0) - 2026-12-26
 
 ### 新增
