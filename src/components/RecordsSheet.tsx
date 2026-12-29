@@ -6,17 +6,22 @@ import {
   History,
   RefreshCw,
   RotateCcw,
+  Search,
   Trash2,
+  Undo2,
+  X,
 } from "lucide-react";
 import { api } from "../api";
 import { AuditEvidence } from "./AuditEvidence";
 import { HistoryRestoreModal, type HistorySource } from "./HistoryRestoreModal";
 import { useI18n } from "../i18n";
-import type { AssocProfile, AuditEvent, CleanupBackupMeta, SnapshotMeta } from "../types";
+import type { AssocProfile, AuditEvent, CleanupBackupMeta, SnapshotEntryPreview, SnapshotMeta, SnapshotPage } from "../types";
 import { Button, ConfirmPopover, SegmentedControl, Sheet, toast } from "./ui";
+import "./RecordsSheet.css";
 
 interface RecordsSheetProps {
   open: boolean;
+  undoLatest?: boolean;
   guardedProfile: AssocProfile | null;
   stateVersion: number;
   onClose: () => void;
@@ -79,6 +84,7 @@ function AuditKind({ kind }: { kind: string }) {
 
 export function RecordsSheet({
   open,
+  undoLatest = false,
   guardedProfile,
   stateVersion,
   onClose,
@@ -86,43 +92,107 @@ export function RecordsSheet({
 }: RecordsSheetProps) {
   const { tr } = useI18n();
   const [tab, setTab] = useState<RecordTab>("snapshots");
-  const [snapshots, setSnapshots] = useState<SnapshotMeta[]>([]);
+  const [snapshots, setSnapshots] = useState<SnapshotPage | null>(null);
+  const [format, setFormat] = useState("");
+  const [page, setPage] = useState(0);
+  const [expandedPath, setExpandedPath] = useState<string | null>(null);
+  const [detail, setDetail] = useState<SnapshotEntryPreview[] | null>(null);
+  const [detailError, setDetailError] = useState("");
+  const [reload, setReload] = useState(0);
+  const [loadError, setLoadError] = useState("");
+  const undoPending = useRef(false);
+  const toolbar = useRef<HTMLDivElement>(null);
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [loading, setLoading] = useState(false);
   const [source, setSource] = useState<HistorySource | null>(null);
   const [cleanups, setCleanups] = useState<CleanupBackupMeta[]>([]);
   const [filterTarget, setFilterTarget] = useState<string | null>(null);
-  const [expandedSnapId, setExpandedSnapId] = useState<string | null>(null);
   const [filterApp, setFilterApp] = useState<string | null>(null);
+  const [showStats, setShowStats] = useState(false);
   const [showAllCulprits, setShowAllCulprits] = useState(false);
 
-  const request = useRef(0);
-  const [loadErrors, setLoadErrors] = useState<Partial<Record<RecordTab, string>>>({});
-  const loadAll = async () => {
-    const id = ++request.current;
-    setLoading(true);
-    const [snaps, logs, cleanup] = await Promise.allSettled([
-      api.listSnapshots(),
-      api.getAuditLog(),
-      tab === "cleanup" ? api.listCleanupHistory() : null,
-    ]);
-    if (request.current !== id) return;
-    const errors: Partial<Record<RecordTab, string>> = {};
-    if (snaps.status === "rejected") errors.snapshots = String(snaps.reason);
-    if (logs.status === "rejected") errors.audit = String(logs.reason);
-    setSnapshots(snaps.status === "fulfilled" ? snaps.value : []);
-    setAudit(logs.status === "fulfilled" ? logs.value : []);
-    if (cleanup.status === "rejected") errors.cleanup = String(cleanup.reason);
-    else if (cleanup.value) setCleanups(cleanup.value);
-    setLoadErrors(errors);
-    setLoading(false);
+  const query = format.trim();
+  const openSnapshot = (snap: SnapshotMeta) => setSource({
+    kind: "snapshot", path: snap.path, time: formatLocalTime(snap.created_at),
+    targets: query ? snap.entries.map((entry) => entry.target) : undefined,
+  });
+  const searchSnapshots = (value: string) => {
+    undoPending.current = false;
+    setFormat(value);
+    if (value.trim() !== query) {
+      setSnapshots(null);
+      setPage(0);
+    }
   };
 
   useEffect(() => {
-    if (open) void loadAll();
-    else setSource(null);
-    return () => { request.current += 1; };
-  }, [open, stateVersion, tab === "cleanup"]);
+    undoPending.current = open && undoLatest;
+    if (!open) {
+      setSource(null);
+      setLoadError("");
+      setSnapshots(null);
+      setCleanups([]);
+      setAudit([]);
+      setShowStats(false);
+      setShowAllCulprits(false);
+      setTab("snapshots");
+      setFormat("");
+      setPage(0);
+    }
+  }, [open, undoLatest]);
+
+  useEffect(() => {
+    setExpandedPath(null);
+    toolbar.current?.parentElement?.scrollTo(0, 0);
+  }, [tab, query, page, open]);
+
+  // Load only the selected tab. Each new search invalidates the previous response.
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    setLoading(true);
+    setLoadError("");
+    const load = async () => {
+      try {
+        if (tab === "snapshots") {
+          const result = await api.listSnapshots(query, page);
+          if (!live) return;
+          setSnapshots(result);
+          if (undoPending.current) {
+            undoPending.current = false;
+            if (!query && !result.page && !result.unreadable && result.items[0]?.entry_count) {
+              openSnapshot(result.items[0]);
+            }
+          }
+        } else if (tab === "cleanup") {
+          const rows = await api.listCleanupHistory();
+          if (live) setCleanups(rows);
+        } else {
+          const rows = await api.getAuditLog();
+          if (live) setAudit(rows);
+        }
+      } catch (err) {
+        if (live) setLoadError(String(err));
+      } finally {
+        if (live) setLoading(false);
+      }
+    };
+    const timer = window.setTimeout(load, tab === "snapshots" && query ? 170 : 0);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [open, tab, query, page, reload, stateVersion]);
+
+  useEffect(() => {
+    setDetail(null);
+    setDetailError("");
+    if (!expandedPath) return;
+    let live = true;
+    api.snapshotEntries(expandedPath).then((rows) => {
+      if (live) setDetail(rows);
+    }).catch((err) => {
+      if (live) setDetailError(String(err));
+    });
+    return () => { live = false; };
+  }, [expandedPath, stateVersion, reload]);
 
   const { culpritStats, totalTamperEvents, totalAutoRestored } = useMemo(() => {
     const map = new Map<string, CulpritStat>();
@@ -193,12 +263,26 @@ export function RecordsSheet({
 
   const maxCulpritCount = culpritStats[0]?.count ?? 1;
   const visibleCulprits = showAllCulprits ? culpritStats : culpritStats.slice(0, 4);
+  const latest = snapshots && !query && snapshots.page === 0 && snapshots.unreadable === 0
+    ? snapshots.items[0] : undefined;
 
   return (
     <Sheet
       open={open}
       wide
       onClose={onClose}
+      footer={tab === "snapshots" && !loadError && snapshots && snapshots.page_count > 1 && (
+        <div className="lt-history-pages">
+          <span className="das-tabular">
+            {tr(`共 ${snapshots.total} 份备份`, `${snapshots.total} backups`)}
+          </span>
+          <Button size="sm" disabled={loading || snapshots.page === 0}
+            onClick={() => setPage(snapshots.page - 1)}>{tr("上一页", "Previous")}</Button>
+          <span className="das-tabular" aria-live="polite">{snapshots.page + 1} / {snapshots.page_count}</span>
+          <Button size="sm" disabled={loading || snapshots.page + 1 >= snapshots.page_count}
+            onClick={() => setPage(snapshots.page + 1)}>{tr("下一页", "Next")}</Button>
+        </div>
+      )}
       title={
         <>
           <History size={16} color="var(--text-secondary)" />
@@ -207,16 +291,17 @@ export function RecordsSheet({
       }
     >
       <div
+        ref={toolbar}
         className="lt-record-toolbar"
       >
         <SegmentedControl<RecordTab>
           value={tab}
           ariaLabel={tr("记录分类", "Record tabs")}
-          onChange={setTab}
+          onChange={(next) => { undoPending.current = false; setTab(next); }}
           options={[
-            { value: "snapshots", label: tr("历史备份", "Snapshots"), count: snapshots.length },
-            { value: "cleanup", label: tr("清理备份", "Cleanup") },
-            { value: "audit", label: tr("变更日志", "Log"), count: audit.length },
+            { value: "snapshots", label: tr("历史备份", "Snapshots"), count: tab === "snapshots" ? snapshots?.total : undefined },
+            { value: "cleanup", label: tr("清理备份", "Cleanup"), count: tab === "cleanup" ? cleanups.length : undefined },
+            { value: "audit", label: tr("变更日志", "Log"), count: tab === "audit" ? audit.length : undefined },
           ]}
         />
         <div style={{ display: "flex", gap: 6 }}>
@@ -234,17 +319,46 @@ export function RecordsSheet({
             size="sm"
             variant="secondary"
             icon={<RefreshCw size={13} className={loading ? "das-spin" : ""} />}
-            onClick={loadAll}
+            onClick={() => setReload((n) => n + 1)}
             title={tr("刷新", "Refresh")}
             aria-label={tr("刷新", "Refresh")}
           />
         </div>
       </div>
 
-      {loadErrors[tab] ? (
+      {tab === "snapshots" && (
+        <div className="lt-backup-tools">
+          <div className="das-search">
+            <Search className="das-search-icon" size={14} />
+            <input
+              className="das-search-input"
+              aria-label={tr("按格式查找备份", "Find backups by format")}
+              placeholder={tr("按格式查找，如 .pdf", "Find a format, e.g. .pdf")}
+              value={format} spellCheck={false}
+              onChange={(e) => searchSnapshots(e.target.value)}
+            />
+            {format && (
+              <button type="button" className="das-search-clear"
+                aria-label={tr("清空格式", "Clear format")}
+                onClick={() => searchSnapshots("")}>
+                <X size={13} />
+              </button>
+            )}
+          </div>
+          {latest && latest.entry_count > 0 && !loadError && (
+            <Button size="sm" variant="soft" disabled={loading} icon={<Undo2 size={14} />}
+              onClick={() => openSnapshot(latest)}
+              title={tr(`先核对 ${formatLocalTime(latest.created_at)} 的备份`, `Review the ${formatLocalTime(latest.created_at)} backup first`)}>
+              {tr("撤销上次修改…", "Undo last change…")}
+            </Button>
+          )}
+          {query && <span>{tr("仅核对所查格式", "Review this format only")}</span>}
+        </div>
+      )}
+      {loadError ? (
         <div className="das-card das-empty" role="alert">
           <div className="das-empty-title">{tr("读取失败，请刷新重试", "Could not load records. Refresh to retry.")}</div>
-          <div className="das-empty-desc">{loadErrors[tab]}</div>
+          <div className="das-empty-desc">{loadError}</div>
         </div>
       ) : tab === "cleanup" ? (
         <div className="das-card">
@@ -272,95 +386,95 @@ export function RecordsSheet({
           ))}
         </div>
       ) : tab === "snapshots" ? (
-        snapshots.length === 0 ? (
-          <div className="das-card">
-            <div className="das-empty">
-              <div className="das-empty-icon">
-                <History size={18} />
-              </div>
-              <div className="das-empty-title">{tr("暂无默认应用备份", "No default app backups")}</div>
-              <div className="das-empty-desc">
-                {tr("在 Latch 中更改默认应用后，可在这里找回更改前的打开方式。", "Find previous defaults here after changing them in Latch.")}
-              </div>
+        <>
+          {!!snapshots?.unreadable && (
+            <div className="lt-review-message" role="status">
+              {tr(`有 ${snapshots.unreadable} 份备份无法读取，请按时间核对其他备份。`,
+                `${snapshots.unreadable} backups could not be read. Check the dates before restoring.`)}
             </div>
-          </div>
-        ) : (
-          <div className="das-card">
-            {snapshots.map((snap) => {
-              const entries = snap.entries ?? [];
-              const expanded = expandedSnapId === snap.id;
-              const visibleEntries = expanded ? entries : entries.slice(0, 4);
-              return (
-                <div key={snap.id} className="lt-sheet-row">
-                  <div className="das-app-info" style={{ gap: 4, flex: 1 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <span className="das-app-name" title={snap.source_profile_name}>{snap.source_profile_name}</span>
-                      <span
-                        className="das-mono das-tabular"
-                        style={{ fontSize: 11.5, color: "var(--text-muted)", flexShrink: 0 }}
-                      >
-                        {formatLocalTime(snap.created_at)}
-                      </span>
-                    </div>
-                    <span className="das-app-sub">{snap.reason === `Pre-apply backup for profile '${snap.source_profile_name}'`
-                      ? tr("按此配置更改之前的默认应用", "Defaults before applying this profile") : snap.reason}</span>
-                    {visibleEntries.length > 0 && (
+          )}
+          {!snapshots?.items.length ? (
+            <div className="das-card das-empty">
+              <div className="das-empty-title">{loading || !snapshots ? tr("正在读取…", "Loading…")
+                : query ? tr("没有这个格式的备份", "No backups for this format")
+                : tr("暂无默认应用备份", "No default app backups")}</div>
+              {!loading && snapshots && <div className="das-empty-desc">
+                {query ? tr("输入完整后缀或协议，如 .docx 或 https。", "Enter an extension or protocol such as .docx or https.")
+                  : tr("在 Latch 中更改默认应用后，可在这里找回更改前的打开方式。", "Find previous defaults here after changing them in Latch.")}
+              </div>}
+            </div>
+          ) : (
+            <div className="das-card lt-backup-list" aria-busy={loading}>
+              {snapshots.items.map((snap) => {
+                const expanded = expandedPath === snap.path;
+                const visibleEntries = expanded && detail ? detail : snap.entries;
+                const time = formatLocalTime(snap.created_at);
+                const reason = snap.reason === `Pre-apply backup for profile '${snap.source_profile_name}'`
+                  ? tr("按此配置更改之前的默认应用", "Defaults before applying this profile") : snap.reason;
+                return (
+                  <div key={snap.path} className="lt-sheet-row">
+                    <div className="das-app-info">
+                      <div className="lt-backup-title">
+                        <span className="das-app-name" title={snap.source_profile_name}>{snap.source_profile_name}</span>
+                        <span className="das-mono das-tabular">{time}</span>
+                      </div>
+                      <span className="das-app-sub" title={reason}>{reason}</span>
                       <div className="lt-snap-chips">
-                        {visibleEntries.map((e) => (
-                          <span key={e.target} className="lt-snap-chip">
-                            <span className="lt-snap-chip-ext">{e.target}</span>
-                            <span>{e.display_name ?? e.prog_id ?? tr("未设置", "Not set")}</span>
-                          </span>
-                        ))}
-                        {entries.length > 4 && (
-                          <button
-                            type="button"
-                            className="lt-link-toggle"
-                            style={{ color: "var(--accent-text)", fontSize: 11.5 }}
-                            onClick={() => setExpandedSnapId(expanded ? null : snap.id)}
-                          >
-                            {expanded ? (
-                              <>
-                                {tr("收起", "Show less")} <ChevronUp size={12} />
-                              </>
-                            ) : (
-                              <>
-                                {tr(`其余 ${entries.length - 4} 项`, `${entries.length - 4} more`)} <ChevronDown size={12} />
-                              </>
-                            )}
+                        {visibleEntries.map((entry) => {
+                          const app = entry.display_name ?? entry.prog_id ?? tr("未设置", "Not set");
+                          return (
+                            <span key={entry.target} className="lt-snap-chip" title={`${entry.target} · ${app}`}>
+                              <span className="lt-snap-chip-ext">{entry.target}</span>
+                              <span>{app}</span>
+                            </span>
+                          );
+                        })}
+                        {!query && snap.entry_count > snap.entries.length && (
+                          <button type="button" className="lt-link-toggle" aria-expanded={expanded}
+                            onClick={() => { setDetail(null); setExpandedPath(expanded ? null : snap.path); }}>
+                            {expanded ? <>{tr("收起", "Show less")} <ChevronUp size={12} /></>
+                              : <>{tr(`全部 ${snap.entry_count} 项`, `All ${snap.entry_count}`)} <ChevronDown size={12} /></>}
                           </button>
                         )}
                       </div>
-                    )}
+                      {expanded && !detail && <span className="lt-backup-detail-status" role="status">
+                        {detailError || tr("正在读取…", "Loading…")}
+                      </span>}
+                    </div>
+                    <Button size="sm" variant="secondary" icon={<RotateCcw size={12} />}
+                      disabled={loading || snap.entry_count === 0} onClick={() => openSnapshot(snap)}>
+                      {tr("对比并还原…", "Compare & restore…")}
+                    </Button>
                   </div>
-
-                  <Button
-                    size="sm" variant="secondary" icon={<RotateCcw size={12} />}
-                    disabled={loading || snap.entry_count === 0}
-                    onClick={() => setSource({ kind: "snapshot", path: snap.path, time: formatLocalTime(snap.created_at) })}
-                  >
-                    {tr("对比并还原…", "Compare & restore…")}
-                  </Button>
-                </div>
-              );
-            })}
-          </div>
-        )
+                );
+              })}
+            </div>
+          )}
+        </>
       ) : audit.length === 0 ? (
         <div className="das-card">
           <div className="das-empty">
             <div className="das-empty-icon">
               <History size={18} />
             </div>
-            <div className="das-empty-title">{tr("暂无变更日志", "No changes logged")}</div>
-            <div className="das-empty-desc">
+            <div className="das-empty-title">{loading ? tr("正在读取…", "Loading…") : tr("暂无变更日志", "No changes logged")}</div>
+            {!loading && <div className="das-empty-desc">
               {tr("这里会显示检测到的差异和更改默认应用的记录。", "Detected differences and changes to defaults appear here.")}
-            </div>
+            </div>}
           </div>
         </div>
       ) : (
         <>
           {culpritStats.length > 0 && (
+            <button type="button" className="lt-app-stats-toggle" aria-expanded={showStats}
+              aria-label={tr("按应用查看", "View by app")}
+              onClick={() => setShowStats((shown) => !shown)}>
+              <span>{tr("按应用查看", "View by app")}</span>
+              <span>{tr(`${culpritStats.length} 款应用 · ${totalTamperEvents} 次变更`, `${culpritStats.length} apps · ${totalTamperEvents} changes`)}</span>
+              {showStats ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </button>
+          )}
+          {showStats && culpritStats.length > 0 && (
             <>
               <div className="lt-metric-strip" aria-label={tr("变更摘要统计", "Change summary")}>
                 <div className="lt-metric-cell">
@@ -398,15 +512,6 @@ export function RecordsSheet({
                     <span className="lt-culprit-title">{tr("与配置不一致的应用", "Apps that differed from the profile")}</span>
                     <span className="lt-culprit-summary">{tr("点击筛选", "Click to filter")}</span>
                   </div>
-                  {filterApp && (
-                    <button
-                      type="button"
-                      className="lt-culprit-reset"
-                      onClick={() => setFilterApp(null)}
-                    >
-                      {tr("查看全部", "Show all")}
-                    </button>
-                  )}
                 </div>
 
                 <div className="lt-culprit-list">
@@ -482,6 +587,9 @@ export function RecordsSheet({
                   ? tr(`「${filterApp}」变更时间轴`, `"${filterApp}" timeline`)
                   : tr("变更时间轴", "Timeline")}
               </span>
+              {filterApp && <button type="button" className="lt-culprit-reset" onClick={() => setFilterApp(null)}>
+                {tr("查看全部", "Show all")}
+              </button>}
               {filterTarget && <button type="button" className="lt-culprit-reset" onClick={() => setFilterTarget(null)}>
                 {tr(`${filterTarget} · 查看全部`, `${filterTarget} · Show all`)}
               </button>}

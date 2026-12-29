@@ -1,4 +1,4 @@
-import type { AssocProfile, CategoryAppOption } from "./types";
+import type { AssocProfile, AssocSummary, CategoryAppOption } from "./types";
 
 export type PresetKey = "office" | "developer" | "media";
 
@@ -99,12 +99,57 @@ export function recommend(apps: CategoryAppOption[]) {
   return recommendForPreset(apps, "office");
 }
 
-export function buildPresetProfile(
+export function checkDefaultApps(associations: AssocSummary[], apps: CategoryAppOption[]) {
+  // Daily Office has priority where the three presets overlap.
+  const suggestions = new Map<string, CategoryAppOption>();
+  for (const { key } of PRESET_LIST) {
+    for (const { app, targets } of recommendForPreset(apps, key)) {
+      for (const t of targets) if (!suggestions.has(t)) suggestions.set(t, app);
+    }
+  }
+
+  const groups = new Map<string, {
+    key: string;
+    targets: string[];
+    options: CategoryAppOption[];
+    suggested?: CategoryAppOption;
+    current?: CategoryAppOption;
+    differs: boolean;
+  }>();
+  const unavailable: string[] = [];
+  for (const { target, category } of associations) {
+    const options = apps.filter((app) => app.target_prog_ids[target]);
+    if (!options.length) {
+      unavailable.push(target);
+      continue;
+    }
+    const suggested = suggestions.get(target);
+    // The candidate query includes the live default, even if the main list still shows an old one.
+    const current = options.find((app) => app.already_current_targets.includes(target));
+    // Share a picker only if all formats have exactly the same compatible apps.
+    const key = JSON.stringify([
+      category, current?.app_key, suggested?.app_key,
+      options.map((app) => app.app_key).sort(),
+    ]);
+    const group = groups.get(key);
+    if (group) group.targets.push(target);
+    else groups.set(key, {
+      key, targets: [target], options, current, suggested,
+      differs: Boolean(suggested && suggested !== current),
+    });
+  }
+  return {
+    groups: Array.from(groups.values()).sort((a, b) => Number(b.differs) - Number(a.differs)),
+    unavailable,
+  };
+}
+
+export function buildNotifyProfile(
   groups: ReturnType<typeof recommendForPreset>,
-  presetKey: PresetKey,
-  name: string
+  prefix: PresetKey | "check",
+  name: string,
+  description: string
 ): AssocProfile {
-  const tpl = PRESET_TEMPLATES[presetKey];
   const now = new Date().toISOString();
   const rules: AssocProfile["rules"] = {};
   for (const { app, targets } of groups) {
@@ -119,13 +164,24 @@ export function buildPresetProfile(
   }
   return {
     schema_version: 1,
-    id: `${presetKey}-${crypto.randomUUID()}`,
+    id: `${prefix}-${crypto.randomUUID()}`,
     name,
-    description: `${tpl.description}。默认应用与配置不同时仅提醒。`,
+    description,
     created_at: now,
     updated_at: now,
     rules,
   };
+}
+
+export function buildPresetProfile(
+  groups: ReturnType<typeof recommendForPreset>,
+  presetKey: PresetKey,
+  name: string
+): AssocProfile {
+  return buildNotifyProfile(
+    groups, presetKey, name,
+    `${PRESET_TEMPLATES[presetKey].description}。默认应用与配置不同时仅提醒。`
+  );
 }
 
 export function officeProfile(groups: ReturnType<typeof recommend>, name: string): AssocProfile {

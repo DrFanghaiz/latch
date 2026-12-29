@@ -1,0 +1,81 @@
+.lt-stage-head {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.lt-stage-head .lt-clear-scope {
+  margin-right: auto;
+  color: var(--accent-text);
+}
+
+.lt-stage-actions {
+  margin-left: auto;
+}
+
+.lt-stage-list {
+  max-height: clamp(226px, 38vh, 420px);
+  overflow-y: auto;
+}
+
+.lt-stage-list > * {
+  flex-shrink: 0;
+}
+
+.lt-stage-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 3px 12px 3px 16px;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-hairline);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.lt-stage-group-name,
+.lt-preview-scope > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.lt-stage-group .das-btn {
+  margin-left: auto;
+  color: var(--accent-text);
+}
+
+.lt-stage-ext {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.lt-stage-ext svg {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.lt-preview-scope {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  color: var(--accent-text);
+  background: var(--accent-surface);
+  border-radius: var(--radius-md);
+  font-size: 12.5px;
+}
+
+.lt-preview-scope > :last-child {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.lt-preview-list > .lt-preview-row {
+  flex-shrink: 0;
+}

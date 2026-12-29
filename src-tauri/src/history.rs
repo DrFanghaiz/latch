@@ -5,8 +5,8 @@ use das_core::cleanup::{
 };
 use das_core::env::probe_system_env;
 use das_core::profile::{
-    list_snapshots, preview_snapshot, rollback_selected, BatchApplyReport, SnapshotComparison,
-    SnapshotMeta,
+    preview_snapshot, rollback_selected, snapshot_page, BatchApplyReport, RestoreSnapshot,
+    SnapshotComparison, SnapshotEntryPreview, SnapshotPage,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,11 +32,26 @@ fn backup_path(dir: &Path, path: &str, cleanup: bool) -> Result<PathBuf, String>
 #[tauri::command]
 pub(super) async fn list_all_snapshots(
     state: tauri::State<'_, Arc<AppState>>,
-) -> Result<Vec<SnapshotMeta>, String> {
+    format: String,
+    page: usize,
+) -> Result<SnapshotPage, String> {
     let dir = state.snapshots_dir();
-    tauri::async_runtime::spawn_blocking(move || list_snapshots(&dir))
+    tauri::async_runtime::spawn_blocking(move || snapshot_page(&dir, &format, page))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(super) async fn snapshot_entries(
+    state: tauri::State<'_, Arc<AppState>>,
+    path: String,
+) -> Result<Vec<SnapshotEntryPreview>, String> {
+    let dir = state.snapshots_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        RestoreSnapshot::entries_from_file(&backup_path(&dir, &path, false)?)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

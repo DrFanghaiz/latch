@@ -7,8 +7,8 @@ use crate::assoc::{
     is_prog_id_valid, list_prog_id_candidates_with_ctx, normalize_target,
     resolve_prog_id_display_name, AssocQuerySession, ProgIdMetaCache, RegisteredAppIndex,
 };
-use crate::catalog::{categorize_target, is_likely_ucpd_protected, AssocCategory};
-use crate::deeplink::{DeepLinkIndex, DeepLinkResult};
+use crate::catalog::{categorize_target, is_likely_ucpd_protected, AssocCategory, AssocSummary};
+use crate::deeplink::{DeepLinkIndex, DeepLinkKind, DeepLinkResult};
 use crate::env::SystemEnv;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -246,6 +246,16 @@ pub struct DiffReport {
 }
 
 pub fn diff_profile(profile: &AssocProfile) -> Result<DiffReport, String> {
+    diff_profile_from_scan(profile, &[])
+}
+
+/// Reuse only the current refresh. Never accept a client-supplied or persistent
+/// cache for a restore, guard check, or a rule outside the displayed formats.
+pub fn diff_profile_from_scan(
+    profile: &AssocProfile,
+    rows: &[AssocSummary],
+) -> Result<DiffReport, String> {
+    let scanned: BTreeMap<_, _> = rows.iter().map(|row| (row.target.as_str(), row)).collect();
     let mut items = Vec::with_capacity(profile.rules.len());
     let mut matched_count = 0usize;
     let mut drifted_count = 0usize;
@@ -253,15 +263,19 @@ pub fn diff_profile(profile: &AssocProfile) -> Result<DiffReport, String> {
     let mut unset_count = 0usize;
 
     let session = AssocQuerySession::new()?;
-    let mut deeplink_index = DeepLinkIndex::build();
+    let mut deeplink_index = None;
     let mut meta_cache = ProgIdMetaCache::default();
     let mut reg_index: Option<RegisteredAppIndex> = None;
 
     for (target, rule) in &profile.rules {
-        let actual_prog_id = session.query_current_default(target)?;
-        let actual_display_name = actual_prog_id
-            .as_deref()
-            .map(|pid| meta_cache.display_name(pid));
+        let row = scanned.get(target.as_str());
+        let (actual_prog_id, actual_display_name) = if let Some(row) = row {
+            (row.effective_prog_id.clone(), row.display_name.clone())
+        } else {
+            let id = session.query_current_default(target)?;
+            let name = id.as_deref().map(|pid| meta_cache.display_name(pid));
+            (id, name)
+        };
 
         let is_match = actual_prog_id
             .as_deref()
@@ -281,7 +295,7 @@ pub fn diff_profile(profile: &AssocProfile) -> Result<DiffReport, String> {
                     target,
                     Some(idx),
                     Some(&session),
-                    &mut deeplink_index,
+                    deeplink_index.get_or_insert_with(DeepLinkIndex::build),
                     &mut meta_cache,
                 ) {
                     for c in cands {
@@ -306,12 +320,21 @@ pub fn diff_profile(profile: &AssocProfile) -> Result<DiffReport, String> {
             DiffStatus::Drifted
         };
 
-        let expected_exe = meta_cache.executable(&rule.prog_id);
-        let deeplink = deeplink_index.resolve_with_exe(
-            &rule.prog_id,
-            Some(target),
-            Some(expected_exe.as_deref()),
-        );
+        // Matched dashboard rows have no recovery action. Opening the inspector
+        // fetches the current app-specific URI. CLI and actionable rows keep it here.
+        let deeplink = if is_match && row.is_some() {
+            DeepLinkResult {
+                kind: DeepLinkKind::GenericSettings,
+                uri: "ms-settings:defaultapps".into(),
+            }
+        } else {
+            let expected_exe = meta_cache.executable(&rule.prog_id);
+            deeplink_index.get_or_insert_with(DeepLinkIndex::build).resolve_with_exe(
+                &rule.prog_id,
+                Some(target),
+                Some(expected_exe.as_deref()),
+            )
+        };
 
         items.push(DiffItem {
             target: target.clone(),
@@ -365,6 +388,16 @@ pub struct SnapshotEntryPreview {
     pub display_name: Option<String>,
 }
 
+impl From<(String, SnapshotEntry)> for SnapshotEntryPreview {
+    fn from((target, entry): (String, SnapshotEntry)) -> Self {
+        Self {
+            target,
+            prog_id: entry.prog_id,
+            display_name: entry.display_name,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotMeta {
     pub id: String,
@@ -375,6 +408,15 @@ pub struct SnapshotMeta {
     pub entry_count: usize,
     #[serde(default)]
     pub entries: Vec<SnapshotEntryPreview>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SnapshotPage {
+    pub items: Vec<SnapshotMeta>,
+    pub page: usize,
+    pub page_count: usize,
+    pub total: usize,
+    pub unreadable: usize,
 }
 
 impl RestoreSnapshot {
@@ -393,12 +435,48 @@ impl RestoreSnapshot {
         write_json_atomic(&path, self)?;
         Ok(path)
     }
+
+    pub fn entries_from_file(path: &Path) -> Result<Vec<SnapshotEntryPreview>, String> {
+        Ok(Self::load_from_file(path)?
+            .previous_states
+            .into_iter()
+            .map(SnapshotEntryPreview::from)
+            .collect())
+    }
 }
 
 pub fn list_snapshots(snapshot_dir: &Path) -> Result<Vec<SnapshotMeta>, String> {
+    // The CLI and library still receive complete records.
+    read_snapshot_list(snapshot_dir, "", usize::MAX).map(|(items, _)| items)
+}
+
+pub fn snapshot_page(
+    snapshot_dir: &Path,
+    format: &str,
+    page: usize,
+) -> Result<SnapshotPage, String> {
+    const SIZE: usize = 20;
+    let (items, unreadable) = read_snapshot_list(snapshot_dir, format.trim(), 3)?;
+    let total = items.len();
+    let page_count = total.div_ceil(SIZE);
+    let page = page.min(page_count.saturating_sub(1));
+    Ok(SnapshotPage {
+        items: items.into_iter().skip(page * SIZE).take(SIZE).collect(),
+        page,
+        page_count,
+        total,
+        unreadable,
+    })
+}
+
+fn read_snapshot_list(
+    snapshot_dir: &Path,
+    format: &str,
+    preview_limit: usize,
+) -> Result<(Vec<SnapshotMeta>, usize), String> {
     let entries = match std::fs::read_dir(snapshot_dir) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
         Err(e) => {
             return Err(format!(
                 "无法读取还原点目录 {}：{e}",
@@ -408,6 +486,8 @@ pub fn list_snapshots(snapshot_dir: &Path) -> Result<Vec<SnapshotMeta>, String> 
     };
     let mut metas = Vec::new();
     let mut read_error = None;
+    let mut unreadable = 0;
+    let mut readable = 0;
     for entry in entries {
         let path = entry
             .map_err(|e| format!("无法读取还原点条目：{e}"))?
@@ -423,37 +503,51 @@ pub fn list_snapshots(snapshot_dir: &Path) -> Result<Vec<SnapshotMeta>, String> 
             Ok(snap) => snap,
             Err(e) => {
                 eprintln!("{e}");
+                unreadable += 1;
                 read_error = Some(e);
                 continue;
             }
         };
-        let entries: Vec<SnapshotEntryPreview> = snap
+        readable += 1;
+        let entry_count = snap.previous_states.len();
+        let entries: Vec<_> = snap
             .previous_states
-            .iter()
-            .map(|(target, entry)| SnapshotEntryPreview {
-                target: target.clone(),
-                prog_id: entry.prog_id.clone(),
-                display_name: entry.display_name.clone(),
+            .into_iter()
+            .filter(|(target, _)| {
+                format.is_empty()
+                    || target.eq_ignore_ascii_case(format)
+                    || target
+                        .strip_prefix('.')
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case(format))
             })
+            .take(preview_limit)
+            .map(SnapshotEntryPreview::from)
             .collect();
+        if !format.is_empty() && entries.is_empty() {
+            continue;
+        }
         metas.push(SnapshotMeta {
             id: snap.id,
             path: path.to_string_lossy().to_string(),
             created_at: snap.created_at,
             reason: snap.reason,
             source_profile_name: snap.source_profile_name,
-            entry_count: snap.previous_states.len(),
+            entry_count,
             entries,
         });
     }
-    if metas.is_empty() {
+    if readable == 0 {
         if let Some(e) = read_error {
             return Err(e);
         }
     }
-    // Newest first
-    metas.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-    Ok(metas)
+    // Timestamps in older backups have second precision. IDs also contain milliseconds.
+    metas.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    Ok((metas, unreadable))
 }
 
 #[derive(Debug, Clone)]
@@ -718,6 +812,30 @@ pub fn export_dism_xml(profile: &AssocProfile) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn dashboard_reuses_scanned_rows_and_checks_unlisted_rules() {
+        let mut profile = AssocProfile::new("scan", "Test");
+        for target in [".latch_scan_visible", ".latch_scan_hidden"] {
+            profile.rules.insert(target.into(), AssociationRule {
+                prog_id: "Latch.DisplayOnly".into(),
+                display_name: "Example".into(),
+                executable_hint: None,
+                guard_mode: GuardMode::Notify,
+                notes: None,
+            });
+        }
+        let mut row = crate::catalog::build_summary(".latch_scan_visible").unwrap();
+        row.effective_prog_id = Some("Latch.DisplayOnly".into());
+        row.display_name = Some("Example".into());
+        let report = diff_profile_from_scan(&profile, &[row]).unwrap();
+        assert_eq!(report.matched_count, 1);
+        assert_eq!(report.items.len(), 2);
+        assert_eq!(report.items[0].target, ".latch_scan_hidden");
+        assert_eq!(report.items[0].actual_prog_id, None);
+        assert_eq!(report.items[1].actual_display_name.as_deref(), Some("Example"));
+        assert_eq!(diff_profile(&profile).unwrap().matched_count, 0);
+    }
+
     fn item(target: &str, outcome: ApplyOutcome) -> BatchApplyItem {
         BatchApplyItem {
             target: target.into(),
@@ -808,6 +926,7 @@ mod tests {
         let broken = dir.join("broken.json");
         std::fs::write(&broken, b"{").unwrap();
         assert_eq!(list_snapshots(&dir).unwrap().len(), 1);
+        assert_eq!(snapshot_page(&dir, "", 0).unwrap().unreadable, 1);
         let unchanged = item(
             ".test",
             ApplyOutcome::AlreadyMatched {
@@ -829,6 +948,62 @@ mod tests {
         std::fs::rename(broken, &cleanup).unwrap();
         assert!(list_snapshots(&dir).unwrap().is_empty());
         std::fs::remove_file(cleanup).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn snapshot_pages_filter_before_paging_and_expand_only_when_requested() {
+        let dir = std::env::temp_dir().join(format!(
+            "latch-history-test-{}-{}",
+            std::process::id(),
+            utc_now_compact()
+        ));
+        let mut snapshot = RestoreSnapshot {
+            schema_version: SNAPSHOT_SCHEMA_VERSION,
+            id: String::new(),
+            created_at: "2026-12-29T06:30:00Z".into(),
+            reason: "test".into(),
+            source_profile_name: "test".into(),
+            previous_states: [".a", ".b", ".c", ".docx", "https"]
+                .into_iter()
+                .map(|key| {
+                    (
+                        key.into(),
+                        SnapshotEntry {
+                            intended_prog_id: None,
+                            prog_id: None,
+                            display_name: None,
+                        },
+                    )
+                })
+                .collect(),
+        };
+        for idx in 0..21 {
+            snapshot.id = format!("snapshot-20261229-063000-{idx:03}");
+            snapshot.save_to_dir(&dir).unwrap();
+            snapshot.previous_states.remove(".docx");
+        }
+        let initial = snapshot_page(&dir, "", 0).unwrap();
+        assert_eq!(
+            (initial.total, initial.page_count, initial.items.len()),
+            (21, 2, 20)
+        );
+        assert!(initial.items[0].id.ends_with("020"));
+        assert_eq!(initial.items[0].entries.len(), 3);
+        let last = snapshot_page(&dir, "", 1).unwrap();
+        assert_eq!(last.items.len(), 1);
+        let path = Path::new(&last.items[0].path);
+        assert_eq!(RestoreSnapshot::entries_from_file(path).unwrap().len(), 5);
+        let matched = snapshot_page(&dir, " DOCX ", 0).unwrap();
+        assert_eq!(matched.total, 1);
+        assert_eq!(matched.items[0].entries[0].target, ".docx");
+        assert_eq!(matched.items[0].path, last.items[0].path);
+        assert_eq!(snapshot_page(&dir, ".doc", 0).unwrap().total, 0);
+        assert_eq!(snapshot_page(&dir, "https", 0).unwrap().total, 21);
+        assert_eq!(list_snapshots(&dir).unwrap()[20].entries.len(), 5);
+        for meta in initial.items.into_iter().chain(last.items) {
+            std::fs::remove_file(meta.path).unwrap();
+        }
         std::fs::remove_dir(dir).unwrap();
     }
 

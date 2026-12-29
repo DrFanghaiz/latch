@@ -1793,7 +1793,7 @@ dependencies = [
 
 [[package]]
 name = "latch"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "das-core",
  "serde",
@@ -1804,6 +1804,7 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
+ "tokio",
  "windows 0.52.0",
 ]
 

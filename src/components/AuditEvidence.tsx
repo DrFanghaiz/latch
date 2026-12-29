@@ -6,6 +6,7 @@ export function AuditEvidence({ event }: { event: AuditEvent }) {
   const { tr } = useI18n();
   const seen = event.observation;
   const via = seen?.detected_via === "startup" ? tr("启动检查", "Startup check")
+    : seen?.detected_via === "resume" ? tr("暂停结束后检查", "Check after pause")
     : seen?.detected_via === "manual" ? tr("手动检查", "Manual check")
     : seen?.detected_via === "change" ? tr("系统变化通知", "System change notification")
     : tr("旧版记录", "Earlier record");

@@ -167,7 +167,7 @@ pub fn build_summary(target: &str) -> Result<AssocSummary, String> {
 fn build_summary_with_ctx(
     target: &str,
     session: &AssocQuerySession,
-    deeplink_index: &mut DeepLinkIndex,
+    deeplink_index: Option<&mut DeepLinkIndex>,
     meta_cache: &mut ProgIdMetaCache,
 ) -> Result<AssocSummary, String> {
     let norm = normalize_target(target);
@@ -177,8 +177,10 @@ fn build_summary_with_ctx(
             let exe = meta_cache.executable(pid);
             let disp = meta_cache.display_name(pid);
             let (_, icon) = meta_cache.icon(pid);
-            let dl = deeplink_index.resolve_with_exe(pid, Some(&norm), Some(exe.as_deref()));
-            (Some(disp), exe, icon, Some(dl))
+            let dl = deeplink_index.map(|index| {
+                index.resolve_with_exe(pid, Some(&norm), Some(exe.as_deref()))
+            });
+            (Some(disp), exe, icon, dl)
         }
         None => (None, None, None, None),
     };
@@ -202,7 +204,7 @@ pub fn scan_targets(targets: &[String]) -> Result<Vec<AssocSummary>, String> {
     let mut meta_cache = ProgIdMetaCache::default();
     targets
         .iter()
-        .map(|t| build_summary_with_ctx(t, &session, &mut deeplink_index, &mut meta_cache))
+        .map(|t| build_summary_with_ctx(t, &session, Some(&mut deeplink_index), &mut meta_cache))
         .collect()
 }
 
@@ -214,6 +216,10 @@ pub fn scan_associations(
     category_filter: Option<AssocCategory>,
     include_all_user: bool,
 ) -> Result<Vec<AssocSummary>, String> {
+    scan_targets(&association_targets(category_filter, include_all_user))
+}
+
+fn association_targets(category_filter: Option<AssocCategory>, include_all_user: bool) -> Vec<String> {
     let mut targets: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
@@ -251,7 +257,31 @@ pub fn scan_associations(
         }
     }
 
-    scan_targets(&targets)
+    targets
+}
+
+/// The grid never uses Settings links. Resolve them on inspection or for a
+/// difference. Keep a separate COM session per worker and preserve preset order.
+pub fn scan_dashboard(include_all_user: bool) -> Result<Vec<AssocSummary>, String> {
+    let targets = association_targets(None, include_all_user);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = targets
+            .chunks(targets.len().div_ceil(4))
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let session = AssocQuerySession::new()?;
+                    let mut cache = ProgIdMetaCache::default();
+                    chunk.iter().map(|t| build_summary_with_ctx(t, &session, None, &mut cache))
+                        .collect::<Result<Vec<_>, String>>()
+                })
+            })
+            .collect();
+        let mut rows = Vec::with_capacity(targets.len());
+        for worker in workers {
+            rows.extend(worker.join().map_err(|_| "读取默认应用的线程意外退出")??);
+        }
+        Ok(rows)
+    })
 }
 
 /// Discovers every extension and URL protocol under HKCU that has an explicit

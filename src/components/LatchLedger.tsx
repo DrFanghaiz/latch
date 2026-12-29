@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { ChevronRight, Plus } from "lucide-react";
+import { ChevronRight, Pause, Plus } from "lucide-react";
 import { useI18n } from "../i18n";
 import type {
   AssocCategory,
@@ -13,15 +13,39 @@ import { Button, Switch } from "./ui";
 
 export type LatchFilter = "all" | "latched" | "free";
 
-function parseCustomTargetQuery(raw: string): string | null {
+export function filterAssociations(
+  associations: AssocSummary[],
+  diffMap: Map<string, DiffItem>,
+  selectedCat: AssocCategory | "all",
+  latchFilter: LatchFilter,
+  search: string
+): AssocSummary[] {
+  const q = search.trim().toLowerCase();
+  if (selectedCat === "all" && latchFilter === "all" && !q) return associations;
+  return associations.filter((a) => {
+    if (selectedCat !== "all" && a.category !== selectedCat) return false;
+    const diff = diffMap.get(a.target);
+    if (latchFilter === "latched" && !diff) return false;
+    if (latchFilter === "free" && diff) return false;
+    return !q || (
+      a.target.toLowerCase().includes(q) ||
+      a.display_name?.toLowerCase().includes(q) ||
+      a.effective_prog_id?.toLowerCase().includes(q) ||
+      a.executable?.toLowerCase().includes(q) ||
+      diff?.expected_display_name.toLowerCase().includes(q)
+    );
+  });
+}
+
+function parseCustomTargetQuery(raw: string, allowBareExtension: boolean): string | null {
   const q = raw.trim().toLowerCase();
   if (!q) return null;
   // Explicit extension e.g. ".toml", ".dwg", ".c++"
   if (/^\.[a-z0-9][a-z0-9+_.-]{0,15}$/.test(q)) return q;
   // Explicit URI protocol e.g. "magnet:", "obsidian:"
   if (/^[a-z][a-z0-9+.-]{1,18}:$/.test(q)) return q.slice(0, -1);
-  // Short bare extension name e.g. "toml", "epub", "dwg", "heic"
-  if (/^[a-z0-9]{2,8}$/.test(q)) return `.${q}`;
+  // Don't suggest ".wps" when the user has found WPS by name.
+  if (allowBareExtension && /^[a-z0-9]{2,8}$/.test(q)) return `.${q}`;
   return null;
 }
 
@@ -38,6 +62,8 @@ const CATEGORIES: (AssocCategory | "all")[] = [
 
 interface LatchLedgerProps {
   associations: AssocSummary[];
+  filtered: AssocSummary[];
+  pausedTargets?: Record<string, number>;
   loading: boolean;
   icons: Record<string, string>;
   activeProfile: AssocProfile | null;
@@ -56,6 +82,8 @@ interface LatchLedgerProps {
 
 export function LatchLedger({
   associations,
+  filtered,
+  pausedTargets = {},
   loading,
   icons,
   activeProfile,
@@ -73,28 +101,11 @@ export function LatchLedger({
 }: LatchLedgerProps) {
   const { tr, categoryLabel } = useI18n();
   const customTargetOffer = useMemo(() => {
-    const parsed = parseCustomTargetQuery(search);
+    const parsed = parseCustomTargetQuery(search, filtered.length === 0);
     if (!parsed) return null;
     const alreadyExists = associations.some((a) => a.target.toLowerCase() === parsed);
     return alreadyExists ? null : parsed;
-  }, [search, associations]);
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return associations.filter((a) => {
-      if (selectedCat !== "all" && a.category !== selectedCat) return false;
-      const diff = diffMap.get(a.target);
-      if (latchFilter === "latched" && !diff) return false;
-      if (latchFilter === "free" && diff) return false;
-      if (!q) return true;
-      return (
-        a.target.toLowerCase().includes(q) ||
-        (a.display_name ?? "").toLowerCase().includes(q) ||
-        (a.effective_prog_id ?? "").toLowerCase().includes(q) ||
-        (a.executable ?? "").toLowerCase().includes(q) ||
-        (diff?.expected_display_name ?? "").toLowerCase().includes(q)
-      );
-    });
-  }, [associations, selectedCat, latchFilter, search, diffMap]);
+  }, [search, associations, filtered.length]);
 
   const sections = useMemo(() => {
     const byCategory = new Map<AssocCategory, Map<string, AssocSummary[]>>();
@@ -137,6 +148,7 @@ export function LatchLedger({
               <button
                 type="button"
                 className={`lt-filter-pill ${latchFilter === "latched" ? "active" : ""}`}
+                aria-pressed={latchFilter === "latched"}
                 onClick={() =>
                   onLatchFilterChange(latchFilter === "latched" ? "all" : "latched")
                 }
@@ -146,6 +158,7 @@ export function LatchLedger({
               <button
                 type="button"
                 className={`lt-filter-pill ${latchFilter === "free" ? "active" : ""}`}
+                aria-pressed={latchFilter === "free"}
                 onClick={() =>
                   onLatchFilterChange(latchFilter === "free" ? "all" : "free")
                 }
@@ -172,12 +185,6 @@ export function LatchLedger({
 
       {!loading && filtered.length > 0 && activeProfile && (
         <div className="lt-hint-bar">
-          <span>
-            {tr(
-              "点格式更换默认应用 · 点应用名批量修改 · 可拖入文件",
-              "Click a format to change its app · Click an app for batch actions · Or drop a file"
-            )}
-          </span>
           <div className="lt-legend-items" aria-label={tr("状态说明", "Legend")}>
             <span className="lt-legend-item">
               <span className="lt-clasp protected" /> {tr("与配置一致", "Matches profile")}
@@ -185,6 +192,11 @@ export function LatchLedger({
             <span className="lt-legend-item">
               <span className="lt-clasp broken" /> {tr("与配置不同", "Differs from profile")}
             </span>
+            {filtered.some((row) => diffMap.has(row.target) && pausedTargets[row.target] > 0) && (
+              <span className="lt-legend-item">
+                <Pause size={11} fill="currentColor" aria-hidden="true" /> {tr("已暂停保护", "Protection paused")}
+              </span>
+            )}
           </div>
         </div>
       )}
@@ -298,6 +310,8 @@ export function LatchLedger({
                         <div className="lt-keys">
                           {rows.map((row) => {
                             const diff = diffMap.get(row.target);
+                            const pausedMinutes = diff && pausedTargets[row.target] > 0
+                              ? Math.ceil(pausedTargets[row.target] / 60) : 0;
                             const isBroken =
                               diff?.status === "drifted" || diff?.status === "unset";
                             const isMissing = diff?.status === "target_missing";
@@ -328,15 +342,17 @@ export function LatchLedger({
                               tipLines.push(tr(`配置中使用 ${diff.expected_display_name}`, `Saved app · ${diff.expected_display_name}`));
                             } else if (isMissing && diff) {
                               tipLines.push(tr(`找不到配置中的 ${diff.expected_display_name}`, `Saved app unavailable · ${diff.expected_display_name}`));
-                            } else if (diff) {
+                            } else if (diff && !pausedMinutes) {
                               tipLines.push(diff.guard_mode === "auto_restore"
                                 ? tr("自动按配置改回", "Auto-restore from profile")
                                 : diff.guard_mode === "record_only"
                                 ? tr("仅记录", "Log only")
                                 : tr("仅提醒", "Notify only"));
-                            } else {
+                            } else if (!diff) {
                               tipLines.push(tr("点击更换默认应用", "Click to change the default app"));
                             }
+                            const pausedLabel = tr(`保护已暂停，约剩 ${pausedMinutes} 分钟`, `Protection paused · ${pausedMinutes}m left`);
+                            if (pausedMinutes) tipLines.push(pausedLabel);
 
                             return (
                               <button
@@ -346,9 +362,12 @@ export function LatchLedger({
                                   selectedTarget === row.target ? "selected" : ""
                                 }`}
                                 title={tipLines.join("\n")}
+                                aria-label={pausedMinutes ? `${row.target} · ${pausedLabel}` : undefined}
                                 onClick={() => onSelectTarget(row.target)}
                               >
-                                {claspClass && (
+                                {pausedMinutes > 0 ? (
+                                  <Pause size={11} fill="currentColor" aria-hidden="true" />
+                                ) : claspClass && (
                                   <span
                                     className={`lt-clasp ${claspClass}`}
                                     aria-hidden="true"

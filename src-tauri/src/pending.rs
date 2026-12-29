@@ -29,6 +29,7 @@ struct RestoreIssue {
 pub(super) struct ProfileView {
     #[serde(flatten)]
     report: DiffReport,
+    pub(super) paused_targets: BTreeMap<String, u64>,
     pending: BTreeMap<String, RestoreIssue>,
 }
 
@@ -99,6 +100,7 @@ impl PendingRestore {
         self.reconcile(id, &report);
         ProfileView {
             report,
+            paused_targets: BTreeMap::new(),
             pending: if self.profile_id == id {
                 self.issues.clone()
             } else {

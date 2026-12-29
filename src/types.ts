@@ -116,6 +116,7 @@ export interface RestoreIssue {
 }
 
 export interface DiffReport {
+  paused_targets?: Record<string, number>;
   pending?: Record<string, RestoreIssue>;
   profile_name: string;
   checked_at: string;
@@ -206,7 +207,15 @@ export interface SnapshotMeta {
   reason: string;
   source_profile_name: string;
   entry_count: number;
-  entries?: SnapshotEntryPreview[];
+  entries: SnapshotEntryPreview[];
+}
+
+export interface SnapshotPage {
+  items: SnapshotMeta[];
+  page: number;
+  page_count: number;
+  total: number;
+  unreadable: number;
 }
 
 export interface CustomAppRequest {
@@ -282,7 +291,7 @@ export interface AuditEvent {
   actual_executable?: string | null;
   source_clue?: string | null;
   observation?: {
-    detected_via: "change" | "startup" | "manual";
+    detected_via: "change" | "startup" | "manual" | "resume";
     same_name_process: boolean;
     file_modified_within_30m: boolean;
   } | null;

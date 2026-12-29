@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   FileUp,
-  FolderPlus,
+  ClipboardCheck,
   History,
   Layers,
   RefreshCw,
@@ -35,7 +35,8 @@ import {
 import { Button, Modal, SegmentedControl, Switch, Toaster, toast } from "./components/ui";
 import { ProfilePopover } from "./components/ProfilePopover";
 import { InterceptionStage } from "./components/InterceptionStage";
-import { LatchLedger, type LatchFilter } from "./components/LatchLedger";
+import { DefaultCheckModal } from "./components/DefaultCheckModal";
+import { LatchLedger, filterAssociations, type LatchFilter } from "./components/LatchLedger";
 import { LatchInspector } from "./components/LatchInspector";
 import { AppActionsSheet, type AppGroupRef } from "./components/AppActionsSheet";
 import { ApplyPreviewModal } from "./components/ApplyPreviewModal";
@@ -61,7 +62,7 @@ function readStoredTheme(): ThemeMode {
 }
 
 export default function App() {
-  const { tr, categoryLabel } = useI18n();
+  const { tr, categoryLabel, localeMode } = useI18n();
   const [themeMode, setThemeMode] = useState<ThemeMode>(readStoredTheme);
   const [env, setEnv] = useState<SystemEnv | null>(null);
   const [settings, setSettings] = useState<AppSettings>({
@@ -91,7 +92,11 @@ export default function App() {
   const [selectedApp, setSelectedApp] = useState<AppGroupRef | null>(null);
 
   // Recovery states
-  const [applyPreviewOpen, setApplyPreviewOpen] = useState(false);
+  const [applyPreview, setApplyPreview] = useState<{ targets: string[]; label?: string } | null>(null);
+  const [missingScope, setMissingScope] = useState<string[] | null>(null);
+  const [checkOpen, setCheckOpen] = useState(false);
+  const [checkSaving, setCheckSaving] = useState(false);
+  const [undoLatest, setUndoLatest] = useState(false);
   const [missingWizardOpen, setMissingWizardOpen] = useState(false);
   const [restoringAll, setRestoringAll] = useState(false);
   const [restoringOne, setRestoringOne] = useState<string | null>(null);
@@ -157,8 +162,22 @@ export default function App() {
   }, [themeMode]);
 
   useEffect(() => {
+    if (!isTauriRuntime()) return;
+    api.setAlertPreferences(
+      themeMode === "system" ? null : themeMode === "dark",
+      localeMode === "system" ? null : localeMode === "en"
+    ).catch((err) => toast.error(tr(`无法保存提醒偏好，${err}`, `Could not save alert preferences. ${err}`)));
+  }, [themeMode, localeMode, tr]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      if (e.defaultPrevented || document.querySelector('[role="dialog"], [role="menu"]')) return;
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "z" &&
+          !(e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest("input,textarea,select")))) {
+        e.preventDefault();
+        setUndoLatest(true);
+        setRecordsOpen(true);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         searchRef.current?.focus();
       } else if (
@@ -178,28 +197,16 @@ export default function App() {
   includeAllUserRef.current = includeAllUser;
 
   const iconsRef = useRef<Record<string, string>>({});
-  const assocReqSeqRef = useRef(0);
-  const assocInFlightRef = useRef<{ allUser: boolean } | null>(null);
-  const assocPendingRef = useRef<{ allUser: boolean } | null>(null);
-
+  const scanPending = useRef(false);
   const activeIdRef = useRef<string | null>(null);
   const profileInFlightRef = useRef<Promise<DiffReport | null> | null>(null);
   const profilePendingRef = useRef(false);
 
-  const loadAssociations = useCallback(async (allUser: boolean) => {
-    const inFlight = assocInFlightRef.current;
-    if (inFlight && inFlight.allUser === allUser) {
-      assocPendingRef.current = { allUser };
-      return;
-    }
-
-    assocPendingRef.current = null;
-    const seq = ++assocReqSeqRef.current;
-    assocInFlightRef.current = { allUser };
+  const scanWorkspace = useCallback(async (allUser: boolean) => {
     setLoadingAssoc(true);
     try {
-      const list = await api.scanAssociations("all", allUser);
-      if (seq !== assocReqSeqRef.current) return;
+      const { associations: list, comparison } = await api.scanWorkspace(allUser);
+      if (scanPending.current || allUser !== includeAllUserRef.current) return;
       setAssociations(list);
       const missingSpecs = Array.from(
         new Set(
@@ -224,24 +231,18 @@ export default function App() {
           })
           .catch((err) => console.warn("无法加载软件图标", err));
       }
+      return comparison;
     } catch (err) {
-      if (seq === assocReqSeqRef.current) {
+      if (!scanPending.current) {
         toast.error(tr(`无法读取默认应用，${err}`, `Could not read default apps. ${err}`));
       }
     } finally {
-      if (seq === assocReqSeqRef.current) {
-        assocInFlightRef.current = null;
-        setLoadingAssoc(false);
-        const pending = assocPendingRef.current as { allUser: boolean } | null;
-        if (pending) {
-          assocPendingRef.current = null;
-          void loadAssociations(pending.allUser);
-        }
-      }
+      if (!scanPending.current) setLoadingAssoc(false);
     }
   }, [tr]);
 
-  const loadProfilesAndDiff = useCallback(() => {
+  const loadProfilesAndDiff = useCallback((scan = false) => {
+    if (scan) scanPending.current = true;
     if (profileInFlightRef.current) {
       profilePendingRef.current = true;
       return profileInFlightRef.current;
@@ -253,10 +254,13 @@ export default function App() {
       do {
         profilePendingRef.current = false;
         try {
-          const [profs, curSettings, snooze] = await Promise.all([
+          const withScan = scanPending.current;
+          scanPending.current = false;
+          const [profs, curSettings, snooze, comparison] = await Promise.all([
             api.listProfiles(),
             api.getAppSettings(),
             api.getWatchdogSnoozeRemaining(),
+            withScan ? scanWorkspace(includeAllUserRef.current) : undefined,
           ]);
           if (profilePendingRef.current) continue;
           const id = curSettings.active_profile_id;
@@ -265,7 +269,7 @@ export default function App() {
             activeIdRef.current = id;
             setProfiles(profs);
             setActiveDiff(null);
-            setApplyPreviewOpen(false);
+            setApplyPreview(null);
             setMissingWizardOpen(false);
             setImportPreviewPath(null);
             setImportPreviewProfile(null);
@@ -278,8 +282,13 @@ export default function App() {
           }
           setSettings(curSettings);
           setSnoozeSecs(snooze);
-          if (id && !profs.some((p) => p.id === id)) throw new Error(tr("找不到已启用的配置", "Active profile not found"));
-          diff = id ? await api.diffProfileById(id) : null;
+          const profile = profs.find((p) => p.id === id);
+          if (id && !profile) throw new Error(tr("找不到已启用的配置", "Active profile not found"));
+          if (comparison && "Err" in comparison) throw new Error(comparison.Err);
+          const cached = comparison?.Ok;
+          diff = !id ? null : cached?.id === id && cached.updated_at === profile?.updated_at
+            ? cached.view
+            : await api.diffProfileById(id);
           if (profilePendingRef.current) continue;
           // Publish edited rules and their comparison together, including same-ID refreshes.
           if (!switching) setProfiles(profs);
@@ -290,7 +299,7 @@ export default function App() {
           diff = null;
           setActiveDiff(null);
           setProfileLoadFailed(true);
-          setApplyPreviewOpen(false);
+          setApplyPreview(null);
           setMissingWizardOpen(false);
           toast.error(tr(`无法加载配置，${err}`, `Could not load profiles. ${err}`));
         }
@@ -300,22 +309,20 @@ export default function App() {
     };
     profileInFlightRef.current = refresh();
     return profileInFlightRef.current;
-  }, [tr]);
+  }, [tr, scanWorkspace]);
 
   const syncFromSystem = useCallback(() => {
     setStateVersion((v) => v + 1);
-    void loadAssociations(includeAllUserRef.current);
-    void loadProfilesAndDiff();
-  }, [loadAssociations, loadProfilesAndDiff]);
+    void loadProfilesAndDiff(true);
+  }, [loadProfilesAndDiff]);
 
   useEffect(() => {
     api.getSystemEnv().then(setEnv).catch((err) => toast.error(tr(`无法读取系统信息，${err}`, `Could not read system information. ${err}`)));
-    void loadProfilesAndDiff();
-  }, [loadProfilesAndDiff, tr]);
+  }, [tr]);
 
   useEffect(() => {
-    void loadAssociations(includeAllUser);
-  }, [includeAllUser, loadAssociations]);
+    void loadProfilesAndDiff(true);
+  }, [includeAllUser, loadProfilesAndDiff]);
 
   useEffect(() => {
     let disposed = false;
@@ -424,6 +431,24 @@ export default function App() {
     return () => window.clearInterval(t);
   }, [snoozeSecs > 0]);
 
+  useEffect(() => {
+    const pauses = activeDiff?.paused_targets;
+    if (!pauses || !Object.keys(pauses).length) return;
+    const started = Date.now();
+    const timer = window.setTimeout(() => {
+      const elapsed = Math.round((Date.now() - started) / 1000);
+      if (Object.values(pauses).some((s) => s <= elapsed)) {
+        void loadProfilesAndDiff();
+        return;
+      }
+      setActiveDiff((prev) => prev?.paused_targets === pauses ? {
+        ...prev,
+        paused_targets: Object.fromEntries(Object.entries(pauses).map(([t, s]) => [t, s - elapsed])),
+      } : prev);
+    }, Math.min(60, ...Object.values(pauses)) * 1000);
+    return () => window.clearTimeout(timer);
+  }, [activeDiff?.paused_targets, loadProfilesAndDiff]);
+
   const activeProfile =
     profiles.find((p) => p.id === settings.active_profile_id) ?? null;
 
@@ -450,10 +475,28 @@ export default function App() {
       .sort((a, b) => order[a.status] - order[b.status] || a.target.localeCompare(b.target));
   }, [activeDiff]);
 
-  const missingItems = useMemo(
-    () => abnormalItems.filter((item) => item.status === "target_missing"),
-    [abnormalItems]
+  const filteredAssociations = useMemo(
+    () => filterAssociations(associations, diffMap, selectedCat, activeDiff ? latchFilter : "all", search),
+    [associations, diffMap, selectedCat, activeDiff, latchFilter, search]
   );
+  const hasScope = Boolean(search.trim() || selectedCat !== "all" || (activeDiff && latchFilter !== "all"));
+  const scopedAbnormal = useMemo(() => {
+    if (!hasScope) return abnormalItems;
+    const visible = new Set(filteredAssociations.map((a) => a.target));
+    return abnormalItems.filter((item) => visible.has(item.target));
+  }, [abnormalItems, filteredAssociations, hasScope]);
+  const previewItems = useMemo(() => scopedAbnormal.filter((item) =>
+    applyPreview?.targets.includes(item.target)), [scopedAbnormal, applyPreview]);
+  const missingItems = useMemo(
+    () => abnormalItems.filter((item) => item.status === "target_missing" &&
+      (!missingScope || missingScope.includes(item.target))),
+    [abnormalItems, missingScope]
+  );
+  const clearScope = () => {
+    setSearch("");
+    setSelectedCat("all");
+    setLatchFilter("all");
+  };
 
   const validAllTargets = useMemo(
     () => associations.filter((a) => Boolean(a.effective_prog_id)).map((a) => a.target),
@@ -477,7 +520,7 @@ export default function App() {
     try {
       const expected = Object.fromEntries(targets.map((t) => [t, activeProfile.rules[t].prog_id]));
       const rep = await api.applyProfileById(activeProfile.id, true, targets, expected);
-      setApplyPreviewOpen(false);
+      setApplyPreview(null);
       const issues = applyIssueSummary(rep, tr);
       if (issues) {
         toast.warning(rep.applied_count ? tr(`已按「${activeProfile.name}」更改 ${rep.applied_count} 项，${issues}`, `Applied “${activeProfile.name}” to ${rep.applied_count} formats. ${issues}`) : issues);
@@ -669,6 +712,27 @@ export default function App() {
     }
   };
 
+  const handleSaveCheck = async (profile: AssocProfile) => {
+    setCheckSaving(true);
+    try {
+      let name = profile.name;
+      for (let i = 2; profiles.some((p) => p.name === name); i++) name = `${profile.name} (${i})`;
+      const saved = await api.saveProfile({ ...profile, name });
+      await api.setActiveProfile(saved.id);
+      setCheckOpen(false);
+      clearScope();
+      const diff = await loadProfilesAndDiff();
+      if (!diff || activeIdRef.current !== saved.id) return;
+      const targets = diff.items
+        .filter((item) => item.status === "drifted" || item.status === "unset")
+        .map((item) => item.target);
+      toast.success(tr(`已启用「${name}」，默认应用保持不变`, `Activated “${name}”. Defaults are unchanged.`));
+      if (targets.length) setApplyPreview({ targets, label: tr("体检所选格式", "Selected during check") });
+    } finally {
+      setCheckSaving(false);
+    }
+  };
+
   const handleImportJson = async () => {
     const path = isTauriRuntime()
       ? await api.pickFile(tr("导入配置 JSON", "Import Profile JSON"), ["json"])
@@ -699,6 +763,7 @@ export default function App() {
             `Merged ${count} rules. Apps for ${diff.missing_target_count} formats in the active profile are unavailable.`
           )
         );
+        setMissingScope(null);
         setMissingWizardOpen(true);
       } else {
         toast.success(
@@ -734,6 +799,7 @@ export default function App() {
               `Activated “${imported.name}”. Apps for ${diff.missing_target_count} formats are unavailable.`
             )
           );
+          setMissingScope(null);
           setMissingWizardOpen(true);
           return;
         }
@@ -839,6 +905,7 @@ export default function App() {
 
   const abnormalCount = abnormalItems.length;
   const latchedRuleCount = activeProfile ? Object.keys(activeProfile.rules).length : 0;
+  const pausedCount = Object.keys(activeDiff?.paused_targets ?? {}).length;
   const snoozeMins = Math.ceil(snoozeSecs / 60);
 
   const statusTone: "ok" | "alert" | "idle" =
@@ -870,6 +937,7 @@ export default function App() {
               onSelectProfile={handleSelectProfile}
               onOpenCapture={() => openCaptureModal(false)}
               onOpenPreset={handleOpenPreset}
+              onOpenPortable={() => setPortableOpen(true)}
               onImportJson={handleImportJson}
               onOpenRename={() => {
                 if (!activeProfile) return;
@@ -915,8 +983,10 @@ export default function App() {
               </button>
             ) : (
               <span className="lt-guard-summary">
-                {tr("保护中", "Guarding")}
-                {abnormalCount === 0 && tr(` · ${latchedRuleCount} 项一致`, ` · ${latchedRuleCount} matched`)}
+                {pausedCount > 0
+                  ? tr(`${pausedCount} 项暂停保护`, `${pausedCount} paused`)
+                  : tr("保护中", "Guarding")}
+                {!pausedCount && abnormalCount === 0 && tr(` · ${latchedRuleCount} 项一致`, ` · ${latchedRuleCount} matched`)}
               </span>
             )}
 
@@ -924,11 +994,15 @@ export default function App() {
               <button
                 type="button"
                 className="lt-guard-summary clickable alert"
-                onClick={() => workspaceRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
-                title={tr("查看与配置不同的默认应用", "Show defaults that differ from the profile")}
+                onClick={() => {
+                  clearScope();
+                  workspaceRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                title={hasScope ? tr("清除筛选，查看全部差异", "Clear filters to see all differences")
+                  : tr("查看与配置不同的默认应用", "Show defaults that differ from the profile")}
               >
                 <span className="das-tabular">{abnormalCount}</span>{" "}
-                {tr("项不一致", "differ")}
+                {tr("项不一致", abnormalCount === 1 ? "differs" : "differ")}
               </button>
             )}
           </div>
@@ -977,20 +1051,23 @@ export default function App() {
                 variant="ghost"
                 icon={<History size={14} />}
                 onClick={() => setRecordsOpen(true)}
-                title={tr("历史备份与变更日志", "Snapshots & audit log")}
+                title={tr("历史与变更日志 · Ctrl+Z 核对上次修改", "History · Ctrl+Z to review undo")}
               >
                 {tr("历史", "History")}
               </Button>
 
-              <Button
-                size="sm"
-                variant="ghost"
-                icon={<FolderPlus size={14} />}
-                onClick={() => setPortableOpen(true)}
-                title={tr("管理免安装便携 .exe", "Portable .exe apps")}
-              >
-                {tr("便携软件", "Portable")}
-              </Button>
+              {activeProfile && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon={<ClipboardCheck size={14} />}
+                  onClick={() => setCheckOpen(true)}
+                  disabled={loadingAssoc}
+                  title={tr("默认应用体检", "Default app check")}
+                >
+                  {tr("体检", "Check")}
+                </Button>
+              )}
 
               <Button
                 size="sm"
@@ -1020,12 +1097,17 @@ export default function App() {
       <main ref={workspaceRef} className="lt-workspace">
         <div className="lt-canvas">
           <InterceptionStage
-            key={activeProfile?.id ?? ""}
+            key={JSON.stringify([activeProfile?.id, selectedCat, latchFilter, search.trim().toLowerCase()])}
             activeProfile={activeProfile}
-            loading={loadingAssoc || profileLoadFailed}
+            loading={(loadingAssoc && !associations.length) || profileLoadFailed}
             associations={associations}
             icons={icons}
             abnormalItems={abnormalItems}
+            scopedItems={scopedAbnormal}
+            filtered={hasScope}
+            pausedTargets={activeDiff?.paused_targets}
+            onClearScope={clearScope}
+            onOpenCheck={() => setCheckOpen(true)}
             restoringAll={restoringAll}
             restoringTarget={restoringOne}
             pending={activeDiff?.pending}
@@ -1033,17 +1115,19 @@ export default function App() {
             validAllCount={validAllTargets.length}
             presetBusy={presetBusy}
             onSelectTarget={(t) => setInspectorTarget(t)}
-            onRestoreAll={() => setApplyPreviewOpen(true)}
+            onRestoreAll={(targets, label) => setApplyPreview({ targets, label })}
             onRestoreOne={handleRestoreOne}
             onAcceptActual={handleAcceptActual}
-            onOpenMissingWizard={() => setMissingWizardOpen(true)}
+            onOpenMissingWizard={(targets) => { setMissingScope(targets); setMissingWizardOpen(true); }}
             onOpenPreset={handleOpenPreset}
             onOpenCaptureAll={() => openCaptureModal(true)}
           />
 
           <LatchLedger
+            filtered={filteredAssociations}
+            pausedTargets={activeDiff?.paused_targets}
             associations={associations}
-            loading={loadingAssoc}
+            loading={loadingAssoc && !associations.length}
             icons={icons}
             activeProfile={activeProfile}
             diffMap={diffMap}
@@ -1082,6 +1166,8 @@ export default function App() {
       <LatchInspector
         target={inspectorTarget}
         summary={inspectorSummary}
+        onPauseChange={loadProfilesAndDiff}
+        pausedSeconds={inspectorTarget ? activeDiff?.paused_targets?.[inspectorTarget] ?? 0 : 0}
         diff={inspectorTarget ? diffMap.get(inspectorTarget) ?? null : null}
         activeProfile={activeProfile}
         stateVersion={stateVersion}
@@ -1134,14 +1220,23 @@ export default function App() {
       {activeProfile && (
         <ApplyPreviewModal
           key={activeProfile.id}
-          open={applyPreviewOpen}
+          open={applyPreview !== null}
+          scopeLabel={applyPreview?.label}
           profileName={activeProfile.name}
-          items={abnormalItems}
+          items={previewItems}
           applying={restoringAll}
-          onClose={() => setApplyPreviewOpen(false)}
+          onClose={() => setApplyPreview(null)}
           onConfirm={handleConfirmRestoreSelected}
         />
       )}
+
+      <DefaultCheckModal
+        open={checkOpen}
+        associations={associations}
+        busy={checkSaving}
+        onCreate={handleSaveCheck}
+        onClose={() => setCheckOpen(false)}
+      />
 
       {/* Cross-Machine Missing Apps Replacement Wizard */}
       <MissingAppsModal
@@ -1167,7 +1262,8 @@ export default function App() {
         open={recordsOpen}
         guardedProfile={settings.watchdog_enabled && snoozeSecs === 0 ? activeProfile : null}
         stateVersion={stateVersion}
-        onClose={() => setRecordsOpen(false)}
+        undoLatest={undoLatest}
+        onClose={() => { setRecordsOpen(false); setUndoLatest(false); }}
         onRollbackDone={syncFromSystem}
       />
 

@@ -1,0 +1,150 @@
+.pp-popover {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.pp-trigger-chevron {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: transform 160ms var(--ease-out);
+}
+
+.pp-trigger-chevron.open {
+  transform: rotate(180deg);
+}
+
+.pp-view {
+  display: flex;
+  flex-direction: column;
+}
+
+.pp-view.pp-enter-forward {
+  animation: ppSlideForward 130ms var(--ease-out);
+}
+
+.pp-view.pp-enter-back {
+  animation: ppSlideBack 130ms var(--ease-out);
+}
+
+@keyframes ppSlideForward {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes ppSlideBack {
+  from {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pp-trigger-chevron,
+  .pp-view.pp-enter-forward,
+  .pp-view.pp-enter-back {
+    transition: none;
+    animation: none;
+  }
+}
+
+.pp-popover .das-menu-item:focus-visible,
+.pp-back-btn:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: -2px;
+  background: var(--bg-hover);
+}
+
+.pp-popover .das-menu-item.danger:focus-visible {
+  background: var(--danger-bg);
+}
+
+.pp-item-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-item-icon {
+  flex-shrink: 0;
+}
+
+.pp-item-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.pp-item-count {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.pp-chevron {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.pp-muted-left {
+  color: var(--text-muted);
+}
+
+.pp-dot-slot {
+  width: 13px;
+  display: inline-flex;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pp-back-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 100ms ease;
+}
+
+.pp-back-btn:hover {
+  background: var(--bg-hover);
+}
+
+.pp-back-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.pp-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+  flex-shrink: 0;
+}

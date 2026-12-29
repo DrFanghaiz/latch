@@ -8,6 +8,7 @@ interface ApplyPreviewModalProps {
   open: boolean;
   profileName: string;
   items: DiffItem[];
+  scopeLabel?: string;
   applying: boolean;
   onClose: () => void;
   onConfirm: (selectedTargets: string[]) => void;
@@ -17,6 +18,7 @@ export function ApplyPreviewModal({
   open,
   profileName,
   items,
+  scopeLabel,
   applying,
   onClose,
   onConfirm,
@@ -27,26 +29,26 @@ export function ApplyPreviewModal({
     [items]
   );
 
-  const [selected, setSelected] = useState<Set<string> | null>(null);
+  const [selected, setSelected] = useState<Map<string, DiffItem> | null>(null);
 
   useEffect(() => {
-    // Only the initial preview opts in to every target. Refreshes may only narrow it.
+    // A refresh can remove obsolete choices but must not opt in a new app or target.
     setSelected((prev) =>
       open
-        ? new Set(restorable.map((i) => i.target).filter((t) => !prev || prev.has(t)))
+        ? new Map(restorable.filter((item) => !prev || isSelected(prev, item)).map((item) => [item.target, item]))
         : null
     );
   }, [open, restorable]);
 
-  const selectedTargets = restorable.map((i) => i.target).filter((t) => selected?.has(t));
+  const selectedTargets = restorable.filter((item) => isSelected(selected, item)).map((item) => item.target);
   const directCount = restorable.filter((i) => !i.likely_ucpd_protected).length;
   const hasUcpd = restorable.some((i) => i.likely_ucpd_protected);
 
-  const toggle = (target: string) => {
+  const toggle = (item: DiffItem) => {
     setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(target)) next.delete(target);
-      else next.add(target);
+      const next = new Map(prev);
+      if (isSelected(prev, item)) next.delete(item.target);
+      else next.set(item.target, item);
       return next;
     });
   };
@@ -74,6 +76,12 @@ export function ApplyPreviewModal({
         </>
       }
     >
+      {scopeLabel && (
+        <div className="lt-preview-scope">
+          <span title={scopeLabel}>{scopeLabel}</span>
+          <span>{tr(`已选 ${selectedTargets.length} / ${restorable.length} 项`, `${selectedTargets.length} of ${restorable.length} selected`)}</span>
+        </div>
+      )}
       <div
         style={{
           display: "flex",
@@ -94,8 +102,8 @@ export function ApplyPreviewModal({
             onClick={() =>
               setSelected(
                 selectedTargets.length === restorable.length
-                  ? new Set()
-                  : new Set(restorable.map((i) => i.target))
+                  ? new Map()
+                  : new Map(restorable.map((item) => [item.target, item]))
               )
             }
           >
@@ -110,10 +118,10 @@ export function ApplyPreviewModal({
               disabled={applying}
               onClick={() =>
                 setSelected(
-                  new Set(
+                  new Map(
                     restorable
                       .filter((i) => !i.likely_ucpd_protected)
-                      .map((i) => i.target)
+                      .map((i) => [i.target, i])
                   )
                 )
               }
@@ -131,7 +139,7 @@ export function ApplyPreviewModal({
           </div>
         )}
         {restorable.map((item) => {
-          const checked = selected?.has(item.target) ?? false;
+          const checked = isSelected(selected, item);
           const actual = item.status === "unset"
             ? tr("未设置", "Unset")
             : item.actual_display_name ?? item.actual_prog_id ?? tr("未知", "Unknown");
@@ -141,7 +149,7 @@ export function ApplyPreviewModal({
                 type="checkbox"
                 checked={checked}
                 disabled={applying}
-                onChange={() => toggle(item.target)}
+                onChange={() => toggle(item)}
               />
               <span className="lt-preview-ext">{item.target}</span>
               <span className="lt-preview-diff">
@@ -167,4 +175,9 @@ export function ApplyPreviewModal({
       </div>
     </Modal>
   );
+}
+
+function isSelected(selection: Map<string, DiffItem> | null, item: DiffItem) {
+  const prior = selection?.get(item.target);
+  return prior?.expected_prog_id === item.expected_prog_id && prior.actual_prog_id === item.actual_prog_id;
 }

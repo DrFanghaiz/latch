@@ -1,0 +1,133 @@
+.das-modal.wide:has(.lt-check-list, .lt-check-message) {
+  width: 648px;
+}
+
+.lt-check-bar,
+.lt-check-row {
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.lt-check-bar {
+  display: flex;
+  min-height: 27px;
+  justify-content: space-between;
+}
+
+.lt-check-list {
+  max-height: min(354px, calc(100vh - 270px));
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  scroll-padding-top: 36px;
+}
+
+.lt-check-row {
+  display: grid;
+  grid-template-columns: 146px minmax(0, 1fr) 13px minmax(0, 1.37fr);
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.lt-check-row:last-child {
+  border-bottom: none;
+}
+
+.lt-check-row:not(.lt-check-head):hover {
+  background: var(--bg-hover);
+}
+
+.lt-check-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-canvas);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.lt-check-types {
+  display: flex;
+  gap: 4px 6px;
+  flex-wrap: wrap;
+  color: var(--text-primary);
+  font: 500 12px/1.4 var(--font-mono);
+}
+
+.lt-check-types label {
+  display: flex;
+  align-items: center;
+  min-width: 62px;
+  gap: 5px;
+  min-height: 24px;
+  cursor: pointer;
+}
+
+.lt-check-types input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.lt-check-types label:has(:checked) {
+  color: var(--accent-text);
+}
+
+.lt-check-current {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lt-check-app {
+  position: relative;
+}
+
+.lt-check-app select.das-select-btn {
+  display: block;
+  width: 100%;
+  appearance: none;
+  padding-right: 23px;
+  text-overflow: ellipsis;
+}
+
+.lt-check-app select:disabled {
+  padding-right: 7px;
+  border-color: transparent;
+  background: inherit;
+  cursor: default;
+}
+
+.lt-check-app select:not(:disabled):hover {
+  border-color: var(--border-control-hover);
+}
+
+.lt-check-app select:focus-visible,
+.lt-check-types input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.lt-check-app svg {
+  position: absolute;
+  right: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.lt-check-message,
+.lt-check-unavailable {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  padding: 10px;
+}
+
+.lt-check-message {
+  max-height: calc(100vh - 210px);
+  overflow-y: auto;
+  text-align: center;
+}

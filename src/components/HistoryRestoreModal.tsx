@@ -7,7 +7,7 @@ import { applyIssueSummary, failedToApply, pendingSettingsItems } from "../utils
 import { Button, Modal, toast } from "./ui";
 
 export type HistorySource =
-  | { kind: "snapshot"; path: string; time: string }
+  | { kind: "snapshot"; path: string; time: string; targets?: string[] }
   | { kind: "cleanup"; path: string; time?: string };
 
 interface Props {
@@ -32,6 +32,7 @@ function conflictsWithGuard(row: Row, profile?: AssocProfile | null) {
 export function HistoryRestoreModal({ source, guardedProfile, stateVersion, onClose, onChanged }: Props) {
   const { tr } = useI18n();
   const cleanup = source.kind === "cleanup";
+  const scope = source.kind === "snapshot" ? source.targets : undefined;
   const [rows, setRows] = useState<Row[]>([]);
   const [selected, setSelected] = useState(new Set<string>());
   const [loading, setLoading] = useState(true);
@@ -51,8 +52,9 @@ export function HistoryRestoreModal({ source, guardedProfile, stateVersion, onCl
     setLoading(true);
     setError("");
     const read = cleanup ? api.previewCleanupBackup(source.path) : api.previewSnapshot(source.path);
-    read.then((next) => {
+    read.then((allRows) => {
       if (!live) return;
+      const next = scope ? allRows.filter((row) => scope.includes(row.target)) : allRows;
       const prior = previous.current;
       previous.current = { rows: next, profile: guardedProfile };
       // A focus refresh may drop obsolete choices. Never opt back in after a manual deselection.
@@ -75,7 +77,7 @@ export function HistoryRestoreModal({ source, guardedProfile, stateVersion, onCl
       if (live) setLoading(false);
     });
     return () => { live = false; };
-  }, [source.path, cleanup, stateVersion, reload, busy, guardedProfile]);
+  }, [source.path, scope, cleanup, stateVersion, reload, busy, guardedProfile]);
 
   const byId = new Map(rows.map((row) => [keyOf(row), row]));
   const outstanding = attempted.filter((item) => {
@@ -178,6 +180,7 @@ export function HistoryRestoreModal({ source, guardedProfile, stateVersion, onCl
       <div className="lt-review-bar">
         <span>{cleanup
           ? tr("只放回「打开方式」记录，不会重新安装应用。", "Restores Open with entries without reinstalling apps.")
+          : scope ? tr(`仅还原 ${scope.join("、")} 的默认应用。不会更改配置。`, `Restore only ${scope.join(", ")}. Your profile stays unchanged.`)
           : tr("当前默认应用 → 备份中的应用。不会更改配置。", "Current app → Backed-up app. Your profile stays unchanged.")}</span>
         {(checked.length > 0 || defaults.length > 0) && !error && (
           <Button size="sm" variant="ghost" disabled={disabled}

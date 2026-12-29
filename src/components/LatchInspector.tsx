@@ -4,6 +4,8 @@ import {
   ExternalLink,
   FolderPlus,
   Loader2,
+  Pause,
+  Play,
   RotateCcw,
   Shield,
   ShieldAlert,
@@ -28,6 +30,8 @@ interface LatchInspectorProps {
   diff: DiffItem | null;
   activeProfile: AssocProfile | null;
   stateVersion: number;
+  pausedSeconds: number;
+  onPauseChange: () => Promise<unknown>;
   onClose: () => void;
   onChanged: () => void;
   restoring: boolean;
@@ -52,6 +56,8 @@ export function LatchInspector({
   diff,
   activeProfile,
   stateVersion,
+  pausedSeconds,
+  onPauseChange,
   onClose,
   onChanged,
   restoring,
@@ -77,7 +83,8 @@ export function LatchInspector({
     setUcpdBlock(null);
   }, [target, activeProfile?.id]);
 
-  const needsSummary = !summary;
+  const needsSummary = !summary ||
+    (summary.likely_ucpd_protected && Boolean(summary.effective_prog_id) && !summary.deeplink);
   useEffect(() => {
     setCandidates([]);
     setCandidateError(false);
@@ -127,11 +134,25 @@ export function LatchInspector({
     };
   }, [target, needsSummary, stateVersion, tr]);
 
-  const effectiveSummary = summary ?? (liveSummary?.target === target ? liveSummary : null);
+  const effectiveSummary = needsSummary && liveSummary?.target === target ? liveSummary : summary;
 
   const currentRule = target && activeProfile ? activeProfile.rules[target] ?? null : null;
   const currentPolicy: PolicyChoice = currentRule ? currentRule.guard_mode : "off";
   const isBroken = diff?.status === "drifted" || diff?.status === "unset";
+
+  const paused = pausedSeconds > 0;
+  const togglePause = async () => {
+    if (!activeProfile || !target || policyBusy) return;
+    setPolicyBusy(true);
+    try {
+      await api.setTargetPaused(activeProfile.id, target, !paused);
+      await onPauseChange();
+    } catch (err) {
+      toast.error(tr(`无法更改暂停状态，${err}`, `Could not change pause status. ${err}`));
+    } finally {
+      setPolicyBusy(false);
+    }
+  };
 
   const handlePolicyChange = async (choice: PolicyChoice) => {
     if (!target || policyBusy) return;
@@ -224,7 +245,7 @@ export function LatchInspector({
     if (!target || cand.is_current) return;
     setApplyingProgId(cand.prog_id);
     setUcpdBlock(null);
-    const syncProfileId = activeProfile && currentRule ? activeProfile.id : null;
+    const syncProfileId = activeProfile && currentRule && !paused ? activeProfile.id : null;
     try {
       const res = await api.applySingle(target, cand.prog_id, syncProfileId);
       if (res.outcome.kind === "applied") {
@@ -264,7 +285,7 @@ export function LatchInspector({
 
   const handleOpenUcpdSettings = async () => {
     if (!ucpdBlock || !target) return;
-    if (activeProfile && currentRule) {
+    if (activeProfile && currentRule && !paused) {
       try {
         await api.upsertRuleInProfile(activeProfile.id, target, {
           ...currentRule,
@@ -389,7 +410,7 @@ export function LatchInspector({
               disabled={loading}
               onClick={handleOpenUcpdSettings}
             >
-              {activeProfile && currentRule
+              {activeProfile && currentRule && !paused
                 ? tr("先更新配置，再打开设置", "Update profile and open Settings")
                 : tr("打开 Windows 设置", "Open Windows Settings")}
             </Button>
@@ -408,7 +429,7 @@ export function LatchInspector({
         >
           <span className="lt-inspector-label">{tr("默认打开方式", "Default app")}</span>
           <span style={{ fontSize: 11.5, color: "var(--text-muted)" }} className="das-tabular">
-            {currentRule ? tr("更换后同时更新配置", "Switching also updates the profile") : tr(`${candidates.length} 个可选`, `${candidates.length} available`)}
+            {paused ? tr("临时更换，配置不变", "Temporary switch · profile unchanged") : currentRule ? tr("更换后同时更新配置", "Switching also updates the profile") : tr(`${candidates.length} 个可选`, `${candidates.length} available`)}
           </span>
         </div>
 
@@ -442,7 +463,7 @@ export function LatchInspector({
                   key={cand.prog_id}
                   type="button"
                   className={`das-cand-item ${cand.is_current ? "current" : ""}`}
-                  disabled={applyingProgId !== null}
+                  disabled={applyingProgId !== null || policyBusy}
                   onClick={() => handleSelectCandidate(cand)}
                 >
                   <div className="das-app" style={{ flex: 1 }}>
@@ -537,7 +558,10 @@ export function LatchInspector({
         </div>
 
         <div style={{ fontSize: 11.5, color: "var(--text-muted)", lineHeight: 1.45 }}>
-          {currentPolicy === "off"
+          {paused ? (currentPolicy === "auto_restore"
+            ? tr(`暂停结束后，将尝试自动改回 ${currentRule?.display_name}。`, `When the pause ends, Latch will try to restore ${currentRule?.display_name}.`)
+            : tr("暂停期间不提醒、不记录。暂停结束后按原规则检查。", "Alerts and logging resume with the saved rule when the pause ends."))
+            : currentPolicy === "off"
             ? tr("选择保护方式后，会将当前默认应用存入配置。", "Choose a protection mode to save the current app in a profile.")
             : currentPolicy === "auto_restore"
             ? tr(`默认应用变化时，自动改回配置中的 ${currentRule?.display_name}。`, `When the default changes, restore ${currentRule?.display_name} from the profile.`)
@@ -545,6 +569,14 @@ export function LatchInspector({
             ? tr("只记录差异，不提醒，也不更改默认应用。", "Log differences without alerts or changes to defaults.")
             : tr("发现差异时提醒你，由你决定是否按配置改回。", "Get an alert and decide whether to use the saved app.")}
         </div>
+        {currentRule && (
+          <Button size="sm" variant="secondary" onClick={togglePause} disabled={policyBusy || applyingProgId !== null}
+            icon={paused ? <Play size={13} /> : <Pause size={13} />}>
+            {paused
+              ? tr(`结束暂停 · 还剩 ${Math.ceil(pausedSeconds / 60)} 分钟`, `Resume now · ${Math.ceil(pausedSeconds / 60)} min left`)
+              : tr(`仅暂停 ${target} 的保护 15 分钟`, `Pause protection for ${target} for 15 min`)}
+          </Button>
+        )}
       </div>
     </Sheet>
   );

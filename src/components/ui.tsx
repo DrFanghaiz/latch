@@ -266,7 +266,8 @@ function useDialogEscape(open: boolean, onClose: () => void) {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || document.querySelector(".das-popover")) return;
-      const dialogs = document.querySelectorAll('[role="dialog"].open');
+      // A nested review dialog owns Escape even during its opening animation.
+      const dialogs = document.querySelectorAll('[role="dialog"]:not([inert])');
       if (dialogRef.current !== dialogs[dialogs.length - 1]) return;
       // Closing a nested modal can unmount it before the sheet handles this same event.
       e.stopImmediatePropagation();

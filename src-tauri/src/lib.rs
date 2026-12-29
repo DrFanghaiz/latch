@@ -1,4 +1,6 @@
 mod history;
+mod native_alert;
+mod pauses;
 mod pending;
 mod storage;
 
@@ -82,6 +84,10 @@ pub struct AppSettings {
     pub autostart_enabled: bool,
     #[serde(default = "default_true")]
     pub popup_alert_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alert_dark: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alert_english: Option<bool>,
 }
 
 impl Default for AppSettings {
@@ -92,6 +98,8 @@ impl Default for AppSettings {
             watchdog_enabled: true,
             autostart_enabled: false,
             popup_alert_enabled: true,
+            alert_dark: None,
+            alert_english: None,
         }
     }
 }
@@ -196,6 +204,7 @@ struct AppState {
     notified_drifts: Mutex<HashSet<(String, String)>>,
     auto_restore_hits: Mutex<HashMap<String, Vec<Instant>>>,
     snoozed_until: Mutex<Option<Instant>>,
+    pauses: Mutex<HashMap<String, pauses::Pause>>,
     menu_snooze_minutes: AtomicU64,
     explicit_quit: AtomicBool,
     watcher_state: AtomicU8,
@@ -275,6 +284,9 @@ impl AppState {
             ..settings.clone()
         };
         self.persist_settings(&next)?;
+        if settings.active_profile_id != next.active_profile_id {
+            self.pauses.lock().unwrap().clear();
+        }
         *settings = next.clone();
         Ok(next)
     }
@@ -310,6 +322,7 @@ impl AppState {
             }
         }
         if active {
+            self.pauses.lock().unwrap().clear();
             *settings = next;
         }
         Ok(())
@@ -437,9 +450,12 @@ fn show_or_recreate_main_window(app: &AppHandle) {
     }
 
     if let Some(cfg) = app.config().app.windows.first() {
-        if let Ok(win) = WebviewWindowBuilder::from_config(app, cfg).and_then(|b| b.build()) {
-            let _ = win.show();
-            let _ = win.set_focus();
+        match WebviewWindowBuilder::from_config(app, cfg).and_then(|b| b.build()) {
+            Ok(win) => {
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+            Err(e) => send_system_toast(app, "无法打开 Latch 窗口", &e.to_string()),
         }
     }
 }
@@ -527,6 +543,7 @@ fn observe_drift(
             WatchdogTrigger::RegistryChange => "change",
             WatchdogTrigger::BootCheck => "startup",
             WatchdogTrigger::Manual { .. } => "manual",
+            WatchdogTrigger::Resume => "resume",
         }.into(),
         same_name_process: name.is_some_and(|file| running_procs.contains(&file.to_ascii_lowercase())),
         file_modified_within_30m: recently_modified,
@@ -591,9 +608,8 @@ fn system_prefers_dark_mode() -> bool {
     .unwrap_or(false)
 }
 
-fn apply_win11_alert_chrome(win: &tauri::WebviewWindow, dark: bool) {
-    if let Ok(hwnd) = win.hwnd() {
-        let hwnd = HWND(hwnd.0 as isize);
+fn apply_win11_alert_chrome(hwnd: HWND, dark: bool) {
+    {
         let pref: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
         let dark_flag: u32 = if dark { 1 } else { 0 };
         let full_glass = MARGINS {
@@ -627,8 +643,34 @@ fn show_or_update_alert_window(
     state: &Arc<AppState>,
     payload: PendingAlertPayload,
 ) {
+    let mut pending = state.pending_alert.lock().unwrap();
+    if payload.is_preview && pending.as_ref().is_some_and(|a| !a.is_preview) {
+        return;
+    }
+    *pending = Some(payload.clone());
+    drop(pending);
+    let handle = app.clone();
+    if let Err(e) = app.run_on_main_thread(move || {
+        let state = handle.state::<Arc<AppState>>();
+        if state.pending_alert.lock().unwrap().as_ref() != Some(&payload) {
+            return;
+        }
+        if let Err(e) = native_alert::show(&handle, payload.clone()) {
+            // Older hosts without the drawing backend can still show the web alert.
+            eprintln!("Native alert unavailable: {e}");
+            tauri::async_runtime::spawn_blocking(move || {
+                if handle.state::<Arc<AppState>>().pending_alert.lock().unwrap().as_ref() == Some(&payload) {
+                    show_web_alert(&handle, &payload);
+                }
+            });
+        }
+    }) {
+        send_system_toast(app, "无法显示提醒", &e.to_string());
+    }
+}
+
+fn show_web_alert(app: &AppHandle, payload: &PendingAlertPayload) {
     let (width, height) = alert_window_size(payload.items.len());
-    *state.pending_alert.lock().unwrap() = Some(payload);
 
     let compute_pos = || -> Option<(f64, f64)> {
         let mon = app.primary_monitor().ok()??;
@@ -646,7 +688,7 @@ fn show_or_update_alert_window(
         if let Some((x, y)) = compute_pos() {
             let _ = win.set_position(tauri::LogicalPosition::new(x, y));
         }
-        apply_win11_alert_chrome(&win, default_dark);
+        if let Ok(handle) = win.hwnd() { apply_win11_alert_chrome(HWND(handle.0 as isize), default_dark); }
         let _ = app.emit("latch://alert-updated", ());
         let _ = win.show();
         return;
@@ -675,13 +717,36 @@ fn show_or_update_alert_window(
         builder = builder.position(x, y);
     }
 
-    if let Ok(win) = builder.build() {
-        apply_win11_alert_chrome(&win, default_dark);
+    match builder.build() {
+        Ok(win) => {
+            if let Ok(handle) = win.hwnd() {
+                apply_win11_alert_chrome(HWND(handle.0 as isize), default_dark);
+            }
+        }
+        Err(e) => {
+            finish_alert(app, &app.state(), payload);
+            send_system_toast(app, "无法显示提醒", &e.to_string());
+        }
     }
+}
+
+fn finish_alert(app: &AppHandle, state: &Arc<AppState>, displayed: &PendingAlertPayload) {
+    let mut pending = state.pending_alert.lock().unwrap();
+    if pending.as_ref() != Some(displayed) {
+        return;
+    }
+    *pending = None;
+    drop(pending);
+    dismiss_windows(app);
 }
 
 fn close_alert_window(app: &AppHandle, state: &Arc<AppState>) {
     *state.pending_alert.lock().unwrap() = None;
+    dismiss_windows(app);
+}
+
+fn dismiss_windows(app: &AppHandle) {
+    native_alert::dismiss(app);
     if let Some(win) = app.get_webview_window("alert") {
         let _ = win.close();
     }
@@ -776,20 +841,24 @@ fn build_tray_menu(app: &AppHandle, state: &Arc<AppState>) -> tauri::Result<Menu
     let sep2 = PredefinedMenuItem::separator(app)?;
     let item_quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
 
-    let menu = Menu::with_items(
-        app,
-        &[
-            &item_open,
-            &item_check,
-            &item_restore,
-            &profile_submenu,
-            &sep1,
-            &item_toggle,
-            &item_snooze,
-            &sep2,
-            &item_quit,
-        ],
-    )?;
+    let has_rules = profiles.iter().any(|p| {
+        settings.active_profile_id.as_ref() == Some(&p.id) && !p.rules.is_empty()
+    });
+    let menu = Menu::with_items(app, &[&item_open])?;
+    if has_rules {
+        menu.append(&item_check)?;
+        menu.append(&item_restore)?;
+    }
+    menu.append(&profile_submenu)?;
+    if has_rules {
+        menu.append(&sep1)?;
+        menu.append(&item_toggle)?;
+        if settings.watchdog_enabled {
+            menu.append(&item_snooze)?;
+        }
+    }
+    menu.append(&sep2)?;
+    menu.append(&item_quit)?;
     state.menu_snooze_minutes.store(mins, Ordering::Relaxed);
     Ok(menu)
 }
@@ -911,9 +980,11 @@ fn validate_alert(
         return Err("提醒已更新，请查看当前配置".into());
     }
     drop(settings);
+    let paused = state.paused_targets(profile);
     for item in &displayed.items {
         let rule = profile.rules.get(&item.target).ok_or("保护规则已移除")?;
-        if rule.prog_id != item.expected_prog_id
+        if paused.contains_key(&item.target)
+            || rule.prog_id != item.expected_prog_id
             || rule.guard_mode == GuardMode::RecordOnly
             || query_current_default(&item.target)? != item.actual_prog_id
         {
@@ -980,6 +1051,8 @@ enum WatchdogTrigger {
     RegistryChange,
     /// One-time startup check shortly after app boot.
     BootCheck,
+    /// The timer for one format elapsed, or the user resumed its protection.
+    Resume,
     /// Explicit manual check initiated by the user from UI or tray menu.
     Manual { notify_when_clean: bool },
 }
@@ -1013,7 +1086,7 @@ fn handle_registry_change(app: &AppHandle, state: &Arc<AppState>) {
 }
 
 fn background_check(app: &AppHandle, state: &Arc<AppState>, trigger: WatchdogTrigger) {
-    if let Err(e) = run_watchdog_check(app, state, trigger) {
+    if let Err(e) = run_watchdog_check(app, state, trigger, None) {
         emit_ui_state_changed_if_open(app);
         send_system_toast(app, "无法核对默认应用", &e);
     }
@@ -1023,6 +1096,7 @@ fn run_watchdog_check(
     app: &AppHandle,
     state: &Arc<AppState>,
     trigger: WatchdogTrigger,
+    resume: Option<(&str, Instant)>,
 ) -> Result<WatchdogCheckResult, String> {
     let manual_trigger = matches!(trigger, WatchdogTrigger::Manual { .. });
     let notify_on_manual = matches!(
@@ -1080,6 +1154,12 @@ fn run_watchdog_check(
     };
     let write = state.profile_writes.lock().unwrap();
     let (_, profile) = state.load_profile(&active_id)?;
+    if let Some((target, until)) = resume {
+        if !state.finish_pause(&profile, target, until) {
+            return Ok(WatchdogCheckResult::default());
+        }
+    }
+    let paused = state.paused_targets(&profile);
     let report = diff_profile(&profile)?;
     let current = state.settings.lock().unwrap().clone();
     if current.active_profile_id.as_deref() != Some(&active_id) {
@@ -1147,6 +1227,10 @@ fn run_watchdog_check(
                 continue;
             }
 
+            if paused.contains_key(&item.target) || resume.is_some_and(|(t, _)| t != item.target) {
+                remaining_abnormal += 1;
+                continue;
+            }
             let actual_key = item
                 .actual_prog_id
                 .clone()
@@ -1425,7 +1509,7 @@ fn run_watchdog_check(
     }
 
     let should_emit = match trigger {
-        WatchdogTrigger::BootCheck => {
+        WatchdogTrigger::BootCheck | WatchdogTrigger::Resume => {
             any_auto_written
                 || any_audit_written
                 || !newly_drifted.is_empty()
@@ -2029,6 +2113,50 @@ fn set_active_profile(
     Ok(cloned)
 }
 
+#[derive(Serialize)]
+struct WorkspaceScan {
+    associations: Vec<AssocSummary>,
+    comparison: Result<Option<Comparison>, String>,
+}
+
+#[derive(Serialize)]
+struct Comparison {
+    id: String,
+    updated_at: String,
+    view: pending::ProfileView,
+}
+
+fn profile_view(
+    state: &AppState,
+    profile: &AssocProfile,
+    rows: &[AssocSummary],
+) -> Result<pending::ProfileView, String> {
+    let report = das_core::profile::diff_profile_from_scan(profile, rows)?;
+    let mut view = state.pending_restore.lock().unwrap().view(&profile.id, report);
+    view.paused_targets = state.paused_targets(profile);
+    Ok(view)
+}
+
+#[tauri::command]
+async fn scan_workspace(
+    state: tauri::State<'_, Arc<AppState>>,
+    include_all_user: bool,
+) -> Result<WorkspaceScan, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let associations = das_core::catalog::scan_dashboard(include_all_user)?;
+        let _write = state.profile_writes.lock().unwrap();
+        let active = state.settings.lock().unwrap().active_profile_id.clone();
+        // A damaged profile must not hide the grid of current default apps.
+        let comparison = active.map(|id| {
+            let (_, profile) = state.load_profile(&id)?;
+            let view = profile_view(&state, &profile, &associations)?;
+            Ok(Comparison { id, updated_at: profile.updated_at, view })
+        }).transpose();
+        Ok(WorkspaceScan { associations, comparison })
+    }).await.map_err(|e| format!("task join failed: {e}"))?
+}
+
 #[tauri::command]
 async fn diff_profile_by_id(
     state: tauri::State<'_, Arc<AppState>>,
@@ -2038,8 +2166,7 @@ async fn diff_profile_by_id(
     tauri::async_runtime::spawn_blocking(move || {
         let _write = state.profile_writes.lock().unwrap();
         let (_, profile) = state.load_profile(&id)?;
-        let report = diff_profile(&profile)?;
-        Ok(state.pending_restore.lock().unwrap().view(&id, report))
+        profile_view(&state, &profile, &[])
     })
     .await
     .map_err(|e| format!("task join failed: {e}"))?
@@ -2257,6 +2384,8 @@ fn update_app_settings(
     // Profile selection belongs to set_active_profile. A settings sheet may hold an older copy.
     let cloned = AppSettings {
         active_profile_id: guard.active_profile_id.clone(),
+        alert_dark: guard.alert_dark,
+        alert_english: guard.alert_english,
         ..settings
     };
     let previous_autostart = is_autostart_enabled();
@@ -2350,6 +2479,7 @@ fn set_custom_data_dir(
     *state.data_dir.write().unwrap() = new_dir;
     *state.storage_mode.write().unwrap() = new_mode.to_owned();
     *settings = loaded;
+    state.pauses.lock().unwrap().clear();
     drop(settings);
     drop(_write);
     reset_guard_context(&app, &state);
@@ -2369,9 +2499,10 @@ fn dismiss_alert_window(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) 
 }
 
 #[tauri::command]
-fn alert_open_main(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
+async fn alert_open_main(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
     close_alert_window(&app, &state);
     show_or_recreate_main_window(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -2381,11 +2512,12 @@ async fn alert_restore_all(
     displayed: PendingAlertPayload,
 ) -> Result<Option<BatchApplyReport>, String> {
     if displayed.is_preview {
-        close_alert_window(&app, &state);
+        finish_alert(&app, &state, &displayed);
         return Ok(None);
     }
     let st = state.inner().clone();
     let app_clone = app.clone();
+    let original = displayed.clone();
     let report = tauri::async_runtime::spawn_blocking(move || {
         let targets = displayed.items.iter().map(|i| i.target.clone()).collect();
         execute_profile_restore(
@@ -2401,7 +2533,7 @@ async fn alert_restore_all(
     .await
     .map_err(|e| format!("task join failed: {e}"))??;
 
-    close_alert_window(&app, &state);
+    finish_alert(&app, &state, &original);
     if report.ucpd_protected_count + report.failed_count + report.missing_target_count > 0 {
         send_system_toast(&app, "部分格式仍需处理", &report_summary(&report));
         show_or_recreate_main_window(&app);
@@ -2416,7 +2548,7 @@ fn alert_keep_current(
     displayed: PendingAlertPayload,
 ) -> Result<(), String> {
     if displayed.is_preview {
-        close_alert_window(&app, &state);
+        finish_alert(&app, &state, &displayed);
         return Ok(());
     }
     let write = state.profile_writes.lock().unwrap();
@@ -2437,7 +2569,7 @@ fn alert_keep_current(
         .lock()
         .unwrap()
         .retain(|(target, _)| !displayed.items.iter().any(|i| &i.target == target));
-    close_alert_window(&app, &state);
+    finish_alert(&app, &state, &displayed);
     sync_tray_ui(&app, &state, None);
     let _ = app.emit("latch://state-changed", ());
     Ok(())
@@ -2446,12 +2578,30 @@ fn alert_keep_current(
 #[tauri::command]
 fn set_alert_theme(app: AppHandle, dark: bool) {
     if let Some(win) = app.get_webview_window("alert") {
-        apply_win11_alert_chrome(&win, dark);
+        if let Ok(handle) = win.hwnd() { apply_win11_alert_chrome(HWND(handle.0 as isize), dark); }
     }
 }
 
 #[tauri::command]
-fn preview_alert_popup(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
+fn set_alert_preferences(
+    state: tauri::State<'_, Arc<AppState>>,
+    dark: Option<bool>,
+    english: Option<bool>,
+) -> Result<(), String> {
+    let mut guard = state.settings.lock().unwrap();
+    if guard.alert_dark != dark || guard.alert_english != english {
+        let next = AppSettings { alert_dark: dark, alert_english: english, ..guard.clone() };
+        state.persist_settings(&next)?;
+        *guard = next;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn preview_alert_popup(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+    if state.pending_alert.lock().unwrap().as_ref().is_some_and(|p| !p.is_preview) {
+        return Err("请先处理当前提醒".into());
+    }
     show_or_update_alert_window(
         &app,
         &state,
@@ -2481,6 +2631,7 @@ fn preview_alert_popup(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
             ],
         },
     );
+    Ok(())
 }
 
 #[tauri::command]
@@ -2496,6 +2647,7 @@ async fn trigger_watchdog_check_now(
             WatchdogTrigger::Manual {
                 notify_when_clean: false,
             },
+            None,
         )
     })
     .await
@@ -2543,6 +2695,17 @@ pub fn run() {
     let state_for_win = shared_state.clone();
     let state_for_run = shared_state.clone();
 
+    // A sign-in launch has no main window to close and must not load WebView2.
+    // Keep its configuration available for the first explicit open from the tray.
+    let mut context = tauri::generate_context!();
+    if start_minimized {
+        for window in &mut context.config_mut().app.windows {
+            if window.label == "main" {
+                window.create = false;
+            }
+        }
+    }
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             let minimized = args.iter().any(|a| a == "--minimized");
@@ -2557,6 +2720,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_system_env,
             scan_associations,
+            scan_workspace,
             inspect_target,
             get_candidates,
             get_category_candidates,
@@ -2575,6 +2739,7 @@ pub fn run() {
             delete_profile,
             set_active_profile,
             diff_profile_by_id,
+            pauses::set_target_paused,
             apply_profile_by_id,
             read_profile_preview,
             merge_profile_rules,
@@ -2584,6 +2749,7 @@ pub fn run() {
             scan_stale_open_with_entries,
             clean_stale_open_with_entries,
             history::list_all_snapshots,
+            history::snapshot_entries,
             history::preview_snapshot_file,
             history::rollback_snapshot_file,
             history::list_cleanup_history,
@@ -2609,6 +2775,7 @@ pub fn run() {
             alert_restore_all,
             alert_keep_current,
             set_alert_theme,
+            set_alert_preferences,
             preview_alert_popup,
             trigger_watchdog_check_now,
         ])
@@ -2616,13 +2783,6 @@ pub fn run() {
             if let Some(e) = &settings_error {
                 send_system_toast(app.handle(), "读取设置失败，原文件已保留", e);
             }
-            // If launched via `--minimized` (e.g. Windows autostart), close initial WebView to stay ultra-lightweight in tray.
-            if start_minimized {
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.close();
-                }
-            }
-
             // Build system tray icon & dynamic profile menu
             let menu = build_tray_menu(app.handle(), &state_for_setup)?;
             let tray_icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
@@ -2833,21 +2993,25 @@ pub fn run() {
                             .window_was_unfocused
                             .store(false, Ordering::SeqCst);
                     }
-                    // Allow window close to destroy the WebView2 instance cleanly; RunEvent::ExitRequested
-                    // keeps the pure-Rust tray & watchdog alive when `close_to_tray` is enabled.
-                    WindowEvent::CloseRequested { .. } => {}
+                    WindowEvent::CloseRequested { .. } => {
+                        // Only a user closing the main window should honor the quit-on-close
+                        // preference. An expiring notification must never stop the watcher.
+                        if !state_for_win.settings.lock().unwrap().close_to_tray {
+                            state_for_win.explicit_quit.store(true, Ordering::SeqCst);
+                            window.app_handle().exit(0);
+                        }
+                    }
                     _ => {}
                 }
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building Latch Tauri application");
 
     app.run(move |_app_handle, event| {
         if let RunEvent::ExitRequested { api, .. } = event {
             let explicit = state_for_run.explicit_quit.load(Ordering::SeqCst);
-            let close_to_tray = state_for_run.settings.lock().unwrap().close_to_tray;
-            if !explicit && close_to_tray {
+            if !explicit {
                 api.prevent_exit();
             }
         }

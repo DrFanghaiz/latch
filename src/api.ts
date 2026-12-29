@@ -22,7 +22,8 @@ import type {
   PendingAlertPayload,
   ProgIdCandidate,
   SingleApplyResult,
-  SnapshotMeta,
+  SnapshotEntryPreview,
+  SnapshotPage,
   SnapshotComparison,
   StaleOpenWithItem,
   StorageInfo,
@@ -458,6 +459,7 @@ const mockState = {
     },
   ],
   snoozeSecs: 0,
+  pauses: new Map<string, { until: number; expected: string }>(),
   customApps: [] as CustomAppInfo[],
   cleanupHistory: [] as Array<CleanupBackupMeta & { items: StaleOpenWithItem[] }>,
   staleOpenWith: [
@@ -572,6 +574,16 @@ export const api = {
     });
   },
 
+  async scanWorkspace(includeAllUser: boolean): Promise<{
+    associations: AssocSummary[];
+    comparison: { Ok: { id: string; updated_at: string; view: DiffReport } | null } | { Err: string };
+  }> {
+    if (!isTauriRuntime()) {
+      return { associations: await api.scanAssociations("all", includeAllUser), comparison: { Ok: null } };
+    }
+    return invoke("scan_workspace", { includeAllUser });
+  },
+
   async inspectTarget(target: string): Promise<AssocSummary> {
     const norm = target.trim().toLowerCase();
     if (!isTauriRuntime()) {
@@ -670,69 +682,64 @@ export const api = {
 
   async getCategoryCandidates(targets: string[]): Promise<CategoryAppOption[]> {
     if (!isTauriRuntime()) {
-      const hasDocs = targets.some((t) => [".doc", ".docx", ".pdf", ".txt", ".ppt", ".pptx", ".xls", ".xlsx"].includes(t));
-      if (hasDocs) {
-        return [
-          {
-            app_key: "exe:wps.exe",
-            display_name: "WPS Office",
-            executable: "C:\\Program Files\\Kingsoft\\WPS Office\\office6\\wps.exe",
-            resolved_icon: "mock:wps",
-            is_uwp: false,
-            is_custom: false,
-            target_prog_ids: {
-              ".doc": "WPS.Doc.6",
-              ".docx": "WPS.Docx.6",
-              ".xlsx": "ET.Xlsx.6",
-              ".pptx": "WPP.PPTX.6",
-              ".pdf": "KWPS.PDF.9",
-            },
-            already_current_targets: [".pptx"],
-            ucpd_targets: [".pdf", ".doc", ".docx", ".xlsx", ".pptx"],
+      const candidates: CategoryAppOption[] = [
+        {
+          app_key: "exe:wps.exe",
+          display_name: "WPS Office",
+          executable: "C:\\Program Files\\Kingsoft\\WPS Office\\office6\\wps.exe",
+          resolved_icon: "mock:wps",
+          is_uwp: false,
+          is_custom: false,
+          target_prog_ids: {
+            ".doc": "WPS.Doc.6",
+            ".docx": "WPS.Docx.6",
+            ".xlsx": "ET.Xlsx.6",
+            ".pptx": "WPP.PPTX.6",
+            ".pdf": "KWPS.PDF.9",
           },
-          {
-            app_key: "exe:powerpnt.exe",
-            display_name: "Microsoft PowerPoint",
-            executable: "C:\\Program Files\\Microsoft Office\\Root\\Office16\\POWERPNT.EXE",
-            resolved_icon: "mock:ppt",
-            is_uwp: false,
-            is_custom: false,
-            target_prog_ids: {
-              ".ppt": "PowerPoint.Show.8",
-              ".pptx": "PowerPoint.Show.12",
-            },
-            already_current_targets: [".ppt"],
-            ucpd_targets: [".ppt", ".pptx"],
+          already_current_targets: [".pptx"],
+          ucpd_targets: [".pdf", ".doc", ".docx", ".xlsx", ".pptx"],
+        },
+        {
+          app_key: "exe:powerpnt.exe",
+          display_name: "Microsoft PowerPoint",
+          executable: "C:\\Program Files\\Microsoft Office\\Root\\Office16\\POWERPNT.EXE",
+          resolved_icon: "mock:ppt",
+          is_uwp: false,
+          is_custom: false,
+          target_prog_ids: {
+            ".ppt": "PowerPoint.Show.8",
+            ".pptx": "PowerPoint.Show.12",
           },
-          {
-            app_key: "exe:winword.exe",
-            display_name: "Microsoft Word",
-            executable: "C:\\Program Files\\Microsoft Office\\Root\\Office16\\WINWORD.EXE",
-            resolved_icon: "mock:word",
-            is_uwp: false,
-            is_custom: false,
-            target_prog_ids: {
-              ".doc": "Word.Document.8",
-              ".docx": "Word.Document.12",
-              ".rtf": "Word.RTF.8",
-            },
-            already_current_targets: [".doc", ".docx"],
-            ucpd_targets: [".doc", ".docx"],
+          already_current_targets: [".ppt"],
+          ucpd_targets: [".ppt", ".pptx"],
+        },
+        {
+          app_key: "exe:winword.exe",
+          display_name: "Microsoft Word",
+          executable: "C:\\Program Files\\Microsoft Office\\Root\\Office16\\WINWORD.EXE",
+          resolved_icon: "mock:word",
+          is_uwp: false,
+          is_custom: false,
+          target_prog_ids: {
+            ".doc": "Word.Document.8",
+            ".docx": "Word.Document.12",
+            ".rtf": "Word.RTF.8",
           },
-          {
-            app_key: "exe:acrobat.exe",
-            display_name: "Adobe Acrobat DC",
-            executable: "C:\\Program Files (x86)\\Adobe\\Acrobat DC\\Acrobat\\Acrobat.exe",
-            resolved_icon: "mock:acrobat",
-            is_uwp: false,
-            is_custom: false,
-            target_prog_ids: { ".pdf": "Acrobat.Document.DC" },
-            already_current_targets: [".pdf"],
-            ucpd_targets: [".pdf"],
-          },
-        ];
-      }
-      return [
+          already_current_targets: [".doc", ".docx"],
+          ucpd_targets: [".doc", ".docx"],
+        },
+        {
+          app_key: "exe:acrobat.exe",
+          display_name: "Adobe Acrobat DC",
+          executable: "C:\\Program Files (x86)\\Adobe\\Acrobat DC\\Acrobat\\Acrobat.exe",
+          resolved_icon: "mock:acrobat",
+          is_uwp: false,
+          is_custom: false,
+          target_prog_ids: { ".pdf": "Acrobat.Document.DC" },
+          already_current_targets: [".pdf"],
+          ucpd_targets: [".pdf"],
+        },
         {
           app_key: "exe:potplayer.exe",
           display_name: "PotPlayer",
@@ -756,6 +763,35 @@ export const api = {
           ucpd_targets: [],
         },
       ];
+      // Like the native enumerator, always include the current handler.
+      for (const row of mockState.associations) {
+        const pid = row.effective_prog_id;
+        if (!pid || !targets.includes(row.target) ||
+            candidates.some((c) => c.target_prog_ids[row.target]?.toLowerCase() === pid.toLowerCase())) continue;
+        let current = candidates.find((c) => row.executable && row.executable === c.executable && !c.target_prog_ids[row.target]);
+        if (!current) {
+          current = {
+            app_key: row.executable ?? pid, display_name: row.display_name ?? pid,
+            executable: row.executable, resolved_icon: row.resolved_icon,
+            is_uwp: pid.startsWith("AppX"), is_custom: false,
+            already_current_targets: [], ucpd_targets: [], target_prog_ids: {},
+          };
+          candidates.push(current);
+        }
+        current.target_prog_ids[row.target] = pid;
+        if (row.likely_ucpd_protected) current.ucpd_targets.push(row.target);
+      }
+      return candidates.flatMap((app) => {
+        const ids = Object.fromEntries(Object.entries(app.target_prog_ids).filter(([t]) => targets.includes(t)));
+        if (!Object.keys(ids).length) return [];
+        return [{
+          ...app, target_prog_ids: ids,
+          already_current_targets: mockState.associations.filter((a) =>
+            ids[a.target] && ids[a.target].toLowerCase() === a.effective_prog_id?.toLowerCase()
+          ).map((a) => a.target),
+          ucpd_targets: app.ucpd_targets.filter((t) => t in ids),
+        }];
+      });
     }
     return invoke<CategoryAppOption[]>("get_category_candidates", { targets });
   },
@@ -1024,10 +1060,21 @@ export const api = {
 
   async setActiveProfile(id: string | null): Promise<AppSettings> {
     if (!isTauriRuntime()) {
+      if (mockState.settings.active_profile_id !== id) mockState.pauses.clear();
       mockState.settings.active_profile_id = id;
       return { ...mockState.settings };
     }
     return invoke<AppSettings>("set_active_profile", { id });
+  },
+
+  async setTargetPaused(profileId: string, target: string, paused: boolean): Promise<void> {
+    if (!isTauriRuntime()) {
+      const rule = mockState.profiles.find((p) => p.id === profileId)?.rules[target];
+      if (paused && rule) mockState.pauses.set(target, { until: Date.now() + 900_000, expected: rule.prog_id });
+      else mockState.pauses.delete(target);
+      return;
+    }
+    return invoke("set_target_paused", { profileId, target, paused });
   },
 
   async diffProfileById(id: string): Promise<DiffReport> {
@@ -1052,6 +1099,9 @@ export const api = {
       });
       return {
         profile_name: prof.name,
+        paused_targets: Object.fromEntries([...mockState.pauses]
+          .filter(([t, p]) => p.until > Date.now() && prof.rules[t]?.prog_id === p.expected)
+          .map(([t, p]) => [t, Math.ceil((p.until - Date.now()) / 1000)])),
         checked_at: new Date().toISOString(),
         matched_count: items.filter((i) => i.status === "matched").length,
         drifted_count: items.filter((i) => i.status === "drifted").length,
@@ -1184,9 +1234,31 @@ export const api = {
     return invoke<void>("export_dism_xml_file", { id, destPath });
   },
 
-  async listSnapshots(): Promise<SnapshotMeta[]> {
-    if (!isTauriRuntime()) return structuredClone(mockState.snapshots);
-    return invoke<SnapshotMeta[]>("list_all_snapshots");
+  async listSnapshots(format = "", page = 0): Promise<SnapshotPage> {
+    if (!isTauriRuntime()) {
+      const query = format.trim().toLowerCase();
+      const items = mockState.snapshots.flatMap((snap) => {
+        const entries = snap.entries.filter((e) => {
+          const target = e.target.toLowerCase();
+          return !query || target === query || target === "." + query;
+        });
+        return query && !entries.length ? [] : [{ ...snap, entries: entries.slice(0, 3) }];
+      }).sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
+      const pageCount = Math.ceil(items.length / 20);
+      const index = Math.min(page, Math.max(pageCount - 1, 0));
+      return { items: structuredClone(items.slice(index * 20, (index + 1) * 20)),
+        total: items.length, page: index, page_count: pageCount, unreadable: 0 };
+    }
+    return invoke<SnapshotPage>("list_all_snapshots", { format, page });
+  },
+
+  async snapshotEntries(path: string): Promise<SnapshotEntryPreview[]> {
+    if (!isTauriRuntime()) {
+      const snap = mockState.snapshots.find((s) => s.path === path);
+      if (!snap) throw new Error("找不到备份，请刷新历史记录");
+      return structuredClone(snap.entries);
+    }
+    return invoke<SnapshotEntryPreview[]>("snapshot_entries", { path });
   },
 
   async previewSnapshot(path: string): Promise<SnapshotComparison[]> {
@@ -1409,6 +1481,10 @@ export const api = {
   async alertKeepCurrent(displayed: PendingAlertPayload): Promise<void> {
     if (!isTauriRuntime()) return;
     return invoke<void>("alert_keep_current", { displayed });
+  },
+
+  async setAlertPreferences(dark: boolean | null, english: boolean | null): Promise<void> {
+    return invoke("set_alert_preferences", { dark, english });
   },
 
   async previewAlertPopup(): Promise<void> {

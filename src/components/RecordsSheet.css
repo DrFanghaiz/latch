@@ -1,0 +1,92 @@
+.lt-backup-tools,
+.lt-history-pages,
+.lt-app-stats-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.lt-backup-tools {
+  justify-content: space-between;
+  margin-block: -4px;
+}
+
+.lt-backup-tools .das-search {
+  flex: 1;
+  min-width: 0;
+  max-width: 240px;
+}
+
+.lt-history-pages {
+  width: 100%;
+}
+
+.lt-history-pages > span:first-child {
+  margin-right: auto;
+}
+
+.lt-backup-list .das-app-info {
+  flex: 1;
+  gap: 3px;
+}
+
+.lt-backup-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.lt-backup-title .das-mono {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.lt-backup-list .lt-snap-chip {
+  max-width: 100%;
+}
+
+.lt-backup-list .lt-snap-chip > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.lt-backup-list .lt-snap-chip-ext {
+  flex-shrink: 0;
+  max-width: 52%;
+}
+
+.lt-backup-list .lt-link-toggle {
+  align-self: center;
+  color: var(--accent-text);
+}
+
+.lt-backup-detail-status {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+}
+
+.lt-app-stats-toggle {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.lt-app-stats-toggle > span:first-child {
+  margin-right: auto;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.lt-app-stats-toggle:hover {
+  background: var(--bg-hover);
+}
