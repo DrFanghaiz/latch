@@ -51,7 +51,7 @@ export function CategoryBatchSheet({
   onApplied,
 }: CategoryBatchSheetProps) {
   const { tr, categoryLabel } = useI18n();
-  const { noteDefaults } = useChanges();
+  const { noteDefaults, notePending } = useChanges();
   // Keep the opening filter even when a system refresh changes the search results.
   const [session, setSession] = useState({ open, category: initialCategory, targets: scopedTargets });
   const { category, targets } = session;
@@ -262,6 +262,7 @@ export function CategoryBatchSheet({
         mappings,
         syncActiveProfile ? syncProfileId : null
       );
+      notePending(rep.items, { saveTo: syncActiveProfile ? syncProfileId : null });
       const issues = applyIssueSummary(rep, tr);
       if (issues) {
         setLastReport({ ...rep, app: selectedApp });

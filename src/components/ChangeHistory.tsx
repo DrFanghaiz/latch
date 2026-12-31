@@ -2,7 +2,8 @@ import { createContext, lazy, Suspense, useContext, useState } from "react";
 import { ArrowRight, Undo2 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
-import type { AssocProfile, AssociationRule, BatchApplyReport, RuleChanges, SingleApplyResult } from "../types";
+import type { AssocProfile, AssociationRule, BatchApplyItem, BatchApplyReport, RuleChanges, SingleApplyResult } from "../types";
+import { pendingRequest, type PendingRequest, type PendingSource, type Progress } from "../utils/pendingTasks";
 import { Button, Modal, toast } from "./ui";
 
 const HistoryRestoreModal = lazy(() => import("./HistoryRestoreModal").then((m) => ({ default: m.HistoryRestoreModal })));
@@ -19,8 +20,14 @@ export const useChanges = () => useContext(ChangeContext)!;
 export function useChangeHistory() {
   const [recent, setRecent] = useState<Change[]>([]);
   const [review, setReview] = useState<Change | null>(null);
+  const [request, setRequest] = useState<PendingRequest | null>(null);
+  const [progress, setProgress] = useState<Progress>();
+  const [storageVersion, setStorageVersion] = useState(0);
   const { tr } = useI18n();
 
+  function notePending(items: BatchApplyItem[], source?: PendingSource) {
+    setRequest(pendingRequest(items, source));
+  }
   function remember(change: Change, message?: string) {
     setRecent((items) => [change, ...items.slice(0, 9)]);
     if (message) toast.changed(message, () => setReview(change));
@@ -46,13 +53,17 @@ export function useChangeHistory() {
   function clear() {
     setRecent([]);
     setReview(null);
+    setRequest(null);
+    setProgress(undefined);
+    setStorageVersion((n) => n + 1);
     toast.clearUndo();
   }
   function forget(change: Change) {
     setRecent((items) => items.filter((item) => item !== change));
     toast.clearUndo();
   }
-  return { recent, review, setReview, clear, forget, noteDefaults, noteRules };
+  return { recent, review, setReview, clear, forget, noteDefaults, noteRules,
+    notePending, request, progress, setProgress, storageVersion };
 }
 
 export function ChangeReview({ guardedProfile, stateVersion, onChanged }: {

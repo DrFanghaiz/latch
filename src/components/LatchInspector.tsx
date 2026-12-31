@@ -59,7 +59,7 @@ export function LatchInspector({
   onAcceptActual,
   onOpenPortableRegister,
 }: LatchInspectorProps) {
-  const { noteDefaults, noteRules } = useChanges();
+  const { noteDefaults, noteRules, notePending } = useChanges();
   const { tr, categoryLabel } = useI18n();
   const [loading, setLoading] = useState(false);
   const [candidates, setCandidates] = useState<ProgIdCandidate[]>([]);
@@ -248,6 +248,12 @@ export function LatchInspector({
     const syncProfileId = activeProfile && currentRule && !paused ? activeProfile.id : null;
     try {
       const res = await api.applySingle(target, cand.prog_id, syncProfileId);
+      notePending([{
+        target,
+        expected_prog_id: cand.prog_id,
+        previous_prog_id: effectiveSummary?.effective_prog_id ?? null,
+        outcome: { Ok: res.outcome },
+      }]);
       if (res.outcome.kind === "applied") {
         if (res.outcome.verified_match) {
           if (res.profile_sync_error) {

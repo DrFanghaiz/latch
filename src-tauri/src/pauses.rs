@@ -53,6 +53,63 @@ impl AppState {
     }
 }
 
+fn resume(app: AppHandle, state: Arc<AppState>, target: String, until: Instant) {
+    if let Err(e) = run_watchdog_check(
+        &app,
+        &state,
+        WatchdogTrigger::Resume,
+        Some((&target, until)),
+    ) {
+        send_system_toast(&app, "无法检查暂停的格式", &e);
+    }
+    emit_ui_state_changed_if_open(&app);
+}
+
+// The caller holds profile_writes until the pause and any associated write are
+// both visible. A registry notification can never race the undo and reverse it.
+pub(super) fn update_pause(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    profile_id: String,
+    target: String,
+    rule: &AssociationRule,
+    paused: bool,
+) -> Instant {
+    let until = if paused {
+        Instant::now() + LENGTH
+    } else {
+        Instant::now()
+    };
+    state.pauses.lock().unwrap().insert(
+        target.clone(),
+        Pause {
+            profile_id,
+            expected: rule.prog_id.clone(),
+            until,
+        },
+    );
+    state
+        .notified_drifts
+        .lock()
+        .unwrap()
+        .retain(|(t, _)| t != &target);
+    // Keep the auto-restore rate limiter intact when pausing and resuming.
+    let alert = state.pending_alert.lock().unwrap().clone();
+    if let Some(a) = alert.filter(|a| !a.is_preview && a.items.iter().any(|i| i.target == target)) {
+        finish_alert(app, state, &a);
+    }
+
+    if paused {
+        let app = app.clone();
+        let state = state.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep_until(until.into()).await;
+            tauri::async_runtime::spawn_blocking(move || resume(app, state, target, until));
+        });
+    }
+    until
+}
+
 #[tauri::command]
 pub(super) async fn set_target_paused(
     app: AppHandle,
@@ -69,50 +126,10 @@ pub(super) async fn set_target_paused(
         }
         let (_, profile) = state.load_profile(&profile_id)?;
         let rule = profile.rules.get(&target).ok_or("该格式已移出配置")?;
-        let until = if paused {
-            Instant::now() + LENGTH
-        } else {
-            Instant::now()
-        };
-        state.pauses.lock().unwrap().insert(
-            target.clone(),
-            Pause {
-                profile_id,
-                expected: rule.prog_id.clone(),
-                until,
-            },
-        );
-        state
-            .notified_drifts
-            .lock()
-            .unwrap()
-            .retain(|(t, _)| t != &target);
-        // Keep the auto-restore rate limiter intact when pausing and resuming.
-        let alert = state.pending_alert.lock().unwrap().clone();
-        if let Some(a) =
-            alert.filter(|a| !a.is_preview && a.items.iter().any(|i| i.target == target))
-        {
-            finish_alert(&app, &state, &a);
-        }
+        let until = update_pause(&app, &state, profile_id, target.clone(), rule, paused);
         drop(write);
-        let check = move || {
-            if let Err(e) = run_watchdog_check(
-                &app,
-                &state,
-                WatchdogTrigger::Resume,
-                Some((&target, until)),
-            ) {
-                send_system_toast(&app, "无法检查暂停的格式", &e);
-            }
-            emit_ui_state_changed_if_open(&app);
-        };
-        if paused {
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep_until(until.into()).await;
-                tauri::async_runtime::spawn_blocking(check);
-            });
-        } else {
-            check();
+        if !paused {
+            resume(app, state, target, until);
         }
         Ok(())
     })

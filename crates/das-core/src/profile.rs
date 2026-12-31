@@ -1012,6 +1012,29 @@ pub fn apply_profile(
     profile: &AssocProfile,
     opts: &ApplyOptions,
 ) -> Result<BatchApplyReport, String> {
+    apply_profile_with_review(env, profile, opts, None)
+}
+
+fn check_reviewed_default(
+    target: &str,
+    observed: &BTreeMap<String, String>,
+    current: Option<&str>,
+) -> Result<(), String> {
+    if matches!((observed.get(target), current), (Some(before), Some(now)) if before.eq_ignore_ascii_case(now))
+    {
+        Ok(())
+    } else {
+        Err(format!("{target} 的默认应用已变化，请重新核对"))
+    }
+}
+
+/// When restoring from the log, the confirmed selection applies only to the defaults shown there.
+pub fn apply_profile_with_review(
+    env: &SystemEnv,
+    profile: &AssocProfile,
+    opts: &ApplyOptions,
+    observed: Option<&BTreeMap<String, String>>,
+) -> Result<BatchApplyReport, String> {
     let filter_set: Option<Vec<String>> = opts
         .target_filter
         .as_ref()
@@ -1028,6 +1051,9 @@ pub fn apply_profile(
             }
         }
         let prev = session.query_current_default(target)?;
+        if let Some(review) = observed {
+            check_reviewed_default(target, review, prev.as_deref())?;
+        }
         let already = prev
             .as_deref()
             .map(|p| p.eq_ignore_ascii_case(&rule.prog_id))
@@ -1078,7 +1104,27 @@ pub fn apply_profile(
         }
     }
 
+    let planned = work_list.len();
     for (target, rule, prev) in work_list {
+        // Windows and other installers do not share our lock. A later format
+        // may have changed while the backup or an earlier write was in progress.
+        if let Some(review) = observed {
+            let checked = session
+                .query_current_default(target)
+                .and_then(|now| check_reviewed_default(target, review, now.as_deref()));
+            if let Err(reason) = checked {
+                if let Some((snap, _)) = &mut backup {
+                    snap.previous_states.remove(target);
+                }
+                items.push(BatchApplyItem {
+                    target: target.clone(),
+                    expected_prog_id: rule.prog_id.clone(),
+                    previous_prog_id: prev,
+                    outcome: Err(reason),
+                });
+                continue;
+            }
+        }
         let outcome = if opts.dry_run {
             if !is_prog_id_valid(&rule.prog_id) {
                 Ok(ApplyOutcome::TargetProgIdMissing {
@@ -1107,6 +1153,13 @@ pub fn apply_profile(
         });
     }
 
+    if let Some((snap, path)) = &backup {
+        // finish removes an empty backup and keeps uncertain writes for recovery.
+        if !snap.previous_states.is_empty() && snap.previous_states.len() != planned {
+            write_json_atomic(path, snap)
+                .map_err(|e| format!("操作已执行，还原点未能缩减：{e}"))?;
+        }
+    }
     BatchApplyReport::finish(profile.name.clone(), opts.dry_run, backup, items)
 }
 
@@ -1143,6 +1196,15 @@ pub fn export_dism_xml(profile: &AssocProfile) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reviewed_restore_rechecks_each_default_after_planning() {
+        let observed = BTreeMap::from([(".docx".into(), "Office.Doc".into())]);
+        assert!(check_reviewed_default(".docx", &observed, Some("office.doc")).is_ok());
+        assert!(check_reviewed_default(".docx", &observed, Some("Later.Doc")).is_err());
+        assert!(check_reviewed_default(".docx", &observed, None).is_err());
+        assert!(check_reviewed_default(".txt", &observed, Some("Office.Doc")).is_err());
+    }
 
     #[test]
     fn dashboard_reuses_scanned_rows_and_checks_unlisted_rules() {

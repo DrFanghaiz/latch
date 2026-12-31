@@ -31,16 +31,25 @@ export const GlassOptics = memo(function GlassOptics() {
   useEffect(() => {
     const motion = window.matchMedia("(prefers-reduced-motion: reduce), (forced-colors: active)");
     const surfaces = document.querySelectorAll<HTMLElement>(".lt-topbar, .lt-nav");
+    let frame = 0;
+    let pending: { surface: HTMLElement; x: number; y: number } | undefined;
     const reflect = (event: PointerEvent) => {
       if (motion.matches || event.pointerType !== "mouse" || document.documentElement.dataset.glass === "solid") return;
-      const surface = event.currentTarget as HTMLElement;
-      const bounds = surface.getBoundingClientRect();
-      const x = event.clientX - bounds.left;
-      const y = event.clientY - bounds.top + surface.scrollTop;
-      surface.style.setProperty("--glint", `${x}px ${y}px`);
+      pending = { surface: event.currentTarget as HTMLElement, x: event.clientX, y: event.clientY };
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const { surface, x, y } = pending!;
+        const bounds = surface.getBoundingClientRect();
+        const position = `${Math.round(x - bounds.left)}px ${Math.round(y - bounds.top + surface.scrollTop)}px`;
+        if (surface.style.getPropertyValue("--glint") !== position) surface.style.setProperty("--glint", position);
+      });
     };
     surfaces.forEach((surface) => surface.addEventListener("pointermove", reflect));
-    return () => surfaces.forEach((surface) => surface.removeEventListener("pointermove", reflect));
+    return () => {
+      cancelAnimationFrame(frame);
+      surfaces.forEach((surface) => surface.removeEventListener("pointermove", reflect));
+    };
   }, []);
 
   return (

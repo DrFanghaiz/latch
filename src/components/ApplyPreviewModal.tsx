@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { ArrowRight, RotateCcw } from "lucide-react";
+import { useLayoutEffect, useMemo, useState } from "react";
+import { ArrowRight, BookmarkPlus, RotateCcw } from "lucide-react";
 import { useI18n } from "../i18n";
 import type { DiffItem } from "../types";
 import { Button, Modal } from "./ui";
@@ -10,6 +10,7 @@ interface ApplyPreviewModalProps {
   items: DiffItem[];
   scopeLabel?: string;
   applying: boolean;
+  saveCurrent?: boolean;
   onClose: () => void;
   onConfirm: (selectedTargets: string[]) => void;
 }
@@ -20,6 +21,7 @@ export function ApplyPreviewModal({
   items,
   scopeLabel,
   applying,
+  saveCurrent = false,
   onClose,
   onConfirm,
 }: ApplyPreviewModalProps) {
@@ -31,7 +33,8 @@ export function ApplyPreviewModal({
 
   const [selected, setSelected] = useState<Map<string, DiffItem> | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // Commit the initial selection before the first frame becomes interactive.
     // A refresh can remove obsolete choices but must not opt in a new app or target.
     setSelected((prev) =>
       open
@@ -42,7 +45,7 @@ export function ApplyPreviewModal({
 
   const selectedTargets = restorable.filter((item) => isSelected(selected, item)).map((item) => item.target);
   const directCount = restorable.filter((i) => !i.likely_ucpd_protected).length;
-  const hasUcpd = restorable.some((i) => i.likely_ucpd_protected);
+  const hasUcpd = !saveCurrent && restorable.some((i) => i.likely_ucpd_protected);
 
   const toggle = (item: DiffItem) => {
     setSelected((prev) => {
@@ -58,7 +61,8 @@ export function ApplyPreviewModal({
       open={open}
       wide
       onClose={() => !applying && onClose()}
-      title={tr(`按「${profileName}」更改默认应用`, `Apply defaults from “${profileName}”`)}
+      title={saveCurrent ? tr(`保留当前应用，更新「${profileName}」`, `Keep current apps in “${profileName}”`)
+        : tr(`按「${profileName}」更改默认应用`, `Apply defaults from “${profileName}”`)}
       footer={
         <>
           <Button variant="ghost" disabled={applying} onClick={onClose}>
@@ -68,10 +72,11 @@ export function ApplyPreviewModal({
             variant="primary"
             loading={applying}
             disabled={selectedTargets.length === 0}
-            icon={<RotateCcw size={13} />}
+            icon={saveCurrent ? <BookmarkPlus size={13} /> : <RotateCcw size={13} />}
             onClick={() => onConfirm(selectedTargets)}
           >
-            {tr(`按配置更改所选项 (${selectedTargets.length})`, `Apply to selected (${selectedTargets.length})`)}
+            {saveCurrent ? tr(`更新配置 (${selectedTargets.length})`, `Update profile (${selectedTargets.length})`)
+              : tr(`按配置更改所选项 (${selectedTargets.length})`, `Apply to selected (${selectedTargets.length})`)}
           </Button>
         </>
       }
@@ -92,7 +97,8 @@ export function ApplyPreviewModal({
         }}
       >
         <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
-          {tr("当前默认应用 → 配置中的应用", "Current app → Saved app")}
+          {saveCurrent ? tr("配置中的应用 → 当前默认应用", "Saved app → Current app")
+            : tr("当前默认应用 → 配置中的应用", "Current app → Saved app")}
         </span>
         <div style={{ display: "inline-flex", gap: 4 }}>
           <Button
@@ -143,25 +149,27 @@ export function ApplyPreviewModal({
           const actual = item.status === "unset"
             ? tr("未设置", "Unset")
             : item.actual_display_name ?? item.actual_prog_id ?? tr("未知", "Unknown");
+          const [from, to] = saveCurrent ? [item.expected_display_name, actual] : [actual, item.expected_display_name];
           return (
             <label key={item.target} className="lt-preview-row">
               <input
                 type="checkbox"
+                aria-label={item.target}
                 checked={checked}
                 disabled={applying}
                 onChange={() => toggle(item)}
               />
               <span className="lt-preview-ext">{item.target}</span>
               <span className="lt-preview-diff">
-                <span className="lt-preview-old" title={actual}>
-                  {actual}
+                <span className="lt-preview-old" title={from}>
+                  {from}
                 </span>
                 <ArrowRight size={12} color="var(--text-muted)" />
-                <span className="lt-preview-new" title={item.expected_display_name}>
-                  {item.expected_display_name}
+                <span className="lt-preview-new" title={to}>
+                  {to}
                 </span>
               </span>
-              {item.likely_ucpd_protected ? (
+              {!saveCurrent && item.likely_ucpd_protected ? (
                 <span className="lt-stage-note">{tr("可能需确认", "May prompt")}</span>
               ) : (
                 <span />
@@ -171,7 +179,8 @@ export function ApplyPreviewModal({
         })}
       </div>
       <div className="lt-review-note">
-        {tr("只更改勾选的格式。更改前自动备份，可在「历史」中还原。", "Only checked formats change. Find the backup in History to undo changes.")}
+        {saveCurrent ? tr("只更新勾选的保护规则，Windows 默认应用保持不变。", "Only selected rules change. Windows defaults stay as they are.")
+          : tr("只更改勾选的格式。更改前自动备份，可在「历史」中还原。", "Only checked formats change. Find the backup in History to undo changes.")}
       </div>
     </Modal>
   );

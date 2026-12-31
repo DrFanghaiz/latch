@@ -1,4 +1,11 @@
 /* Glass belongs to the controls above the document. Rows and menus keep their own ink and surface. */
+/* Only the two optical layers need pointer coordinates, not every toolbar descendant. */
+@property --glint {
+  syntax: "<length>+";
+  inherits: false;
+  initial-value: -200px -200px;
+}
+
 .lt-sections .lt-direct-result {
   height: auto;
   width: 100%;
@@ -120,6 +127,7 @@
     /* The moving light sits below the labels. Its narrow rim catches the edge. */
     [data-glass]:not([data-glass="solid"]) :is(.lt-topbar, .lt-nav) {
       &::before, &::after {
+        --glint: inherit;
         content: "";
         position: absolute;
         inset: 0;

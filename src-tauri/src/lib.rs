@@ -1,3 +1,4 @@
+mod guard_actions;
 mod health;
 mod history;
 mod icons;
@@ -7,8 +8,9 @@ mod pauses;
 mod pending;
 mod storage;
 mod updater;
+mod workspace;
 
-use das_core::applier::{apply_association_with_options, notify_shell_assoc_changed, ApplyOutcome};
+use das_core::applier::{apply_association_with_options, ApplyOutcome};
 use das_core::assoc::{
     list_prog_id_candidates, query_current_default, resolve_prog_id_display_name,
     resolve_prog_id_executable, ProgIdCandidate, ProgIdMetaCache, RegisteredAppIndex,
@@ -166,6 +168,10 @@ pub struct AuditEvent {
     pub target: String,
     pub detail: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_prog_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_app: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actual_app: Option<String>,
@@ -188,6 +194,8 @@ struct DriftObservation {
 
 #[derive(Debug, Default, Clone)]
 struct AuditEventMeta {
+    profile_id: Option<String>,
+    expected_prog_id: Option<String>,
     expected_app: Option<String>,
     actual_app: Option<String>,
     actual_prog_id: Option<String>,
@@ -230,6 +238,7 @@ struct AppState {
     profile_writes: Mutex<()>,
     pending_alert: Mutex<Option<PendingAlertPayload>>,
     pending_restore: Mutex<pending::PendingRestore>,
+    workspace: Mutex<workspace::Cache>,
     icons: icons::IconRegistry,
     suspend: memory::SuspendController,
     trusted_update: Mutex<Option<updater::TrustedUpdatePlan>>,
@@ -237,7 +246,8 @@ struct AppState {
     update_check_in_progress: AtomicBool,
     last_auto_check_epoch: AtomicU64,
     notified_drifts: Mutex<HashSet<(String, String)>>,
-    auto_restore_hits: Mutex<HashMap<String, Vec<Instant>>>,
+    auto_restore_hits: Mutex<HashMap<String, guard_actions::AttemptWindow>>,
+    guard_actions: Mutex<BTreeMap<String, guard_actions::Notice>>,
     snoozed_until: Mutex<GlobalSnoozeState>,
     pauses: Mutex<HashMap<String, pauses::Pause>>,
     menu_snooze_minutes: AtomicU64,
@@ -456,20 +466,6 @@ impl AppState {
     fn is_snooze_generation_current(&self, gen: u64) -> bool {
         self.snoozed_until.lock().unwrap().generation == gen
     }
-
-    /// Circuit breaker: returns `true` if `target` is allowed to auto-restore right now,
-    /// or `false` if it has already been auto-restored too many times in the last 60s.
-    fn record_auto_restore_attempt(&self, target: &str) -> bool {
-        let now = Instant::now();
-        let mut guard = self.auto_restore_hits.lock().unwrap();
-        let list = guard.entry(target.to_string()).or_default();
-        list.retain(|t| now.duration_since(*t).as_secs() < AUTO_RESTORE_WINDOW_SECS);
-        if list.len() >= AUTO_RESTORE_MAX_HITS {
-            return false;
-        }
-        list.push(now);
-        true
-    }
 }
 
 fn sanitize_id(id: &str) -> String {
@@ -687,12 +683,13 @@ fn observe_drift(
 }
 
 fn build_drift_audit_meta(
-    expected_display_name: &str,
+    profile_id: &str,
+    item: &das_core::profile::DiffItem,
     actual_label: &str,
-    actual_prog_id: Option<&str>,
     running_procs_cache: &mut Option<HashSet<String>>,
     trigger: WatchdogTrigger,
 ) -> AuditEventMeta {
+    let actual_prog_id = item.actual_prog_id.as_deref();
     let actual_exe = actual_prog_id.and_then(resolve_prog_id_executable);
     let procs = running_procs_cache.get_or_insert_with(snapshot_running_process_names);
     let recently_modified = actual_exe
@@ -711,7 +708,9 @@ fn build_drift_audit_meta(
         None
     };
     AuditEventMeta {
-        expected_app: Some(expected_display_name.to_string()),
+        profile_id: Some(profile_id.to_string()),
+        expected_prog_id: Some(item.expected_prog_id.clone()),
+        expected_app: Some(item.expected_display_name.clone()),
         actual_app: Some(actual_label.to_string()),
         actual_prog_id: actual_prog_id.map(str::to_string),
         actual_executable: actual_exe,
@@ -909,6 +908,7 @@ fn reset_guard_context(app: &AppHandle, state: &Arc<AppState>) {
     *state.pending_restore.lock().unwrap() = pending::PendingRestore::default();
     state.notified_drifts.lock().unwrap().clear();
     state.auto_restore_hits.lock().unwrap().clear();
+    state.guard_actions.lock().unwrap().clear();
     close_alert_window(app, state);
 }
 
@@ -1159,14 +1159,22 @@ fn validate_alert(
     Ok(())
 }
 
+enum RestoreReview<'a> {
+    Alert(&'a PendingAlertPayload),
+    Selection {
+        expected: Option<&'a BTreeMap<String, String>>,
+        observed: Option<&'a BTreeMap<String, String>>,
+    },
+    Tray,
+}
+
 fn execute_profile_restore(
     app: &AppHandle,
     state: &Arc<AppState>,
     id: &str,
     only_drifted: bool,
     targets: Option<Vec<String>>,
-    alert: Option<&PendingAlertPayload>,
-    expected: Option<&BTreeMap<String, String>>,
+    review: RestoreReview<'_>,
 ) -> Result<BatchApplyReport, String> {
     let write = state.profile_writes.lock().unwrap();
     if state.settings.lock().unwrap().active_profile_id.as_deref() != Some(id) {
@@ -1174,13 +1182,25 @@ fn execute_profile_restore(
     }
     let env = probe_system_env()?;
     let (_, profile) = state.load_profile(id)?;
-    if let Some(expected) = expected {
-        pending::check_rules(&profile, targets.as_deref(), expected)?;
-    }
-    if let Some(displayed) = alert {
-        validate_alert(state, displayed, &profile)?;
-    }
-    let report = apply_profile(
+    let observed = match review {
+        RestoreReview::Selection { expected, observed } => {
+            if let Some(expected) = expected {
+                pending::check_rules(&profile, targets.as_deref(), expected)?;
+            }
+            if observed.is_some_and(|values| {
+                values.is_empty() || Some(values.len()) != targets.as_ref().map(Vec::len)
+            }) {
+                return Err("请选择要处理的格式".into());
+            }
+            observed
+        }
+        RestoreReview::Alert(displayed) => {
+            validate_alert(state, displayed, &profile)?;
+            None
+        }
+        RestoreReview::Tray => None,
+    };
+    let report = das_core::profile::apply_profile_with_review(
         &env,
         &profile,
         &ApplyOptions {
@@ -1189,6 +1209,7 @@ fn execute_profile_restore(
             target_filter: targets,
             snapshot_dir: Some(state.snapshots_dir()),
         },
+        observed,
     )?;
 
     state
@@ -1399,7 +1420,7 @@ fn run_watchdog_check(
         }
     }
     let paused = state.paused_targets(&profile);
-    let report = diff_profile(&profile)?;
+    let mut report = diff_profile(&profile)?;
     let current = state.settings.lock().unwrap().clone();
     if let WatchdogTrigger::GlobalResume { expected_gen } = trigger {
         if !state.is_snooze_generation_current(expected_gen) {
@@ -1443,11 +1464,20 @@ fn run_watchdog_check(
     let mut auto_restored: Vec<String> = Vec::new();
     let mut ucpd_blocked: Vec<String> = Vec::new();
     let mut recorded_only_count = 0usize;
-    let mut any_auto_written = false;
+    let mut limited_targets = Vec::new();
     let mut audit_events = Vec::new();
     let mut remaining_abnormal = report.missing_target_count;
 
-    let mut env_cache: Option<Option<SystemEnv>> = None;
+    let automatic = match guard_actions::apply_automatic(state, &profile, &report, &paused, resume)
+    {
+        Ok(outcomes) => outcomes,
+        Err(error) => {
+            // Keep ordinary notifications and RecordOnly entries available if
+            // preparing a backup or reading the automatic batch failed.
+            send_system_toast(app, "自动改回未完成，请核对默认应用", &error);
+            HashMap::new()
+        }
+    };
     let mut running_procs_cache: Option<HashSet<String>> = None;
 
     {
@@ -1469,7 +1499,7 @@ fn run_watchdog_check(
             .collect();
         notified.retain(|key| current_drifts.contains(key));
 
-        for item in &report.items {
+        for item in &mut report.items {
             let is_abnormal = matches!(item.status, DiffStatus::Drifted | DiffStatus::Unset);
             if !is_abnormal {
                 continue;
@@ -1478,6 +1508,27 @@ fn run_watchdog_check(
             if paused.contains_key(&item.target) || resume.is_some_and(|(t, _)| t != item.target) {
                 remaining_abnormal += 1;
                 continue;
+            }
+            // Registry changes can arrive between detection and the pre-write backup.
+            // Always present the app from that backup, never an earlier observation.
+            if let Some(guard_actions::Decision::Attempted(attempt)) = automatic.get(&item.target) {
+                state.guard_actions.lock().unwrap().remove(&item.target);
+                if matches!(attempt.outcome, Ok(ApplyOutcome::AlreadyMatched { .. })) {
+                    report.matched_count += 1;
+                    continue;
+                }
+                if item.actual_prog_id != attempt.previous_prog_id {
+                    item.actual_prog_id.clone_from(&attempt.previous_prog_id);
+                    let prev = item.actual_prog_id.as_deref();
+                    item.actual_display_name = prev.map(resolve_prog_id_display_name);
+                    item.actual_executable_missing =
+                        prev.is_some_and(|pid| ProgIdMetaCache::default().executable_missing(pid));
+                    item.status = if prev.is_some() {
+                        DiffStatus::Drifted
+                    } else {
+                        DiffStatus::Unset
+                    };
+                }
             }
             let actual_key = item
                 .actual_prog_id
@@ -1496,9 +1547,9 @@ fn run_watchdog_check(
                 recorded_only_count += 1;
                 if notified.insert(drift_key) {
                     let meta = build_drift_audit_meta(
-                        &item.expected_display_name,
+                        &active_id,
+                        item,
                         actual_label,
-                        item.actual_prog_id.as_deref(),
                         &mut running_procs_cache,
                         trigger,
                     );
@@ -1515,113 +1566,91 @@ fn run_watchdog_check(
                 continue;
             }
 
-            if item.guard_mode == GuardMode::AutoRestore {
-                // Notification deduplication must not suppress recovery after a transient failure.
-                if !state.record_auto_restore_attempt(&item.target) {
+            match automatic.get(&item.target) {
+                Some(guard_actions::Decision::Limited { first }) => {
                     remaining_abnormal += 1;
-                    if notified.insert(drift_key) || manual_trigger {
-                        newly_drifted.push(item.target.clone());
-                        alert_items.push(AlertDriftItem {
-                            target: item.target.clone(),
-                            expected_prog_id: item.expected_prog_id.clone(),
-                            expected_display_name: item.expected_display_name.clone(),
-                            actual_prog_id: item.actual_prog_id.clone(),
-                            actual_executable_missing: item.actual_executable_missing,
-                            actual_display_name: item.actual_display_name.clone(),
-                            likely_ucpd_protected: item.likely_ucpd_protected,
-                            deeplink_uri: item.deeplink.uri.clone(),
-                        });
-                        let meta = build_drift_audit_meta(
-                            &item.expected_display_name,
-                            actual_label,
-                            item.actual_prog_id.as_deref(),
-                            &mut running_procs_cache,
-                            trigger,
-                        );
-                        audit_events.push(AuditEvent::new(
+                    notified.insert(drift_key);
+                    if *first {
+                        limited_targets.push(item.target.clone());
+                        let event = AuditEvent::new(
                             "drifted",
                             &item.target,
                             format!(
                                 "过去 {AUTO_RESTORE_WINDOW_SECS} 秒内已尝试改回 {} 共 {AUTO_RESTORE_MAX_HITS} 次，暂不再自动尝试。配置中使用 {}，当前为 {}",
                                 item.target, item.expected_display_name, actual_label
                             ),
-                            meta,
-                        ));
+                            build_drift_audit_meta(&active_id, item, actual_label, &mut running_procs_cache, trigger),
+                        );
+                        guard_actions::remember(state, &profile, item, &event);
+                        audit_events.push(event);
                     }
                     continue;
                 }
-
-                let env_opt = env_cache.get_or_insert_with(|| probe_system_env().ok());
-                if let Some(env) = env_opt.as_ref() {
-                    match apply_association_with_options(
-                        env,
-                        &item.target,
-                        &item.expected_prog_id,
-                        false,
-                        true,
-                    ) {
-                        Ok(ApplyOutcome::Applied {
-                            verified_match: true,
-                            ..
-                        }) => {
-                            any_auto_written = true;
-                            auto_restored.push(item.target.clone());
-                            notified.retain(|(t, _)| t != &item.target);
-                            let meta = build_drift_audit_meta(
-                                &item.expected_display_name,
+                Some(guard_actions::Decision::Attempted(attempt)) => match &attempt.outcome {
+                    Ok(ApplyOutcome::Applied {
+                        verified_match: true,
+                        ..
+                    }) => {
+                        auto_restored.push(item.target.clone());
+                        notified.retain(|(t, _)| t != &item.target);
+                        let event = AuditEvent::new(
+                            "auto_restored",
+                            &item.target,
+                            format!(
+                                "检测到默认应用为 {}，已按配置自动改回 {}",
+                                actual_label, item.expected_display_name
+                            ),
+                            build_drift_audit_meta(
+                                &active_id,
+                                item,
                                 actual_label,
-                                item.actual_prog_id.as_deref(),
                                 &mut running_procs_cache,
                                 trigger,
-                            );
+                            ),
+                        );
+                        guard_actions::remember(state, &profile, item, &event);
+                        audit_events.push(event);
+                        continue;
+                    }
+                    Ok(
+                        ApplyOutcome::UcpdProtected { .. }
+                        | ApplyOutcome::UnsupportedHashVersion { .. },
+                    ) => {
+                        remaining_abnormal += 1;
+                        if notified.insert(drift_key) || manual_trigger {
+                            ucpd_blocked.push(item.target.clone());
+                            alert_items.push(AlertDriftItem {
+                                target: item.target.clone(),
+                                expected_prog_id: item.expected_prog_id.clone(),
+                                expected_display_name: item.expected_display_name.clone(),
+                                actual_prog_id: item.actual_prog_id.clone(),
+                                actual_executable_missing: item.actual_executable_missing,
+                                actual_display_name: item.actual_display_name.clone(),
+                                likely_ucpd_protected: true,
+                                deeplink_uri: item.deeplink.uri.clone(),
+                            });
                             audit_events.push(AuditEvent::new(
-                                "auto_restored",
+                                "drifted",
                                 &item.target,
                                 format!(
-                                    "检测到默认应用为 {}，已按配置自动改回 {}",
-                                    actual_label, item.expected_display_name
+                                    "配置中使用 {}，当前为 {}。请在 Windows 设置中确认。",
+                                    item.expected_display_name, actual_label
                                 ),
-                                meta,
-                            ));
-                            continue;
-                        }
-                        Ok(ApplyOutcome::UcpdProtected { .. })
-                        | Ok(ApplyOutcome::UnsupportedHashVersion { .. }) => {
-                            remaining_abnormal += 1;
-                            if notified.insert(drift_key) || manual_trigger {
-                                ucpd_blocked.push(item.target.clone());
-                                alert_items.push(AlertDriftItem {
-                                    target: item.target.clone(),
-                                    expected_prog_id: item.expected_prog_id.clone(),
-                                    expected_display_name: item.expected_display_name.clone(),
-                                    actual_prog_id: item.actual_prog_id.clone(),
-                                    actual_executable_missing: item.actual_executable_missing,
-                                    actual_display_name: item.actual_display_name.clone(),
-                                    likely_ucpd_protected: true,
-                                    deeplink_uri: item.deeplink.uri.clone(),
-                                });
-                                let meta = build_drift_audit_meta(
-                                    &item.expected_display_name,
+                                build_drift_audit_meta(
+                                    &active_id,
+                                    item,
                                     actual_label,
-                                    item.actual_prog_id.as_deref(),
                                     &mut running_procs_cache,
                                     trigger,
-                                );
-                                audit_events.push(AuditEvent::new(
-                                    "drifted",
-                                    &item.target,
-                                    format!(
-                                        "配置中使用 {}，当前为 {}。请在 Windows 设置中确认。",
-                                        item.expected_display_name, actual_label
-                                    ),
-                                    meta,
-                                ));
-                            }
-                            continue;
+                                ),
+                            ));
                         }
-                        _ => {}
+                        continue;
                     }
-                }
+                    // Unverified or failed writes still follow the standard drift prompt.
+                    _ => {}
+                },
+                None => {}
             }
 
             remaining_abnormal += 1;
@@ -1638,9 +1667,9 @@ fn run_watchdog_check(
                     deeplink_uri: item.deeplink.uri.clone(),
                 });
                 let meta = build_drift_audit_meta(
-                    &item.expected_display_name,
+                    &active_id,
+                    item,
                     actual_label,
-                    item.actual_prog_id.as_deref(),
                     &mut running_procs_cache,
                     trigger,
                 );
@@ -1664,9 +1693,6 @@ fn run_watchdog_check(
         if let Err(e) = storage::append_audit(&audit_path, audit_events) {
             send_system_toast(app, "无法保存历史记录", &e);
         }
-    }
-    if any_auto_written {
-        notify_shell_assoc_changed();
     }
 
     sync_tray_tooltip(app, state, Some(remaining_abnormal));
@@ -1695,6 +1721,22 @@ fn run_watchdog_check(
     // Only emit desktop popups / Windows system toasts when the main window is NOT focused,
     // avoiding duplicate notifications while the user is actively interacting with Latch.
     if !main_focused {
+        if !limited_targets.is_empty() {
+            let targets = limited_targets.join("、");
+            if latest.alert_english == Some(true) {
+                send_system_toast(
+                    app,
+                    "Auto-restore on hold",
+                    &format!("{AUTO_RESTORE_MAX_HITS} attempts in one minute for {targets}. Open Latch to review protection."),
+                );
+            } else {
+                send_system_toast(
+                    app,
+                    "已暂缓自动改回",
+                    &format!("{targets} 在一分钟内已尝试改回 {AUTO_RESTORE_MAX_HITS} 次。打开 Latch 查看记录或调整保护。"),
+                );
+            }
+        }
         if !auto_restored.is_empty() {
             let mut body = format!(
                 "已按「{}」改回 {} 项（{}）",
@@ -1705,6 +1747,7 @@ fn run_watchdog_check(
             if remaining_abnormal > 0 {
                 body.push_str(&format!("，仍有 {remaining_abnormal} 项与配置不同"));
             }
+            body.push_str("。可在 Latch 中查看");
             send_system_toast(app, "已自动改回默认应用", &body);
         }
 
@@ -1750,6 +1793,7 @@ fn run_watchdog_check(
         && manual_trigger
         && notify_on_manual
         && auto_restored.is_empty()
+        && limited_targets.is_empty()
         && ucpd_blocked.is_empty()
     {
         send_system_toast(
@@ -1766,7 +1810,7 @@ fn run_watchdog_check(
         WatchdogTrigger::BootCheck
         | WatchdogTrigger::Resume
         | WatchdogTrigger::GlobalResume { .. } => {
-            any_auto_written
+            !auto_restored.is_empty()
                 || any_audit_written
                 || !newly_drifted.is_empty()
                 || !ucpd_blocked.is_empty()
@@ -1933,18 +1977,26 @@ async fn apply_single(
     prog_id: String,
     also_update_active_profile: bool,
     expected_profile_id: Option<String>,
+    guard_action_id: Option<String>,
 ) -> Result<SingleApplyResult, String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let write = state.profile_writes.lock().unwrap();
         let profile = profile_for_sync(
             &state,
-            also_update_active_profile,
+            also_update_active_profile || guard_action_id.is_some(),
             expected_profile_id.as_deref(),
         )?;
         let env = probe_system_env()?;
         let norm = das_core::assoc::normalize_target(&target);
         let prev = query_current_default(&norm)?;
+        let undo = if let (Some(id), Some((_, profile))) = (&guard_action_id, &profile) {
+            guard_actions::validate_undo(&state, profile, id, &norm, &prog_id, prev.as_deref())?;
+            check_rule_app(&mut ProgIdMetaCache::default(), &norm, &prog_id)?;
+            Some((profile.id.clone(), profile.rules[&norm].clone()))
+        } else {
+            None
+        };
         let mut snapshot_path = None;
         if !prev
             .as_deref()
@@ -1979,22 +2031,35 @@ async fn apply_single(
         }
         let mut updated_active_profile = false;
         let mut profile_sync_error = None;
-        if matches!(
+        let verified = matches!(
             outcome,
             ApplyOutcome::Applied {
                 verified_match: true,
                 ..
             }
-        ) {
-            let disp = resolve_prog_id_display_name(&prog_id);
-            if let Some(profile) = profile {
+        );
+        let display = verified.then(|| resolve_prog_id_display_name(&prog_id));
+        if let Some(disp) = &display {
+            if let Some(profile) = profile.filter(|_| also_update_active_profile) {
                 profile_sync_error =
                     history::save_synced_profile(profile, snapshot_path.as_deref(), |prof| {
-                        update_default_rule(prof, &norm, &prog_id, &disp)
+                        update_default_rule(prof, &norm, &prog_id, disp)
                     })
                     .err();
                 updated_active_profile = profile_sync_error.is_none();
             }
+        }
+        if let Some((profile_id, rule)) = undo {
+            if !matches!(outcome, ApplyOutcome::TargetProgIdMissing { .. }) {
+                // No watchdog can run between the write and the pause. Saving a
+                // new rule needs no timer, but a failed sync or Windows prompt does.
+                if !updated_active_profile {
+                    pauses::update_pause(&app, &state, profile_id, norm.clone(), &rule, true);
+                }
+                state.guard_actions.lock().unwrap().remove(&norm);
+            }
+        }
+        if let Some(disp) = display {
             state
                 .notified_drifts
                 .lock()
@@ -2329,12 +2394,6 @@ fn set_active_profile(
 }
 
 #[derive(Serialize)]
-struct WorkspaceScan {
-    associations: Vec<AssocSummary>,
-    comparison: Result<Option<Comparison>, String>,
-}
-
-#[derive(Serialize)]
 struct Comparison {
     id: String,
     updated_at: String,
@@ -2347,44 +2406,15 @@ fn profile_view(
     rows: &[AssocSummary],
 ) -> Result<pending::ProfileView, String> {
     let report = das_core::profile::diff_profile_from_scan(profile, rows)?;
+    let actions = guard_actions::visible(state, profile, &report);
     let mut view = state
         .pending_restore
         .lock()
         .unwrap()
         .view(&profile.id, report);
     view.paused_targets = state.paused_targets(profile);
+    view.guard_actions = actions;
     Ok(view)
-}
-
-#[tauri::command]
-async fn scan_workspace(
-    state: tauri::State<'_, Arc<AppState>>,
-    include_all_user: bool,
-) -> Result<WorkspaceScan, String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let associations = das_core::catalog::scan_dashboard(include_all_user)?;
-        let _write = state.profile_writes.lock().unwrap();
-        let active = state.settings.lock().unwrap().active_profile_id.clone();
-        // A damaged profile must not hide the grid of current default apps.
-        let comparison = active
-            .map(|id| {
-                let (_, profile) = state.load_profile(&id)?;
-                let view = profile_view(&state, &profile, &associations)?;
-                Ok(Comparison {
-                    id,
-                    updated_at: profile.updated_at,
-                    view,
-                })
-            })
-            .transpose();
-        Ok(WorkspaceScan {
-            associations,
-            comparison,
-        })
-    })
-    .await
-    .map_err(|e| format!("task join failed: {e}"))?
 }
 
 #[tauri::command]
@@ -2403,6 +2433,20 @@ async fn diff_profile_by_id(
 }
 
 #[tauri::command]
+fn dismiss_pending(
+    state: tauri::State<'_, Arc<AppState>>,
+    profile_id: String,
+    expected: BTreeMap<String, String>,
+) {
+    let _write = state.profile_writes.lock().unwrap();
+    state
+        .pending_restore
+        .lock()
+        .unwrap()
+        .dismiss(&profile_id, &expected);
+}
+
+#[tauri::command]
 async fn apply_profile_by_id(
     app: AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
@@ -2410,6 +2454,7 @@ async fn apply_profile_by_id(
     only_drifted: bool,
     targets: Option<Vec<String>>,
     expected: Option<BTreeMap<String, String>>,
+    observed: Option<BTreeMap<String, String>>,
 ) -> Result<BatchApplyReport, String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -2419,8 +2464,10 @@ async fn apply_profile_by_id(
             &id,
             only_drifted,
             targets,
-            None,
-            expected.as_ref(),
+            RestoreReview::Selection {
+                expected: expected.as_ref(),
+                observed: observed.as_ref(),
+            },
         )
     })
     .await
@@ -2797,8 +2844,7 @@ async fn alert_restore_all(
             &displayed.profile_id,
             true,
             Some(targets),
-            Some(&displayed),
-            None,
+            RestoreReview::Alert(&displayed),
         )
     })
     .await
@@ -3015,7 +3061,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_system_env,
             scan_associations,
-            scan_workspace,
+            workspace::scan_workspace,
+            workspace::refresh_workspace,
+            workspace::workspace_preview,
             inspect_target,
             get_candidates,
             get_category_candidates,
@@ -3034,7 +3082,9 @@ pub fn run() {
             delete_profile,
             set_active_profile,
             diff_profile_by_id,
+            dismiss_pending,
             pauses::set_target_paused,
+            guard_actions::dismiss_guard_actions,
             apply_profile_by_id,
             get_canonical_profile_by_id,
             read_profile_preview,
@@ -3044,6 +3094,8 @@ pub fn run() {
             export_dism_xml_file,
             scan_stale_open_with_entries,
             clean_stale_open_with_entries,
+            history::capture_install_backup,
+            history::keep_detected_defaults,
             history::list_all_snapshots,
             history::get_snapshot_storage_stats,
             history::toggle_snapshot_pinned,
@@ -3156,7 +3208,12 @@ pub fn run() {
                                 return;
                             };
                             match execute_profile_restore(
-                                &app_bg, &st_bg, &id, true, None, None, None,
+                                &app_bg,
+                                &st_bg,
+                                &id,
+                                true,
+                                None,
+                                RestoreReview::Tray,
                             ) {
                                 Ok(rep) => send_system_toast(
                                     &app_bg,

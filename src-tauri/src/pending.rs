@@ -30,10 +30,21 @@ pub(super) struct ProfileView {
     #[serde(flatten)]
     report: DiffReport,
     pub(super) paused_targets: BTreeMap<String, u64>,
+    pub(super) guard_actions: Vec<super::guard_actions::Notice>,
     pending: BTreeMap<String, RestoreIssue>,
 }
 
 impl PendingRestore {
+    pub fn dismiss(&mut self, id: &str, expected: &BTreeMap<String, String>) {
+        if self.profile_id == id {
+            self.issues.retain(|target, issue| {
+                !expected
+                    .get(target)
+                    .is_some_and(|pid| pid.eq_ignore_ascii_case(&issue.expected_prog_id))
+            });
+        }
+    }
+
     pub fn record(&mut self, profile_id: &str, items: &[BatchApplyItem]) {
         if self.profile_id != profile_id {
             self.profile_id = profile_id.into();
@@ -101,6 +112,7 @@ impl PendingRestore {
         ProfileView {
             report,
             paused_targets: BTreeMap::new(),
+            guard_actions: Vec::new(),
             pending: if self.profile_id == id {
                 self.issues.clone()
             } else {
@@ -152,6 +164,25 @@ mod tests {
         assert!(check_rules(&profile, Some(&selected), &expected).is_ok());
         profile.rules.get_mut(".test").unwrap().prog_id = "New.App".into();
         assert!(check_rules(&profile, Some(&selected), &expected).is_err());
+    }
+
+    #[test]
+    fn dismissal_only_removes_matching_tasks_and_allows_new_attempts() {
+        let issue = |target: &str| BatchApplyItem {
+            target: target.into(),
+            previous_prog_id: None,
+            expected_prog_id: "App".into(),
+            outcome: Err("failed".into()),
+        };
+        let mut pending = PendingRestore::default();
+        pending.record("one", &[issue(".a"), issue(".b"), issue(".c")]);
+        let expected = BTreeMap::from([(".a".into(), "app".into()), (".b".into(), "Other".into())]);
+        pending.dismiss("two", &expected);
+        assert_eq!(pending.issues.len(), 3);
+        pending.dismiss("one", &expected);
+        assert_eq!(pending.issues.keys().collect::<Vec<_>>(), [".b", ".c"]);
+        pending.record("one", &[issue(".a")]);
+        assert_eq!(pending.issues.len(), 3);
     }
 
     #[test]

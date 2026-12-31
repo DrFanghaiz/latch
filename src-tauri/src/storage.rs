@@ -43,6 +43,8 @@ impl AuditEvent {
             kind: kind.to_string(),
             target: target.to_string(),
             detail: detail.into(),
+            profile_id: meta.profile_id,
+            expected_prog_id: meta.expected_prog_id,
             expected_app: meta.expected_app,
             actual_app: meta.actual_app,
             actual_prog_id: meta.actual_prog_id,

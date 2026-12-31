@@ -4,9 +4,9 @@ use crate::assoc::{
     is_protocol, normalize_target, query_current_default, AssocQuerySession, ProgIdMetaCache,
 };
 use crate::deeplink::{resolve_settings_deeplink, DeepLinkIndex, DeepLinkResult};
-use crate::reg::{RegKey, HKEY_CURRENT_USER};
+use crate::reg::{query_last_write_time, RegError, RegKey, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -155,16 +155,25 @@ pub fn build_summary(target: &str) -> Result<AssocSummary, String> {
 }
 
 fn build_summary_with_ctx(
-    target: &str,
-    session: &AssocQuerySession,
+    norm: String,
+    effective_prog_id: Option<String>,
     deeplink_index: Option<&mut DeepLinkIndex>,
     meta_cache: &mut ProgIdMetaCache,
-) -> Result<AssocSummary, String> {
-    let norm = normalize_target(target);
-    let effective_prog_id = session.query_current_default(&norm)?;
+    previous: Option<&AssocSummary>,
+) -> AssocSummary {
     let (display_name, executable, resolved_icon, deeplink) = match effective_prog_id.as_deref() {
         Some(pid) => {
             let exe = meta_cache.executable(pid);
+            // Always ask Windows for the effective default, command and missing-file
+            // status. Only the expensive presentation data may cross a refresh.
+            if let Some(old) = previous {
+                if old.effective_prog_id == effective_prog_id
+                    && old.executable == exe
+                    && old.executable_missing == meta_cache.executable_missing(pid)
+                {
+                    return old.clone();
+                }
+            }
             let disp = meta_cache.display_name(pid);
             let (_, icon) = meta_cache.icon(pid);
             let dl = deeplink_index
@@ -174,7 +183,7 @@ fn build_summary_with_ctx(
         None => (None, None, None, None),
     };
 
-    Ok(AssocSummary {
+    AssocSummary {
         category: categorize_target(&norm),
         is_protocol: is_protocol(&norm),
         likely_ucpd_protected: is_likely_ucpd_protected(&norm),
@@ -187,7 +196,7 @@ fn build_summary_with_ctx(
         executable,
         resolved_icon,
         deeplink,
-    })
+    }
 }
 
 pub fn scan_targets(targets: &[String]) -> Result<Vec<AssocSummary>, String> {
@@ -196,7 +205,17 @@ pub fn scan_targets(targets: &[String]) -> Result<Vec<AssocSummary>, String> {
     let mut meta_cache = ProgIdMetaCache::default();
     targets
         .iter()
-        .map(|t| build_summary_with_ctx(t, &session, Some(&mut deeplink_index), &mut meta_cache))
+        .map(|t| {
+            let norm = normalize_target(t);
+            let id = session.query_current_default(&norm)?;
+            Ok(build_summary_with_ctx(
+                norm,
+                id,
+                Some(&mut deeplink_index),
+                &mut meta_cache,
+                None,
+            ))
+        })
         .collect()
 }
 
@@ -258,26 +277,89 @@ fn association_targets(
 /// The grid never uses Settings links. Resolve them on inspection or for a
 /// difference. Keep a separate COM session per worker and preserve preset order.
 pub fn scan_dashboard(include_all_user: bool) -> Result<Vec<AssocSummary>, String> {
+    Ok(read_dashboard(include_all_user, false, None)?.rows)
+}
+
+// An installer can replace the friendly name or icon without changing the
+// ProgID. If a timestamp cannot be read, resolve the metadata again.
+fn presentation_stamp(id: &str) -> Option<[u64; 3]> {
+    let mut times = [0; 3];
+    for (slot, suffix) in times.iter_mut().zip(["", r"\Application", r"\DefaultIcon"]) {
+        match query_last_write_time(HKEY_CLASSES_ROOT, &format!("{id}{suffix}")) {
+            Ok(t) => *slot = (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime),
+            Err(RegError::NotFound) => {}
+            Err(_) => return None,
+        }
+    }
+    Some(times)
+}
+
+#[derive(Default)]
+pub struct DashboardCache {
+    rows: Vec<AssocSummary>,
+    stamps: HashMap<String, Option<[u64; 3]>>,
+}
+
+impl DashboardCache {
+    pub fn rows(&self) -> &[AssocSummary] {
+        &self.rows
+    }
+
+    pub fn read(include_all_user: bool, previous: Option<&Self>) -> Result<Self, String> {
+        read_dashboard(include_all_user, true, previous)
+    }
+}
+
+fn read_dashboard(
+    include_all_user: bool,
+    track_changes: bool,
+    previous: Option<&DashboardCache>,
+) -> Result<DashboardCache, String> {
     let targets = association_targets(None, include_all_user);
+    let previous_rows = previous
+        .into_iter()
+        .flat_map(|cache| &cache.rows)
+        .map(|row| (row.target.as_str(), row))
+        .collect::<HashMap<_, _>>();
     std::thread::scope(|scope| {
         let workers: Vec<_> = targets
             .chunks(targets.len().div_ceil(4))
             .map(|chunk| {
+                let previous_rows = &previous_rows;
                 scope.spawn(move || {
                     let session = AssocQuerySession::new()?;
                     let mut cache = ProgIdMetaCache::default();
-                    chunk
-                        .iter()
-                        .map(|t| build_summary_with_ctx(t, &session, None, &mut cache))
-                        .collect::<Result<Vec<_>, String>>()
+                    let mut result = DashboardCache::default();
+                    for target in chunk {
+                        let target = normalize_target(target);
+                        let pid = session.query_current_default(&target)?;
+                        let reusable = pid.as_ref().filter(|_| track_changes).and_then(|id| {
+                            let stamp = result
+                                .stamps
+                                .entry(id.clone())
+                                .or_insert_with(|| presentation_stamp(id));
+                            if stamp.is_some() && previous?.stamps.get(id) == Some(stamp) {
+                                previous_rows.get(target.as_str()).copied()
+                            } else {
+                                None
+                            }
+                        });
+                        result.rows.push(build_summary_with_ctx(
+                            target, pid, None, &mut cache, reusable,
+                        ));
+                    }
+                    Ok::<_, String>(result)
                 })
             })
             .collect();
-        let mut rows = Vec::with_capacity(targets.len());
+        let mut result = DashboardCache::default();
+        result.rows.reserve(targets.len());
         for worker in workers {
-            rows.extend(worker.join().map_err(|_| "读取默认应用的线程意外退出")??);
+            let chunk = worker.join().map_err(|_| "读取默认应用的线程意外退出")??;
+            result.rows.extend(chunk.rows);
+            result.stamps.extend(chunk.stamps);
         }
-        Ok(rows)
+        Ok(result)
     })
 }
 

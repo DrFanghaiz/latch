@@ -1,0 +1,41 @@
+.lt-guard-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px 10px 16px;
+}
+
+.lt-guard-row + .lt-guard-row {
+  border-top: 1px solid var(--border-hairline);
+}
+
+.lt-guard-row > svg {
+  color: var(--accent-text);
+  margin-right: 2px;
+}
+
+.lt-guard-text {
+  min-width: 0;
+  flex: 1;
+  color: var(--text-muted);
+  font: 400 12px/1.55 var(--font-sans);
+}
+
+.lt-guard-text strong,
+.lt-guard-text span,
+.lt-guard-save span {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.lt-guard-text strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.lt-guard-save {
+  max-width: 29%;
+}

@@ -35,6 +35,8 @@ import {
 import { Button, Modal, SegmentedControl, Toaster, toast } from "./components/ui";
 import { ChangeProvider, ChangeReview, useChangeHistory } from "./components/ChangeHistory";
 import { ProfilePopover } from "./components/ProfilePopover";
+import { GuardActions } from "./components/GuardActions";
+import { PendingTasks } from "./components/PendingTasks";
 import { GlassOptics } from "./components/GlassOptics";
 import { InterceptionStage } from "./components/InterceptionStage";
 import { LatchLedger, type LedgerView } from "./components/LatchLedger";
@@ -154,6 +156,7 @@ export default function App() {
   const [stateVersion, setStateVersion] = useState(0);
 
   const [associations, setAssociations] = useState<AssocSummary[]>([]);
+  const [previewRows, setPreviewRows] = useState<AssocSummary[]>([]);
   const [includeAllUser, setIncludeAllUser] = useState(false);
   const [loadingAssoc, setLoadingAssoc] = useState(true);
   const [scanError, setScanError] = useState("");
@@ -193,6 +196,8 @@ export default function App() {
   // Secondary tool sheets
   const [batchOpen, setBatchOpen] = useState(false);
   const [recordsOpen, setRecordsOpen] = useState(false);
+  const [showAudit, setShowAudit] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
   const [portableOpen, setPortableOpen] = useState(false);
   const [portablePrefillExt, setPortablePrefillExt] = useState<string | null>(null);
   const [portablePrefillExe, setPortablePrefillExe] = useState<string | null>(null);
@@ -252,48 +257,47 @@ export default function App() {
   includeAllUserRef.current = includeAllUser;
 
   const iconsRef = useRef<Record<string, string>>({});
-  const scanPending = useRef(false);
+  const scanPending = useRef<boolean | "incremental">(false);
+  const lastWorkspace = useRef<{ revision: number; profiles: AssocProfile[] } | null>(null);
   const activeIdRef = useRef<string | null>(null);
   const profileInFlightRef = useRef<Promise<DiffReport | null> | null>(null);
   const profilePendingRef = useRef(false);
 
-  const scanWorkspace = useCallback(async (allUser: boolean) => {
-    setLoadingAssoc(true);
+  const pendingIcons = useRef(new Set<string>());
+  const requestIcons = useCallback((specs: string[]) => {
+    const requested = [...new Set(specs)].filter((spec) => !(spec in iconsRef.current) && !pendingIcons.current.has(spec));
+    if (!requested.length) return;
+    const generation = iconResetGenRef.current;
+    const pending = pendingIcons.current;
+    requested.forEach((spec) => pending.add(spec));
+    api.getIconsBatch(requested).then((map) => {
+      if (generation !== iconResetGenRef.current) return;
+      // Cache missing icons too, so scrolling back doesn't request them again.
+      const next = { ...iconsRef.current };
+      for (const spec of requested) next[spec] = map[spec] ?? "";
+      iconsRef.current = next;
+      setIcons(next);
+    }).catch((err) => console.warn("无法加载软件图标", err))
+      .finally(() => requested.forEach((spec) => pending.delete(spec)));
+  }, []);
+
+  const scanWorkspace = useCallback(async (allUser: boolean, incremental: boolean) => {
+    const previous = incremental ? lastWorkspace.current : null;
+    if (!previous) setLoadingAssoc(true);
     try {
-      const { associations: list, comparison } = await api.scanWorkspace(allUser);
+      const result = previous
+        ? await api.refreshWorkspace(allUser, previous.revision)
+        : await api.scanWorkspace(allUser);
       if (scanPending.current || allUser !== includeAllUserRef.current) return;
       setScanError("");
-      setAssociations(list);
-      const missingSpecs = Array.from(
-        new Set(
-          list
-            .map((a) => a.resolved_icon)
-            .filter(
-              (s): s is string =>
-                typeof s === "string" && s.length > 0 && !(s in iconsRef.current)
-            )
-        )
-      );
-      if (missingSpecs.length > 0) {
-        const iconGen = iconResetGenRef.current;
-        api
-          .getIconsBatch(missingSpecs)
-          .then((map) => {
-            if (iconGen !== iconResetGenRef.current) return;
-            setIcons((prev) => {
-              const next = { ...prev, ...map };
-              // Mark any omitted specs (e.g. beyond registry cap) as empty so subsequent scans
-              // do not repeatedly re-request them and trigger eviction churn.
-              for (const spec of missingSpecs) {
-                if (!(spec in next)) next[spec] = "";
-              }
-              iconsRef.current = next;
-              return next;
-            });
-          })
-          .catch((err) => console.warn("无法加载软件图标", err));
+      const list = result.associations;
+      if (!result.partial) setAssociations(list);
+      else if (list.length) {
+        const updates = new Map(list.map((row) => [row.target, row]));
+        setAssociations((rows) => rows.map((row) => updates.get(row.target) ?? row));
       }
-      return comparison;
+      if (!allUser) requestIcons(list.flatMap((row) => row.resolved_icon ? [row.resolved_icon] : []));
+      return result;
     } catch (err) {
       if (!scanPending.current && allUser === includeAllUserRef.current) {
         setScanError(String(err));
@@ -302,10 +306,11 @@ export default function App() {
     } finally {
       if (!scanPending.current) setLoadingAssoc(false);
     }
-  }, []);
+  }, [requestIcons]);
 
-  const loadProfilesAndDiff = useCallback((scan = false) => {
-    if (scan) scanPending.current = true;
+  const loadProfilesAndDiff = useCallback((scan: boolean | "incremental" = false) => {
+    // A queued manual refresh always takes precedence over background checks.
+    if (scan && scanPending.current !== true) scanPending.current = scan;
     if (profileInFlightRef.current) {
       profilePendingRef.current = true;
       return profileInFlightRef.current;
@@ -318,15 +323,19 @@ export default function App() {
         profilePendingRef.current = false;
         const withScan = scanPending.current;
         scanPending.current = false;
-        const scanResult = withScan ? scanWorkspace(includeAllUserRef.current) : undefined;
+        const scanResult = withScan ? scanWorkspace(includeAllUserRef.current, withScan === "incremental") : undefined;
         try {
-          const [profs, curSettings, snooze, comparison] = await Promise.all([
-            api.listProfiles(),
-            api.getAppSettings(),
-            api.getWatchdogSnoozeRemaining(),
-            scanResult,
+          const result = await scanResult;
+          if (profilePendingRef.current) continue;
+          const listed = result?.profiles;
+          if (listed && "Err" in listed) throw new Error(listed.Err);
+          const [curSettings, snooze, profs] = await Promise.all([
+            result ? result.settings : api.getAppSettings(),
+            result ? result.snooze : api.getWatchdogSnoozeRemaining(),
+            listed ? listed.Ok ?? lastWorkspace.current!.profiles : api.listProfiles(),
           ]);
           if (profilePendingRef.current) continue;
+          const comparison = result?.comparison;
           const id = curSettings.active_profile_id;
           const switching = id !== activeIdRef.current;
           if (switching) {
@@ -369,12 +378,12 @@ export default function App() {
             : await api.diffProfileById(id);
           if (profilePendingRef.current) continue;
           // Publish edited rules and their comparison together, including same-ID refreshes.
+          if (result) lastWorkspace.current = { revision: result.revision, profiles: profs };
+          else if (lastWorkspace.current) lastWorkspace.current.profiles = profs;
           if (!switching) setProfiles(profs);
           setActiveDiff(diff);
           setProfileStatus("ready");
         } catch (err) {
-          // A failed profile read must not let an older scan finish after the next one.
-          await scanResult;
           if (profilePendingRef.current) continue;
           diff = null;
           setActiveDiff(null);
@@ -445,6 +454,18 @@ export default function App() {
   }, [tr]);
 
   useEffect(() => {
+    if (!loadingAssoc || associations.length || includeAllUser) return;
+    let disposed = false;
+    api.workspacePreview().then((rows) => {
+      if (!disposed) setPreviewRows(rows);
+    }).catch((err) => console.warn("无法读取上次结果", err));
+    return () => {
+      disposed = true;
+      setPreviewRows([]);
+    };
+  }, [loadingAssoc, associations.length, includeAllUser]);
+
+  useEffect(() => {
     void loadProfilesAndDiff(true);
   }, [includeAllUser, loadProfilesAndDiff]);
 
@@ -497,6 +518,7 @@ export default function App() {
     api.onIconsReset(() => {
       if (disposed) return;
       iconResetGenRef.current += 1;
+      pendingIcons.current = new Set();
       iconsRef.current = {};
       setIcons({});
       void reloadRef.current(true);
@@ -642,11 +664,16 @@ export default function App() {
     let hadBlur = false;
     let lastFocusSyncAt = 0;
 
+    const checkChanges = () => {
+      setStateVersion((v) => v + 1);
+      void loadProfilesAndDiff("incremental");
+    };
+
     const triggerFocusSync = () => {
       const now = Date.now();
       if (now - lastFocusSyncAt < 250) return;
       lastFocusSyncAt = now;
-      syncFromSystem();
+      checkChanges();
       const cur = settingsRef.current;
       if (cur.auto_check_updates) {
         api.checkForUpdates(true).then((info) => {
@@ -657,7 +684,7 @@ export default function App() {
       }
     };
 
-    api.onBackendStateChanged(syncFromSystem).then((fn) => {
+    api.onBackendStateChanged(checkChanges).then((fn) => {
       if (disposed) fn();
       else unlistenState = fn;
     });
@@ -696,7 +723,7 @@ export default function App() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [syncFromSystem]);
+  }, [loadProfilesAndDiff]);
 
   // Native file drag-and-drop: drop any file to change its default app, or drop `.exe` to add portable app
   useEffect(() => {
@@ -857,6 +884,7 @@ export default function App() {
     try {
       const expected = Object.fromEntries(targets.map((t) => [t, activeProfile.rules[t].prog_id]));
       const rep = await api.applyProfileById(activeProfile.id, true, targets, expected);
+      history.notePending(rep.items, activeProfile.id);
       setApplyPreview(null);
       const issues = applyIssueSummary(rep, tr);
       if (issues) {
@@ -882,6 +910,7 @@ export default function App() {
       const rep = await api.applyProfileById(activeProfile.id, true, [item.target], {
         [item.target]: item.expected_prog_id,
       });
+      history.notePending(rep.items, activeProfile.id);
       if (rep.failed_count || rep.missing_target_count) {
         toast.warning(`${item.target} · ${applyIssueSummary(rep, tr)}`);
         syncFromSystem();
@@ -945,9 +974,25 @@ export default function App() {
   };
 
   const openCaptureModal = () => setCaptureTargets(filtered.map((a) => a.target));
+  const backupDefaults = async () => {
+    if (backingUp) return;
+    setBackingUp(true);
+    setRecordsOpen(true);
+    try {
+      const count = await api.captureInstallBackup();
+      setStateVersion((n) => n + 1);
+      toast.success(tr(`已备份 ${count} 种格式。安装后到「历史」查看变化。`,
+        `Backed up ${count} formats. Compare them in History after installation.`));
+    } catch (err) {
+      toast.error(tr(`备份失败，${err}`, `Backup failed. ${err}`));
+    } finally {
+      setBackingUp(false);
+    }
+  };
   const listUnavailable = !associations.length && (loadingAssoc || !!scanError);
   const loadingList = listUnavailable && !scanError;
-  const starting = profileStatus === "loading" && loadingList;
+  const showingPreview = loadingList && !includeAllUser && !hasScope && previewRows.length > 0;
+  const starting = profileStatus === "loading" && loadingList && !showingPreview;
   const refreshing = loadingAssoc || refreshState === "pending";
   const refreshed = refreshState === "done" && !refreshing && !scanError && profileStatus === "ready";
   const showGuide = !profiles.length && !hasScope && profileStatus === "ready" && associations.length > 0;
@@ -978,6 +1023,7 @@ export default function App() {
       try {
         const expected = Object.fromEntries(targets.map((t) => [t, profile.rules[t].prog_id]));
         const rep = await api.applyProfileById(saved.id, true, targets, expected);
+        history.notePending(rep.items, saved.id);
         const issues = applyIssueSummary(rep, tr);
         const message = tr(`已启用「${saved.name}」，更改了 ${rep.applied_count} 项默认应用`,
           `Activated “${saved.name}”. Changed ${rep.applied_count} defaults.`);
@@ -1290,6 +1336,7 @@ export default function App() {
               statusTone={statusTone}
               onSelectProfile={handleSelectProfile}
               onOpenCapture={openCaptureModal}
+              onBackup={backupDefaults}
               onOpenPreset={() => setPresetOpen(true)}
               onOpenPortable={() => setPortableOpen(true)}
               onOpenHealth={() => setHealthOpen(true)}
@@ -1299,7 +1346,9 @@ export default function App() {
 
             {!starting && <span className="lt-topbar-sep" aria-hidden="true" />}
 
-            {starting ? null : profileStatus === "failed" ? (
+            {starting ? null : showingPreview ? (
+              <span className="lt-guard-summary" role="status">{tr("上次结果 · 核对中", "Checking saved view…")}</span>
+            ) : profileStatus === "failed" ? (
               <button type="button" className="lt-guard-summary clickable" onClick={syncFromSystem}>
                 {tr("核对失败，重试", "Check failed. Retry")}
               </button>
@@ -1370,7 +1419,7 @@ export default function App() {
                 aria-keyshortcuts="Control+k /"
                 title={tr("Ctrl+K 搜索，↓ 选择格式，回车查看", "Ctrl+K to search, ↓ to select, Enter to open")}
                 onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
+                  if (showingPreview || e.nativeEvent.isComposing || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
                   if (e.key === "Escape") setSearch("");
                   if (e.key !== "ArrowDown" && e.key !== "Enter") return;
                   e.preventDefault();
@@ -1482,7 +1531,7 @@ export default function App() {
             if (!next && selectedCat === "other") setSelectedCat("all");
           }}
         />
-        <main className="lt-canvas" ref={workspaceRef}>
+        <main className="lt-canvas" ref={workspaceRef} {...(showingPreview ? { inert: "" } : {})}>
           <div className="lt-results-head">
             <h1>
               {missingOnly ? tr("失效关联", "Missing apps")
@@ -1569,6 +1618,11 @@ export default function App() {
             {tr(`筛选外还有 ${searchOutsideScope} 项匹配，查看全部结果`, `${searchOutsideScope} more matches outside this filter. Show all results`)}
           </button>}
 
+          {activeDiff && <GuardActions key={activeProfile?.id} diff={activeDiff}
+            onHistory={() => { setShowAudit(true); setRecordsOpen(true); }}
+            onAdjust={setInspectorTarget} onRefresh={syncFromSystem} />}
+          <PendingTasks activeProfile={activeProfile} diff={activeDiff} associations={associations} stateVersion={stateVersion}
+            ready={profileStatus === "ready" && !loadingAssoc && !scanError} onSelectTarget={setInspectorTarget} />
           {scopedAbnormal.length > 0 && <InterceptionStage
             key={JSON.stringify([activeProfile?.id, selectedCat, latchFilter, search.trim().toLowerCase(), directDifference])}
             activeProfile={activeProfile}
@@ -1591,13 +1645,14 @@ export default function App() {
           />}
 
           {!directDifference && (!scanError || associations.length > 0) && <LatchLedger
-            filtered={filtered}
+            requestIcons={includeAllUser ? requestIcons : undefined}
+            filtered={showingPreview ? previewRows : filtered}
             view={missingOnly ? "app" : ledgerView}
             missingOnly={missingOnly}
             hasMissing={hasMissing}
             pausedTargets={activeDiff?.paused_targets}
             associations={associations}
-            loading={loadingList}
+            loading={loadingList && !showingPreview}
             icons={icons}
             activeProfile={activeProfile}
             diffMap={diffMap}
@@ -1784,10 +1839,15 @@ export default function App() {
         <Suspense fallback={null}>
           <RecordsSheet
             open={recordsOpen}
+            showAudit={showAudit}
+            activeProfile={activeProfile}
+            diffMap={diffMap}
+            backingUp={backingUp}
+            onBackup={backupDefaults}
             guardedProfile={settings.watchdog_enabled && snoozeSecs === 0 ? activeProfile : null}
             retentionMode={settings.snapshot_retention_mode ?? "unlimited"}
             stateVersion={stateVersion}
-            onClose={() => setRecordsOpen(false)}
+            onClose={() => { setRecordsOpen(false); setShowAudit(false); }}
             onRollbackDone={syncFromSystem}
             onRetentionModeChange={handleRetentionModeChange}
           />

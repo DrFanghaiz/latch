@@ -64,7 +64,7 @@ export function AppActionsSheet({
   onChanged,
   onSelectTarget,
 }: AppActionsSheetProps) {
-  const { noteRules, noteDefaults } = useChanges();
+  const { noteRules, noteDefaults, notePending } = useChanges();
   const { tr, isEn, categoryLabel } = useI18n();
 
   const [requestedTab, setTab] = useState<SheetTab>("replace");
@@ -298,6 +298,7 @@ export function AppActionsSheet({
         Object.fromEntries(targets.map((t) => [t, destination.target_prog_ids[t]])),
         activeProfile && syncProfile ? activeProfile.id : null
       );
+      notePending(rep.items, { saveTo: activeProfile && syncProfile ? activeProfile.id : null });
       const issues = applyIssueSummary(rep, tr);
       if (issues) {
         if (rep.applied_count) noteDefaults(rep);

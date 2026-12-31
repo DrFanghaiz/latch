@@ -84,6 +84,7 @@ interface LatchLedgerProps {
   missingOnly: boolean;
   hasMissing: boolean;
   icons: Record<string, string>;
+  requestIcons?: (specs: string[]) => void;
   activeProfile: AssocProfile | null;
   diffMap: Map<string, DiffItem>;
   view: LedgerView;
@@ -101,6 +102,7 @@ export function LatchLedger({
   missingOnly,
   hasMissing,
   icons,
+  requestIcons,
   activeProfile,
   diffMap,
   view,
@@ -144,6 +146,23 @@ export function LatchLedger({
 
   // Keep one Tab stop without re-rendering the whole list on each arrow press.
   const listRef = useRef<HTMLDivElement>(null);
+  // Keep every format in the browser's tab/search tree. Offscreen groups skip
+  // layout and painting, and the native icon extractor only works one screen ahead.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!requestIcons || !list) return;
+    const observer = new IntersectionObserver((entries) => {
+      const batch: string[] = [];
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        observer.unobserve(entry.target);
+        batch.push((entry.target as HTMLElement).dataset.iconSpec!);
+      }
+      requestIcons(batch);
+    }, { root: list.closest(".lt-canvas"), rootMargin: "480px 0px" });
+    list.querySelectorAll("[data-icon-spec]").forEach((el) => observer.observe(el));
+    return () => observer.disconnect();
+  }, [sections, requestIcons, loading]);
   const cursor = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -252,7 +271,7 @@ export function LatchLedger({
       ) : (
         <div
           ref={listRef}
-          className={missingOnly ? "lt-sections lt-missing-list" : "lt-sections"}
+          className={missingOnly ? "lt-sections lt-missing-list" : requestIcons ? "lt-sections lt-all-extensions" : "lt-sections"}
           role="toolbar"
           aria-label={tr("默认应用和格式，按方向键移动，回车查看", "Default apps and formats. Use arrow keys to move and Enter to open.")}
           onKeyDown={navigateLedger}
@@ -297,7 +316,8 @@ export function LatchLedger({
                   const category = rows.every((r) => r.category === first.category) ? first.category : "all";
                   const wide = !missingOnly && rows.length >= 5;
                   return (
-                    <div key={key} className={`lt-app-cell${wide ? " wide" : ""}`}>
+                    <div key={key} className={`lt-app-cell${wide ? " wide" : ""}`}
+                      data-icon-spec={requestIcons && !missing ? first.resolved_icon ?? undefined : undefined}>
                       {isUnset ? (
                         <div className="lt-app-meta" title={name}>
                           <AppIcon size={24} alt="" />
@@ -380,7 +400,8 @@ export function LatchLedger({
                             ? "protected"
                             : null;
 
-                          const tipLines = [tr(`${row.target} · 当前使用 ${name}`, `${row.target} · Currently using ${name}`)];
+                          const appName = row.display_name ?? row.effective_prog_id ?? name;
+                          const tipLines = [tr(`${row.target} · 当前使用 ${appName}`, `${row.target} · Currently using ${appName}`)];
                           if (row.executable_missing) {
                             tipLines.push(tr("找不到程序文件，点击更换应用", "Program file missing. Choose another app"));
                           }

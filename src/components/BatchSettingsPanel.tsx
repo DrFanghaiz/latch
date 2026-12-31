@@ -49,7 +49,7 @@ interface BatchSettingsPanelProps {
 export function BatchSettingsPanel({
   report, associations, syncTo, onChanged, busy, setApplying, onReport,
 }: BatchSettingsPanelProps) {
-  const { noteRules, noteDefaults } = useChanges();
+  const { noteRules, noteDefaults, notePending } = useChanges();
   const { tr } = useI18n();
   const items = pendingSettingsItems(report, associations);
   const current = new Map(associations.map((a) => [a.target, a.effective_prog_id]));
@@ -70,6 +70,7 @@ export function BatchSettingsPanel({
     try {
       const mappings = Object.fromEntries(retryable.map((item) => [item.target, item.expected_prog_id]));
       const result = await api.applyCategoryBatch(report.profile_name, mappings, syncTo?.id ?? null);
+      notePending(result.items, { saveTo: syncTo?.id ?? null });
       const remaining = unresolved.filter((item) => !retryable.includes(item));
       onReport({ ...report, items: [...remaining, ...result.items] });
       const issues = applyIssueSummary(result, tr);

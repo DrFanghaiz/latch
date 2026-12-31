@@ -45,6 +45,16 @@ export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+interface WorkspaceScan {
+  revision: number;
+  partial: boolean;
+  associations: AssocSummary[];
+  settings: AppSettings;
+  snooze: number;
+  profiles?: { Ok: AssocProfile[] | null } | { Err: string };
+  comparison: { Ok: { id: string; updated_at: string; view: DiffReport } | null } | { Err: string };
+}
+
 // Browser-only realistic fallback dataset so Vite preview & visual inspection work seamlessly outside Tauri.
 function makeMockIcon(bg: string, label: string, fg = "#ffffff"): string {
   const fontSize = label.length >= 3 ? 9.5 : label.length === 2 ? 11.5 : 13.5;
@@ -80,7 +90,7 @@ const MOCK_ENV: SystemEnv = {
 };
 
 interface MockEntry extends SnapshotEntryPreview {
-  intended_prog_id: string;
+  intended_prog_id: string | null;
   original?: AssocSummary;
   profile_change?: SnapshotComparison["profile_change"];
 }
@@ -645,6 +655,26 @@ async function mockApply(label: string, mappings: Record<string, string>, syncId
     ucpd_protected_count: 0, missing_target_count: 0, items };
 }
 
+let mockRevision = 0;
+let mockRows: AssocSummary[] = [];
+let mockProfileData = "";
+
+function mockWorkspace(rows: AssocSummary[], revision?: number): WorkspaceScan {
+  const partial = revision === mockRevision && rows.length === mockRows.length &&
+    rows.every((row, i) => row.target === mockRows[i].target);
+  const associations = partial
+    ? rows.filter((row, i) => JSON.stringify(row) !== JSON.stringify(mockRows[i])) : rows;
+  const profileData = JSON.stringify(mockState.profiles);
+  const unchanged = revision === mockRevision && profileData === mockProfileData;
+  mockRows = structuredClone(rows);
+  mockProfileData = profileData;
+  return {
+    revision: ++mockRevision, partial, associations: structuredClone(associations),
+    settings: { ...mockState.settings }, snooze: mockState.snoozeSecs,
+    profiles: unchanged ? { Ok: null } : undefined, comparison: { Ok: null },
+  };
+}
+
 export const api = {
   async getSystemEnv(): Promise<SystemEnv> {
     if (!isTauriRuntime()) return MOCK_ENV;
@@ -661,14 +691,19 @@ export const api = {
     });
   },
 
-  async scanWorkspace(includeAllUser: boolean): Promise<{
-    associations: AssocSummary[];
-    comparison: { Ok: { id: string; updated_at: string; view: DiffReport } | null } | { Err: string };
-  }> {
-    if (!isTauriRuntime()) {
-      return { associations: await api.scanAssociations("all", includeAllUser), comparison: { Ok: null } };
-    }
+  async workspacePreview(): Promise<AssocSummary[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke("workspace_preview");
+  },
+
+  async scanWorkspace(includeAllUser: boolean): Promise<WorkspaceScan> {
+    if (!isTauriRuntime()) return mockWorkspace(await api.scanAssociations("all", includeAllUser));
     return invoke("scan_workspace", { includeAllUser });
+  },
+
+  async refreshWorkspace(includeAllUser: boolean, revision: number): Promise<WorkspaceScan> {
+    if (!isTauriRuntime()) return mockWorkspace(mockState.associations, revision);
+    return invoke("refresh_workspace", { includeAllUser, revision });
   },
 
   async inspectTarget(target: string): Promise<AssocSummary> {
@@ -1194,14 +1229,23 @@ export const api = {
     return invoke<DiffReport>("diff_profile_by_id", { id });
   },
 
+  async dismissPending(profileId: string, expected: Record<string, string>): Promise<void> {
+    if (isTauriRuntime()) await invoke("dismiss_pending", { profileId, expected });
+  },
+
   async applyProfileById(
     id: string,
     onlyDrifted = true,
     targets?: string[],
-    expected?: Record<string, string>
+    expected?: Record<string, string>,
+    observed?: Record<string, string>
   ): Promise<BatchApplyReport> {
     if (!isTauriRuntime()) {
       const prof = mockState.profiles.find((p) => p.id === id) ?? mockState.profiles[0];
+      if (observed && (id !== mockState.settings.active_profile_id || targets?.some((t) =>
+        prof.rules[t]?.prog_id !== expected?.[t] ||
+        mockState.associations.find((row) => row.target === t)?.effective_prog_id !== observed[t]
+      ))) throw new Error("默认应用或配置已变化，请重新核对");
       const mappings = Object.entries(prof.rules).filter(([t]) => !targets || targets.includes(t))
         .map(([t, r]) => [t, r.prog_id]);
       return mockApply(prof.name, Object.fromEntries(mappings), null, prof);
@@ -1211,6 +1255,7 @@ export const api = {
       onlyDrifted,
       targets: targets ?? null,
       expected: expected ?? null,
+      observed: observed ?? null,
     });
   },
 
@@ -1674,7 +1719,7 @@ export const api = {
         typeof window !== "undefined" &&
         new URLSearchParams(window.location.search).get("demoUpdate") === "1";
       if (demoUpdate) {
-        const demoVersion = "0.10.0";
+        const demoVersion = "0.11.0";
         return {
           current_version: packageVersion,
           latest_version: demoVersion,
@@ -1787,6 +1832,34 @@ export const api = {
   async onIconsReset(cb: () => void): Promise<() => void> {
     if (!isTauriRuntime()) return () => {};
     return listen("latch://icons-reset", () => cb());
+  },
+
+  async captureInstallBackup(): Promise<number> {
+    if (isTauriRuntime()) return invoke<number>("capture_install_backup");
+    const id = "install-" + Date.now();
+    const entries = mockState.associations.map((a) => ({
+      target: a.target, display_name: a.display_name, prog_id: a.effective_prog_id,
+      intended_prog_id: null, original: structuredClone(a),
+    }));
+    mockState.snapshots.unshift({ id, path: id + ".json", reason: "安装软件前手动备份",
+      created_at: new Date().toISOString(), source_profile_name: "安装前备份", entry_count: entries.length, entries });
+    return entries.length;
+  },
+
+  async keepDetectedDefaults(id: string, previous: Record<string, AssociationRule>, observed: Record<string, string>): Promise<AssocProfile> {
+    if (isTauriRuntime()) return invoke<AssocProfile>("keep_detected_defaults", { id, previous, observed });
+    const profile = mockState.profiles.find((p) => p.id === id);
+    if (!profile || mockState.settings.active_profile_id !== id) throw new Error("配置已切换");
+    const updated = structuredClone(profile);
+    for (const [target, pid] of Object.entries(observed)) {
+      const row = mockState.associations.find((a) => a.target === target);
+      if (row?.effective_prog_id !== pid || JSON.stringify(profile.rules[target]) !== JSON.stringify(previous[target])) {
+        throw new Error("默认应用或配置已变化，请重新核对");
+      }
+      updated.rules[target] = { ...previous[target], prog_id: pid, display_name: row.display_name ?? pid, executable_hint: null };
+    }
+    profile.rules = updated.rules;
+    return structuredClone(updated);
   },
 
   async listSnapshots(format = "", page = 0): Promise<SnapshotPage> {

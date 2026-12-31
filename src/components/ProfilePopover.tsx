@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  BookmarkPlus, Check, ChevronDown, FolderPlus, HeartPulse, ListFilter, SlidersHorizontal, Upload,
+  BookmarkPlus, Check, ChevronDown, FolderPlus, HeartPulse, ListFilter, SlidersHorizontal, Upload, Archive,
   type LucideIcon,
 } from "lucide-react";
 import { useI18n } from "../i18n";
@@ -17,6 +17,7 @@ export interface ProfilePopoverProps {
   onSelectProfile: (id: string) => void;
   onManage: () => void;
   onOpenCapture: () => void;
+  onBackup: () => void;
   onOpenPreset: () => void;
   onImportJson: () => void;
   onOpenPortable: () => void;
@@ -25,7 +26,7 @@ export interface ProfilePopoverProps {
 
 export function ProfilePopover({
   loading, profiles, activeProfile, statusTone, onSelectProfile, onManage, onOpenCapture,
-  onOpenPreset, onImportJson, onOpenPortable, onOpenHealth,
+  onOpenPreset, onImportJson, onOpenPortable, onOpenHealth, onBackup,
 }: ProfilePopoverProps) {
   const { tr } = useI18n();
   const [open, setOpen] = useState(false);
@@ -140,6 +141,7 @@ export function ProfilePopover({
             </>
           )}
           {action(BookmarkPlus, tr("保存当前打开方式…", "Save current defaults…"), onOpenCapture)}
+          {action(Archive, tr("安装软件前备份", "Back up before installing"), onBackup)}
           {action(ListFilter, tr("选择推荐配置…", "Choose a preset…"), onOpenPreset)}
           {action(Upload, tr("导入或合并配置…", "Import or merge…"), onImportJson)}
           <div className="das-menu-sep" role="separator" />

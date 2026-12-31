@@ -5,9 +5,10 @@ import { useI18n } from "../i18n";
 import type { AssocProfile, BatchApplyItem, CleanupUndoRow, SnapshotComparison } from "../types";
 import { applyIssueSummary, failedToApply, pendingSettingsItems } from "../utils/applyFeedback";
 import { Button, Modal, toast } from "./ui";
+import { useChanges } from "./ChangeHistory";
 
 export type HistorySource =
-  | { kind: "snapshot"; path: string; time?: string; targets?: string[] }
+  | { kind: "snapshot"; path: string; time?: string; targets?: string[]; install?: boolean }
   | { kind: "cleanup"; path: string; time?: string };
 
 interface Props {
@@ -33,6 +34,8 @@ function conflictsWithGuard(row: Row, profile?: AssocProfile | null) {
 export function HistoryRestoreModal({ source, guardedProfile, stateVersion, onClose, onChanged }: Props) {
   const { tr } = useI18n();
   const cleanup = source.kind === "cleanup";
+  const install = !cleanup && source.install;
+  const { notePending } = useChanges();
   const scope = source.kind === "snapshot" ? source.targets : undefined;
   const [rows, setRows] = useState<Row[]>([]);
   const [selected, setSelected] = useState(new Set<string>());
@@ -82,6 +85,7 @@ export function HistoryRestoreModal({ source, guardedProfile, stateVersion, onCl
   }, [source.path, scope, cleanup, stateVersion, reload, busy, guardedProfile]);
 
   const byId = new Map(rows.map((row) => [keyOf(row), row]));
+  const visibleRows = install ? rows.filter((row) => "status" in row && row.status !== "same") : rows;
   const outstanding = attempted.filter((item) => {
     const row = byId.get(item.target);
     return !row || !("status" in row) || row.status !== "same";
@@ -89,7 +93,8 @@ export function HistoryRestoreModal({ source, guardedProfile, stateVersion, onCl
   const links = new Map(pendingSettingsItems({ items: outstanding }, []).map((it) => [it.target, it.uri]));
   const failed = new Map(outstanding.filter(failedToApply).map((it) => [it.target, it]));
   const checked = rows.filter((r) => enabled(r) && selected.has(keyOf(r)));
-  const defaults = rows.filter((r) => suggested(r) && !links.has(keyOf(r)));
+  const defaults = rows.filter((r) => (suggested(r) || (install && "status" in r && r.status === "unknown" &&
+    r.prog_id !== null && !conflictsWithGuard(r, guardedProfile))) && !links.has(keyOf(r)));
   const hasLinkedRules = rows.some((r) => "status" in r && enabled(r) && r.profile_change?.can_restore);
   const hasGuardConflict = rows.some((r) => conflictsWithGuard(r, guardedProfile));
   const hasCaution = rows.some((r) => enabled(r) && !suggested(r));
@@ -119,6 +124,7 @@ export function HistoryRestoreModal({ source, guardedProfile, stateVersion, onCl
         }
       } else {
         const result = await api.rollbackSnapshot(source.path, checked.filter((r): r is SnapshotComparison => "status" in r));
+        notePending(result.items);
         const issues = applyIssueSummary(result, tr);
         // Keep other unresolved formats visible when only one failed format is retried.
         const remaining = outstanding.filter((item) => !selected.has(item.target));
@@ -147,7 +153,7 @@ export function HistoryRestoreModal({ source, guardedProfile, stateVersion, onCl
     switch (r.status) {
       case "same": return tr("已一致", "Matches");
       case "changed": return tr("需核对", "Review");
-      case "unknown": return tr("记录不全", "Incomplete record");
+      case "unknown": return install ? null : tr("记录不全", "Incomplete record");
       case "missing": return tr("找不到应用", "App unavailable");
       case "error": return tr("读取失败", "Read failed");
       default: return null;
@@ -162,7 +168,7 @@ export function HistoryRestoreModal({ source, guardedProfile, stateVersion, onCl
   return (
     <Modal
       open wide onClose={() => !busy && onClose()}
-      title={cleanup
+      title={install ? tr(`与安装前备份对比 · ${source.time}`, `Before installation · ${source.time}`) : cleanup
         ? source.time ? tr(`撤销 ${source.time} 的清理`, `Undo cleanup from ${source.time}`) : tr("撤销本次清理", "Undo last cleanup")
         : source.time ? tr(`从 ${source.time} 的备份还原`, `Restore from the ${source.time} backup`)
         : tr("撤销默认应用更改", "Undo default app changes")}
@@ -182,7 +188,7 @@ export function HistoryRestoreModal({ source, guardedProfile, stateVersion, onCl
       }
     >
       <div className="lt-review-bar">
-        <span>{cleanup
+        <span>{install ? tr("当前默认应用 → 安装前的应用", "Current app → Before installation") : cleanup
           ? tr("只放回「打开方式」记录，不会重新安装应用。", "Restores Open with entries without reinstalling apps.")
           : hasLinkedRules ? tr("当前 → 修改前。下方标出的配置也会一起还原。", "Current → Previous. Marked profile edits will also be undone.")
           : tr("当前 → 修改前。仅更改 Windows 默认应用。", "Current → Previous. Only Windows defaults will change.")}</span>
@@ -194,15 +200,19 @@ export function HistoryRestoreModal({ source, guardedProfile, stateVersion, onCl
         )}
       </div>
       {error ? <div className="lt-review-message" role="alert">{error}</div>
-        : !rows.length ? <div className="lt-review-message">
-          {loading ? tr("正在核对…", "Checking…") : tr("此备份没有可还原的项目", "No entries in this backup")}
+        : !visibleRows.length ? <div className="lt-review-message">
+          {loading ? tr("正在核对…", "Checking…") : install
+            ? tr(`已核对 ${rows.length} 种格式，打开方式与备份一致`, `All ${rows.length} formats match this backup`)
+            : tr("此备份没有可还原的项目", "No entries in this backup")}
         </div> : (
           <div className="lt-preview-list lt-review-rows" aria-busy={loading}>
-            {rows.map((row) => {
+            {visibleRows.map((row) => {
               const id = keyOf(row);
               const active = enabled(row);
               const uri = active && links.get(id);
               const failure = active && failed.get(id)?.outcome;
+              const distinguish = "status" in row && row.current_name && row.current_name === row.display_name &&
+                row.current_prog_id?.toLowerCase() !== row.prog_id?.toLowerCase();
               const note = failure ? tr("未确认生效", "Not verified") : "status" in row ? label(row) : null;
               return (
                 <div key={id} className={`lt-review-row${!active ? " inactive" : ""}`}>
@@ -215,10 +225,12 @@ export function HistoryRestoreModal({ source, guardedProfile, stateVersion, onCl
                         <span className="lt-preview-diff">
                           <span className="lt-preview-old" title={[row.current_name, row.current_prog_id].filter(Boolean).join(" · ")}>
                             {row.error ? tr("未知", "Unknown") : row.current_name ?? row.current_prog_id ?? tr("未设置", "Unset")}
+                            {distinguish && <small>{row.current_prog_id}</small>}
                           </span>
                           <ArrowRight size={12} />
                           <span className="lt-preview-new" title={[row.display_name, row.prog_id].filter(Boolean).join(" · ")}>
                             {row.display_name ?? row.prog_id ?? tr("清除个人选择", "Clear your default")}
+                            {distinguish && <small>{row.prog_id}</small>}
                           </span>
                         </span>
                         {note && <span className="lt-review-state"
@@ -261,7 +273,7 @@ export function HistoryRestoreModal({ source, guardedProfile, stateVersion, onCl
       {!error && hasGuardConflict && (
         <div className="lt-review-note">{tr(`「${guardedProfile?.name}」可能会自动改回有冲突的格式。建议先在设置中暂停保护。`, `“${guardedProfile?.name}” may override conflicting defaults. Consider pausing protection in Settings first.`)}</div>
       )}
-      {!status && !error && !hasGuardConflict && hasCaution && (
+      {!install && !status && !error && !hasGuardConflict && hasCaution && (
         <div className="lt-review-note">{tr("请先核对未预选的格式，确认要替换当前打开方式后再勾选。", "Review unchecked formats before selecting them to replace their current defaults.")}</div>
       )}
     </Modal>

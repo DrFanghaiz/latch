@@ -1,5 +1,7 @@
 use super::{report_summary, sync_tray_menu, AppState};
-use das_core::assoc::normalize_target;
+use das_core::assoc::{
+    normalize_target, resolve_prog_id_display_name, AssocQuerySession, ProgIdMetaCache,
+};
 use das_core::cleanup::{
     list_cleanup_backups, preview_cleanup_undo, undo_cleanup, CleanupBackupMeta, CleanupUndoReport,
     CleanupUndoRow,
@@ -8,9 +10,10 @@ use das_core::env::probe_system_env;
 use das_core::profile::{
     delete_snapshot_file, ensure_not_reparse_point, preview_snapshot, prune_snapshots,
     prune_snapshots_confirmed, rollback_selected, set_snapshot_pinned, snapshot_page,
-    snapshot_storage_stats, write_json_atomic, AssocProfile, AssociationRule, BatchApplyReport,
-    RestoreSnapshot, SnapshotComparison, SnapshotEntryPreview, SnapshotPage, SnapshotPruneReport,
-    SnapshotRuleChange, SnapshotStorageStats,
+    snapshot_storage_stats, utc_now_compact, utc_now_iso, write_json_atomic, AssocProfile,
+    AssociationRule, BatchApplyReport, RestoreSnapshot, SnapshotComparison, SnapshotEntry,
+    SnapshotEntryPreview, SnapshotPage, SnapshotPruneReport, SnapshotRuleChange,
+    SnapshotStorageStats, SNAPSHOT_SCHEMA_VERSION,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -220,6 +223,117 @@ pub(super) fn auto_prune_if_configured(state: &AppState) {
     if let Err(e) = prune_snapshots(&dir, max_count, max_days, false) {
         eprintln!("自动清理旧备份失败：{e}");
     }
+}
+
+#[tauri::command]
+pub(super) async fn capture_install_backup(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<usize, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _write = state.profile_writes.lock().unwrap();
+        let dir = state.snapshots_dir();
+        ensure_not_reparse_point(&dir)?;
+        // Read Windows directly. Filters, cached results and the current profile never narrow a backup.
+        let rows = das_core::catalog::scan_dashboard(true)?;
+        let previous_states = rows
+            .into_iter()
+            .map(|row| {
+                (
+                    row.target,
+                    SnapshotEntry {
+                        display_name: row.display_name,
+                        prog_id: row.effective_prog_id,
+                        intended_prog_id: None,
+                        profile_change: None,
+                    },
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let count = previous_states.len();
+        let snap = RestoreSnapshot {
+            schema_version: SNAPSHOT_SCHEMA_VERSION,
+            id: format!("install-{}", utc_now_compact()),
+            created_at: utc_now_iso(),
+            reason: "安装软件前手动备份".into(),
+            source_profile_name: "安装前备份".into(),
+            pinned: false,
+            previous_states,
+        };
+        snap.save_to_dir(&dir)?;
+        auto_prune_if_configured(&state);
+        Ok(count)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+pub(super) fn check_observed(
+    targets: &[String],
+    observed: &BTreeMap<String, String>,
+    mut current: impl FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<(), String> {
+    if targets.is_empty() || targets.len() != observed.len() {
+        return Err("请选择要处理的格式".into());
+    }
+    for target in targets {
+        let actual = current(target)?;
+        if !matches!((observed.get(target), actual), (Some(old), Some(now)) if old.eq_ignore_ascii_case(&now))
+        {
+            return Err(format!("{target} 的默认应用已变化，请重新核对"));
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(super) async fn keep_detected_defaults(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    id: String,
+    previous: BTreeMap<String, AssociationRule>,
+    observed: BTreeMap<String, String>,
+) -> Result<AssocProfile, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let write = state.profile_writes.lock().unwrap();
+        let (path, mut profile) =
+            super::profile_for_sync(&state, true, Some(&id))?.ok_or("配置已停用")?;
+        if previous
+            .iter()
+            .any(|(t, rule)| profile.rules.get(t) != Some(rule))
+        {
+            return Err("保护规则已变化，请重新核对".into());
+        }
+        let session = AssocQuerySession::new()?;
+        check_observed(
+            &previous.keys().cloned().collect::<Vec<_>>(),
+            &observed,
+            |t| session.query_current_default(t),
+        )?;
+        let mut cache = ProgIdMetaCache::default();
+        for (target, pid) in &observed {
+            super::check_rule_app(&mut cache, target, pid)?;
+            super::update_default_rule(
+                &mut profile,
+                target,
+                pid,
+                &resolve_prog_id_display_name(pid),
+            );
+        }
+        profile.save_to_file(&path)?;
+        state
+            .notified_drifts
+            .lock()
+            .unwrap()
+            .retain(|(t, _)| !observed.contains_key(t));
+        drop(write);
+        sync_tray_menu(&app, &state);
+        let _ = app.emit("latch://state-changed", ());
+        Ok(profile)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -463,6 +577,28 @@ mod tests {
     use super::*;
     use das_core::applier::ApplyOutcome;
     use das_core::profile::{utc_now_compact, BatchApplyItem, GuardMode};
+
+    #[test]
+    fn event_actions_reject_stale_or_partial_selections() {
+        let targets = [".doc".into(), ".xls".into()];
+        let observed = BTreeMap::from([
+            (".doc".into(), "A.Doc".into()),
+            (".xls".into(), "A.Xls".into()),
+        ]);
+        assert!(check_observed(&targets, &observed, |t| Ok(Some(
+            observed[t].to_lowercase()
+        )))
+        .is_ok());
+        assert!(check_observed(&targets[..1], &observed, |_| unreachable!()).is_err());
+        for value in [None, Some("Other".to_owned())] {
+            assert!(check_observed(&targets, &observed, |t| Ok(if t == ".doc" {
+                Some(observed[t].clone())
+            } else {
+                value.clone()
+            }))
+            .is_err());
+        }
+    }
 
     fn rule(id: &str) -> AssociationRule {
         AssociationRule {

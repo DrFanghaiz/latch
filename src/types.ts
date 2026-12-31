@@ -420,6 +420,8 @@ export interface PendingAlertPayload {
 }
 
 export interface AuditEvent {
+  profile_id?: string | null;
+  expected_prog_id?: string | null;
   id: string;
   timestamp: string;
   kind: string;

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Archive,
   ChevronDown,
   ChevronUp,
   Pin,
@@ -14,11 +15,13 @@ import {
 import { api } from "../api";
 import { useChanges } from "./ChangeHistory";
 import { AuditEvidence } from "./AuditEvidence";
+import { AuditGroup, groupAudit } from "./AuditGroup";
 import { HistoryRestoreModal, type HistorySource } from "./HistoryRestoreModal";
 import { useI18n } from "../i18n";
 import type {
   AssocProfile,
   AuditEvent,
+  DiffItem,
   CleanupBackupMeta,
   SnapshotEntryPreview,
   SnapshotMeta,
@@ -32,6 +35,11 @@ import "./RecordsSheet.css";
 
 interface RecordsSheetProps {
   open: boolean;
+  activeProfile: AssocProfile | null;
+  showAudit: boolean;
+  diffMap: Map<string, DiffItem>;
+  backingUp: boolean;
+  onBackup: () => void;
   guardedProfile: AssocProfile | null;
   retentionMode: SnapshotRetentionMode;
   stateVersion: number;
@@ -102,6 +110,7 @@ function AuditKind({ kind }: { kind: string }) {
 
 export function RecordsSheet({
   open,
+  activeProfile, showAudit, diffMap, backingUp, onBackup,
   guardedProfile,
   retentionMode,
   stateVersion,
@@ -110,7 +119,7 @@ export function RecordsSheet({
   onRetentionModeChange,
 }: RecordsSheetProps) {
   const { tr, locale } = useI18n();
-  const [tab, setTab] = useState<RecordTab>("snapshots");
+  const [tab, setTab] = useState<RecordTab>(showAudit ? "audit" : "snapshots");
   const [snapshots, setSnapshots] = useState<SnapshotPage | null>(null);
   const [storageStats, setStorageStats] = useState<SnapshotStorageStats | null>(null);
   const [storageError, setStorageError] = useState("");
@@ -139,7 +148,8 @@ export function RecordsSheet({
 
   const query = format.trim();
   const fmtTime = (iso: string) => formatLocalTime(iso, locale);
-  const snapshotReason = ({ source_profile_name: name, reason }: SnapshotMeta) => {
+  const snapshotReason = ({ id, source_profile_name: name, reason }: SnapshotMeta) => {
+    if (id.startsWith("install-")) return tr("安装前备份", "Before installation");
     if (reason === `Pre-apply backup for profile '${name}'` || reason === `一键应用配置「${name}」前的自动备份`) {
       return tr(`应用配置「${name}」前`, `Before applying “${name}”`);
     }
@@ -152,6 +162,7 @@ export function RecordsSheet({
     return [name, reason].filter(Boolean).join(" · ");
   };
   const openSnapshot = (snap: SnapshotMeta) => setSource({
+    install: snap.id.startsWith("install-"),
     kind: "snapshot", path: snap.path, time: fmtTime(snap.created_at),
     targets: query ? snap.entries.map((entry) => entry.target) : undefined,
   });
@@ -164,7 +175,13 @@ export function RecordsSheet({
   };
 
   useEffect(() => {
+    if (open && showAudit) setTab("audit");
+  }, [open, showAudit]);
+
+  useEffect(() => {
     if (!open) {
+      setFilterApp(null);
+      setFilterTarget(null);
       setSource(null);
       setLoadError("");
       setSnapshots(null);
@@ -416,6 +433,12 @@ export function RecordsSheet({
     return audit.filter((ev) => (!filterApp || extractActualApp(ev) === filterApp)
       && (!filterTarget || ev.target === filterTarget));
   }, [audit, filterApp, filterTarget]);
+  const groups = useMemo(() => groupAudit(filteredAudit), [filteredAudit]);
+  const latestByTarget = useMemo(() => {
+    const latest = new Map<string, string>();
+    for (const event of audit) if (!latest.has(event.target)) latest.set(event.target, event.id);
+    return latest;
+  }, [audit]);
 
   useEffect(() => {
     if (filterApp && !culpritStats.some((s) => s.appName === filterApp)) {
@@ -611,7 +634,12 @@ export function RecordsSheet({
               </button>
             )}
           </div>
-          {latest && latest.entry_count > 0 && !loadError && (
+          {!query && <Button size="sm" variant="secondary" loading={backingUp} icon={<Archive size={14} />}
+            onClick={() => { setPage(0); onBackup(); }}
+            title={tr("备份常用格式和所有已设置的后缀，安装软件后可对比变化", "Save common formats and all user defaults to compare after installation")}>
+            {tr("备份当前打开方式", "Back up defaults")}
+          </Button>}
+          {latest && !latest.id.startsWith("install-") && latest.entry_count > 0 && !loadError && (
             <Button size="sm" variant="soft" disabled={loading} icon={<Undo2 size={14} />}
               onClick={() => openSnapshot(latest)}
               title={tr(`先核对 ${fmtTime(latest.created_at)} 的备份`, `Review the ${fmtTime(latest.created_at)} backup first`)}>
@@ -682,7 +710,7 @@ export function RecordsSheet({
                 : tr("暂无默认应用备份", "No default app backups")}</div>
               {!loading && snapshots && <div className="das-empty-desc">
                 {query ? tr("输入完整后缀或协议，如 .docx 或 https。", "Enter an extension or protocol such as .docx or https.")
-                  : tr("用 Latch 更改默认应用前，会自动备份原来的打开方式。", "Latch backs up your defaults before changing them.")}
+                  : tr("可在安装软件前备份，安装后再来查看变化。", "Back up before installing software, then return here to compare.")}
               </div>}
             </div>
           ) : (
@@ -764,10 +792,10 @@ export function RecordsSheet({
                           />
                         </ConfirmPopover>
                       )}
-                      <Button size="sm" variant="secondary" icon={<RotateCcw size={13} />}
+                      <Button size="sm" variant={snap.id.startsWith("install-") ? "soft" : "secondary"} icon={<RotateCcw size={13} />}
                         title={tr(`与 ${time} 的备份对比，再选择要还原的项目`, `Compare with the ${time} backup and choose what to restore`)}
                         disabled={loading || rowBusy || snap.entry_count === 0} onClick={() => openSnapshot(snap)}>
-                        {tr("对比并还原…", "Compare & restore…")}
+                        {snap.id.startsWith("install-") ? tr("查看变化…", "See changes…") : tr("对比并还原…", "Compare & restore…")}
                       </Button>
                     </div>
                   </div>
@@ -792,7 +820,7 @@ export function RecordsSheet({
               <span>{tr("按应用查看", "View by app")}</span>
               <span className="das-tabular">
                 {tr(`${culpritStats.length} 款应用 · ${totalTamperEvents} 次变更 · 自动改回 ${totalAutoRestored} 次`,
-                  `${culpritStats.length} apps · ${totalTamperEvents} changes · ${totalAutoRestored} auto-restored`)}
+                  `${culpritStats.length} ${culpritStats.length === 1 ? "app" : "apps"} · ${totalTamperEvents} ${totalTamperEvents === 1 ? "change" : "changes"} · ${totalAutoRestored} auto-restored`)}
               </span>
               {showStats ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
             </button>
@@ -876,38 +904,44 @@ export function RecordsSheet({
                 </button>
               </div>
             )}
-            {filteredAudit.map((ev) => (
-              <div key={ev.id} className="lt-sheet-row lt-audit-item">
-                <div className="lt-audit-top">
-                  <div className="lt-audit-left">
-                    {ev.kind === "drifted" || ev.kind === "auto_restored" ? (
-                      <button type="button" className="lt-audit-ext lt-target-filter"
-                        title={tr(`只看 ${ev.target}`, `Filter by ${ev.target}`)}
-                        aria-pressed={filterTarget === ev.target}
-                        onClick={() => { setFilterApp(null); setFilterTarget(filterTarget === ev.target ? null : ev.target); }}>
-                        {ev.target}
-                      </button>
-                    ) : <span className="lt-audit-ext" title={ev.target}>{ev.target}</span>}
-                    <AuditKind kind={ev.kind} />
+            {groups.map((group) => {
+              const rows = group.map((ev) => (
+                <div key={ev.id} className="lt-sheet-row lt-audit-item">
+                  <div className="lt-audit-top">
+                    <div className="lt-audit-left">
+                      {ev.kind === "drifted" || ev.kind === "auto_restored" ? (
+                        <button type="button" className="lt-audit-ext lt-target-filter"
+                          title={tr(`只看 ${ev.target}`, `Filter by ${ev.target}`)}
+                          aria-pressed={filterTarget === ev.target}
+                          onClick={() => { setFilterApp(null); setFilterTarget(filterTarget === ev.target ? null : ev.target); }}>
+                          {ev.target}
+                        </button>
+                      ) : <span className="lt-audit-ext" title={ev.target}>{ev.target}</span>}
+                      <AuditKind kind={ev.kind} />
+                    </div>
+                    <time className="das-tabular" dateTime={ev.timestamp}>{fmtTime(ev.timestamp)}</time>
                   </div>
-                  <time className="das-tabular" dateTime={ev.timestamp}>{fmtTime(ev.timestamp)}</time>
+
+                  {ev.expected_app && ev.actual_app ? (
+                    <div className="lt-audit-diff">
+                      <span><small>{tr("检测到", "Detected")}</small>{ev.actual_app}</span>
+                      <span>
+                        <small>{ev.kind === "auto_restored" ? tr("已改回", "Restored") : tr("配置为", "Saved")}</small>
+                        {ev.expected_app}
+                      </span>
+                    </div>
+                  ) : (
+                    <span className="lt-audit-detail">{ev.detail}</span>
+                  )}
+
+                  {(ev.kind === "drifted" || ev.kind === "auto_restored") && <AuditEvidence event={ev} />}
                 </div>
-
-                {ev.expected_app && ev.actual_app ? (
-                  <div className="lt-audit-diff">
-                    <span><small>{tr("检测到", "Detected")}</small>{ev.actual_app}</span>
-                    <span>
-                      <small>{ev.kind === "auto_restored" ? tr("已改回", "Restored") : tr("配置为", "Saved")}</small>
-                      {ev.expected_app}
-                    </span>
-                  </div>
-                ) : (
-                  <span className="lt-audit-detail">{ev.detail}</span>
-                )}
-
-                {(ev.kind === "drifted" || ev.kind === "auto_restored") && <AuditEvidence event={ev} />}
-              </div>
-            ))}
+              ));
+              if (group.length === 1) return rows[0];
+              return <AuditGroup key={group[0].id} events={group} latest={latestByTarget}
+                time={fmtTime(group[0].timestamp)} activeProfile={activeProfile} diffMap={diffMap}
+                onChanged={onRollbackDone}>{rows}</AuditGroup>;
+            })}
           </div>
         </>
       )}

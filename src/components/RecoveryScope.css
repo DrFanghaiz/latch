@@ -74,3 +74,22 @@
 .lt-preview-list > .lt-preview-row {
   flex-shrink: 0;
 }
+
+.lt-wizard.lt-pending-guide {
+  padding: 10px 14px;
+  gap: 6px;
+}
+
+.lt-pending-guide .lt-wizard-head {
+  gap: 8px;
+}
+
+.lt-pending-count {
+  margin-left: auto;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.lt-pending-guide .lt-wizard-hint strong {
+  color: var(--text-primary);
+}

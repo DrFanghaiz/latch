@@ -933,6 +933,11 @@ body,
   flex-basis: 100%;
 }
 
+.lt-all-extensions .lt-app-cell {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 32px;
+}
+
 .lt-app-count {
   margin-left: auto;
   font-size: 12px;
@@ -3116,6 +3121,13 @@ html[data-native-acrylic="1"][data-theme="dark"] .lt-hud {
 }
 .lt-review-row .lt-preview-new {
   color: var(--accent-text);
+}
+.lt-review-row .lt-preview-diff small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 400 11.5px/1.5 var(--font-mono);
+  color: var(--text-secondary);
 }
 .lt-review-row.inactive .lt-preview-row {
   cursor: default;

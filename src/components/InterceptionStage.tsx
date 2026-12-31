@@ -6,14 +6,13 @@ import {
   ExternalLink,
   Pause,
   RotateCcw,
-  Shield,
   Wrench,
-  X,
 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import type { AssocProfile, AssocSummary, DiffItem, RestoreIssue } from "../types";
 import { AppIcon } from "./AppIcon";
+import { useChanges } from "./ChangeHistory";
 import { Button, SegmentedControl, toast } from "./ui";
 import "./RecoveryScope.css";
 
@@ -50,7 +49,7 @@ export function InterceptionStage({
   pausedTargets = {},
   restoringAll,
   restoringTarget,
-  pending = {},
+  pending: livePending,
   onRetry,
   onSelectTarget,
   onRestoreAll,
@@ -59,28 +58,30 @@ export function InterceptionStage({
   onOpenMissingWizard,
 }: InterceptionStageProps) {
   const { tr } = useI18n();
+  const { progress } = useChanges();
   const [collapsed, setCollapsed] = useState(false);
 
   const [showAll, setShowAll] = useState(false);
-  const [hideGuide, setHideGuide] = useState(false);
-  const [settingsTotal, setSettingsTotal] = useState(0);
+  const pending = { ...livePending };
+  if (progress && progress.profileId === activeProfile?.id) {
+    for (const task of progress.tasks) {
+      if (!task.fromProfile || !task.settings || pending[task.target]) continue;
+      const item = scopedItems.find((i) => i.target === task.target);
+      if (item && canRestore(item) && item.expected_prog_id.toLowerCase() === task.expected.toLowerCase()) {
+        pending[task.target] = { action: "settings", expected_prog_id: task.expected, error: null };
+      }
+    }
+  }
   const unfinished = scopedItems.filter((item) => pending[item.target]);
   const focusPending = unfinished.length > 0 && !showAll;
   const visibleItems = focusPending ? unfinished : scopedItems;
   const retry = unfinished.filter((i) => pending[i.target].action === "retry").map((i) => i.target);
-  const settingsSteps = unfinished.filter((i) => pending[i.target].action === "settings");
-  const nextStep = settingsSteps[0];
   const busyRestoring = restoringAll || !!restoringTarget;
 
   useEffect(() => {
     if (unfinished.length === 0) setShowAll(false);
     else setCollapsed(false);
   }, [unfinished.length]);
-
-  useEffect(() => {
-    setSettingsTotal((prev) => settingsSteps.length ? Math.max(prev, settingsSteps.length) : 0);
-    if (!settingsSteps.length) setHideGuide(false);
-  }, [settingsSteps.length]);
 
   const openSettings = async (item: DiffItem) => {
     try {
@@ -391,34 +392,6 @@ export function InterceptionStage({
         </section>
       )}
 
-      {nextStep && !hideGuide && !collapsed && (
-        <section className="lt-wizard" aria-label={tr("在 Windows 设置中确认", "Confirm in Windows Settings")}>
-          <div className="lt-wizard-head">
-            <div className="lt-wizard-title">
-              <Shield size={15} color="var(--accent-text)" />
-              {tr(`还需在 Windows 设置中确认 ${settingsSteps.length} 项`, `${settingsSteps.length} left in Windows Settings`)}
-            </div>
-            <Button size="sm" variant="ghost" icon={<X size={13} />}
-              onClick={() => setHideGuide(true)} aria-label={tr("关闭向导", "Close wizard")} />
-          </div>
-          {settingsTotal > 1 && (
-            <div className="lt-wizard-bar" aria-hidden="true">
-              <div className="lt-wizard-bar-fill" style={{ width: `${Math.max(0, 1 - settingsSteps.length / settingsTotal) * 100}%` }} />
-            </div>
-          )}
-          <div className="lt-wizard-foot">
-            <span className="lt-wizard-hint">
-              {tr("将 ", "Set ")}<strong className="das-mono">{nextStep.target}</strong>
-              {tr(" 设为 ", " to ")}<strong>{nextStep.expected_display_name}</strong>
-              {tr("，返回后自动核对", " — checked on return")}
-            </span>
-            <Button size="sm" variant="primary" icon={<ExternalLink size={12} />}
-              onClick={() => openSettings(nextStep)}>
-              {tr(`打开设置 · ${nextStep.target}`, `Open Settings · ${nextStep.target}`)}
-            </Button>
-          </div>
-        </section>
-      )}
     </>
   );
 }
