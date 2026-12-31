@@ -10,10 +10,10 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-156a4d?style=flat-square" alt="GPLv3" /></a>
   </p>
   <p>
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/Latch_0.7.0_x64-setup.exe"><strong>Download the Windows installer</strong></a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/Latch-v0.7.0-x64-portable.exe">Portable EXE</a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/Latch_0.7.0_x64_en-US.msi">MSI</a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/tag/v0.7.0">What’s new in v0.7.0</a>
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/Latch_0.8.0_x64-setup.exe"><strong>Download the Windows installer</strong></a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/Latch-v0.8.0-x64-portable.exe">Portable EXE</a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/Latch_0.8.0_x64_en-US.msi">MSI</a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/tag/v0.8.0">What’s new in v0.8.0</a>
   </p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/defaults-dark-en.png" />
@@ -25,7 +25,7 @@
 ## Get started
 
 - **Your defaults changed before you saved a profile.** Choose **Check defaults**. Review the available apps on your PC, select the formats you want to manage, then choose **Save & activate**. Your new profile starts in notification mode. You get a separate review before Latch changes any Windows defaults.
-- **Your defaults are already right.** Choose **Save defaults** and select the formats to keep. **Presets** also offers Daily Office, Developer, and Media & Reading.
+- **Your defaults are already right.** Choose **Save defaults** to save all scanned formats or the selected category. **Presets** also offers Daily Office, Developer, and Media & Reading.
 - **You want to change one format.** Drop a file into Latch or search for an extension such as `.docx` or `.mp4`. Click the format to choose an app. Click an app name or **Batch** to handle several formats at once.
 
 <p align="center">
@@ -52,35 +52,38 @@ Suppose your profile says **PotPlayer** for `.mp4` files, but Windows now opens 
 
 Open **Pending** to retry failed changes or choose a replacement for a missing app. If Windows requires confirmation, follow the prompts in Windows Settings, then return to Latch to check the result.
 
-## Background protection and history
+## Background protection, backups and config health
 
-- Enable **Background protection** in **Settings → Protection & alerts**. Each format can notify you, switch back automatically or just log changes. When started at sign-in, Latch goes straight to the tray and loads the main window when you open it.
+- Manage **Background protection** or pause it for 15 minutes in **Settings → Protection & alerts**. Each format can notify you, switch back automatically or just log changes. When started at sign-in, Latch goes straight to the tray; minimizing releases icon caches and suspends the renderer after 20 seconds, and closing to tray destroys the UI process completely.
 - Quick alerts let you restore the saved app or update your profile. To register a portable app, open the profile menu in the upper left, choose **Portable apps** under **More**, or drop an `.exe` onto Latch.
-- Under **History → Log**, filter by format or expand **View by app**. **Evidence** shows when a change was detected and what Latch observed. It cannot identify who made the change.
-- Choose **History → Cleanup → Undo cleanup** to put back removed *Open with* entries. Existing entries are skipped. Summary-only backups from older versions lack the data needed to undo a cleanup.
+- Under **History → Snapshots**, review storage usage, pin backups to protect them from cleanup, or choose a retention policy with dry-run preview before pruning. Under **History → Log**, filter by format or expand **View by app**. Choose **History → Cleanup → Undo cleanup** to put back removed *Open with* entries.
+- Open **Settings → Data & Maintenance → Inspect** to check for corrupted JSON files, cloud-sync conflict copies, broken portable `.exe` paths, and missing target apps across all profiles. Quarantined files are moved to a `quarantine` folder rather than permanently deleted.
 
 <details>
-<summary>See an example from the change log</summary>
+<summary>See examples of config health and the change log</summary>
 
+<p><img src="docs/screenshots/health-light-en.png" width="520" alt="Config health check listing corrupted files, sync conflict copies, broken portable paths and missing profile apps" /></p>
 <p><img src="docs/screenshots/records-light-en.png" width="472" alt="Detection time and program details for a change to the PPTX default" /></p>
 
 </details>
 
 ## Download and upgrade
 
-For Windows 10 and 11 on x64. The [EXE installer](https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/Latch_0.7.0_x64-setup.exe) installs for the current user. You can also run the [portable EXE](https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/Latch-v0.7.0-x64-portable.exe) directly or download the [MSI](https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/Latch_0.7.0_x64_en-US.msi) for Windows Installer. Quit Latch from the system tray before upgrading. If you use the portable edition, replace the executable and keep your `data` folder.
+For Windows 10 and 11 on x64. The [EXE installer](https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/Latch_0.8.0_x64-setup.exe) installs for the current user. You can also run the [portable EXE](https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/Latch-v0.8.0-x64-portable.exe) directly or download the [MSI](https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/Latch_0.8.0_x64_en-US.msi) for Windows Installer.
 
-This release is unsigned. Download it from [GitHub Releases](https://github.com/DrFanghaiz/latch/releases/latest). To check your download, run this command in PowerShell from the download folder and compare the result with the matching line in [SHA256SUMS.txt](https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/SHA256SUMS.txt).
+Starting with v0.8.0, you can check for updates in **Settings → About & Updates** and optionally enable automatic checks (off by default, at most once every 24 hours, and skipped on minimized sign-in startup). The EXE installer and portable edition support SHA-256 verified one-click upgrades; MSI installations guide you to download manually from Releases. When upgrading manually from older versions, quit Latch from the system tray first, and keep your `data` folder for the portable edition.
+
+This release is unsigned. Download it from [GitHub Releases](https://github.com/DrFanghaiz/latch/releases/latest). To check your download, run this command in PowerShell from the download folder and compare the result with the matching line in [SHA256SUMS.txt](https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/SHA256SUMS.txt).
 
 ```powershell
-Get-FileHash .\Latch_0.7.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Latch_0.8.0_x64-setup.exe -Algorithm SHA256
 ```
 
 ### Where does Latch store my data?
 
 - The default location is `%LOCALAPPDATA%\Latch`. For portable storage, create a `data` folder next to the executable before starting Latch.
 - Export profiles as JSON and preview differences before merging or saving a separate profile on another PC. Switching data folders copies only missing profiles. History and backups stay in the original folder.
-- Managing defaults and watching for changes work offline. Clicking **Check** in Settings queries GitHub for the latest release.
+- Managing defaults and watching for changes work completely offline. Latch only contacts GitHub when you click **Check** in Settings or explicitly enable **Automatic update checks**.
 
 ## Development
 

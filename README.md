@@ -10,10 +10,10 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-156a4d?style=flat-square" alt="GPLv3" /></a>
   </p>
   <p>
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/Latch_0.7.0_x64-setup.exe"><strong>下载 Windows 安装包</strong></a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/Latch-v0.7.0-x64-portable.exe">免安装版</a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/Latch_0.7.0_x64_en-US.msi">MSI</a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/tag/v0.7.0">v0.7.0 更新说明</a>
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/Latch_0.8.0_x64-setup.exe"><strong>下载 Windows 安装包</strong></a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/Latch-v0.8.0-x64-portable.exe">免安装版</a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/Latch_0.8.0_x64_en-US.msi">MSI</a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/tag/v0.8.0">v0.8.0 更新说明</a>
   </p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/defaults-dark.png" />
@@ -25,7 +25,7 @@
 ## 第一次用，从这里开始
 
 - **还没有配置，打开方式已经变了。** 点「默认应用体检」，逐项核对常用格式和本机可用的应用。只勾选你想管理的格式，点「保存并启用」。新配置默认只提醒。要修改 Windows 默认应用，还需要在下一步确认。
-- **现在的打开方式正合适。** 点「保存当前打开方式」，勾选要保留的格式。也可以从「推荐配置」选择日常办公、开发者极简或影音与阅读。
+- **现在的打开方式正合适。** 点「保存当前打开方式」，保存当前已读取的全部格式或所选分类的默认应用。也可以从「推荐配置」选择日常办公、开发者极简或影音与阅读。
 - **只想改一个格式。** 把文件拖进窗口，或搜索 `.docx`、`.mp4` 等扩展名，点开格式选择应用。点应用名或「批量修改」可以一起处理多个格式。
 
 <p align="center">
@@ -52,16 +52,17 @@
 
 打开「待处理」可以重试失败项，或为找不到的软件选择替代应用。遇到需要 Windows 确认的格式，请按引导在系统设置里完成，返回后再核对结果。
 
-## 后台保护与历史记录
+## 后台保护、备份与配置健康
 
-- 在「设置 → 保护与通知」开启后台保护。每种格式可选「仅提醒」「自动改回」或「仅记录」。登录时可直接进入托盘，首次打开主界面时再加载窗口。
+- 在「设置 → 保护与通知」开关后台保护或临时暂停 15 分钟。每种格式可选「仅提醒」「自动改回」或「仅记录」。登录时可直接进入托盘，最小化 20 秒后自动释放和挂起界面占用，关闭到托盘后彻底释放界面进程。
 - 右下角提醒可直接按配置改回，或将当前应用保存到配置。要管理免安装软件，打开左上角配置菜单，在「更多」下选择「便携软件」，也可以直接拖入 `.exe`。
-- 在「历史 → 变更日志」按格式筛选，或展开「按应用查看」。线索可以帮助判断何时发生了变化，但无法确认是谁改的。
-- 在「历史 → 清理备份」可撤销清理，找回移除的「打开方式」菜单项。已有项会跳过，旧版仅有摘要的记录无法自动撤销。
+- 在「历史 → 历史备份」可查看备份占用空间、锁定重要备份，或设置保留策略并在清理前预览；在「历史 → 变更日志」按格式或应用筛选线索；在「历史 → 清理备份」可撤销移除的「打开方式」记录。
+- 在「设置 → 数据与维护」点击「检查配置」，可排查损坏文件、云盘同步冲突副本、路径失效的便携软件和配置中找不到的软件。隔离文件会移入 `quarantine` 文件夹，不会直接彻底删除。
 
 <details>
-<summary>查看变更线索与桌面提醒示例</summary>
+<summary>查看配置健康检查、变更线索与桌面提醒示例</summary>
 
+<p><img src="docs/screenshots/health-light.png" width="520" alt="配置健康检查列出损坏文件、同步冲突副本、失效便携软件和缺失软件规则" /></p>
 <p><img src="docs/screenshots/records-light.png" width="472" alt="PPTX 变更记录中的检查结果和当时线索" /></p>
 <p><img src="docs/screenshots/alert-light.png" width="284" alt="右下角提醒预览，提供更新配置和按配置改回两种操作" /></p>
 
@@ -69,19 +70,21 @@
 
 ## 下载与升级
 
-Windows 10 / 11，64 位。通常选择 [EXE 安装包](https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/Latch_0.7.0_x64-setup.exe)，只为当前用户安装。[免安装版](https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/Latch-v0.7.0-x64-portable.exe) 下载后可直接运行，需要 Windows Installer 的用户可以选 [MSI](https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/Latch_0.7.0_x64_en-US.msi)。升级前请先从系统托盘退出旧版，免安装版只替换程序文件，保留原来的 `data` 文件夹。
+Windows 10 / 11，64 位。通常选择 [EXE 安装包](https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/Latch_0.8.0_x64-setup.exe)，只为当前用户安装。[免安装版](https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/Latch-v0.8.0-x64-portable.exe) 下载后可直接运行，需要 Windows Installer 的用户可以选 [MSI](https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/Latch_0.8.0_x64_en-US.msi)。
 
-本版没有代码签名。请从 [GitHub Releases](https://github.com/DrFanghaiz/latch/releases/latest) 下载。可在下载目录运行以下 PowerShell 命令，对照 [SHA256SUMS.txt](https://github.com/DrFanghaiz/latch/releases/download/v0.7.0/SHA256SUMS.txt) 中同名文件的校验值。
+安装 v0.8.0 后，可在「设置 → 关于与更新」手动检查新版本，并可按需开启「自动检查更新」（默认关闭，开启后最多每 24 小时检查一次，登录静默进托盘时不联网）。EXE 安装包和免安装版支持下载并校验官方 SHA-256 后一键升级，MSI 版本会引导前往发布页手动下载安装。手动升级旧版前请先从系统托盘退出，免安装版只替换程序文件并保留 `data` 文件夹。
+
+本版没有代码签名。请从 [GitHub Releases](https://github.com/DrFanghaiz/latch/releases/latest) 下载。可在下载目录运行以下 PowerShell 命令，对照 [SHA256SUMS.txt](https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/SHA256SUMS.txt) 中同名文件的校验值。
 
 ```powershell
-Get-FileHash .\Latch_0.7.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Latch_0.8.0_x64-setup.exe -Algorithm SHA256
 ```
 
 ### 配置和备份放在哪里？
 
 - 默认保存在 `%LOCALAPPDATA%\Latch`。使用免安装版时，在程序旁新建 `data` 文件夹，再启动即可使用便携模式。
 - 可以导出 JSON 配置，换电脑后先对比，再合并或另存。切换数据目录时，只复制目标目录缺少的配置，历史和备份留在原目录。
-- 管理默认应用和后台保护都可以离线使用。手动点「检查更新」时，Latch 会向 GitHub 查询最新版本。
+- 管理默认应用和后台保护完全可以离线使用。仅在手动点击「检查更新」，或在设置中主动开启「自动检查更新」时，Latch 才会向 GitHub 查询最新版本。
 
 ## 本地开发
 

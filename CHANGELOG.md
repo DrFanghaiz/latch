@@ -4,6 +4,23 @@ All notable changes to **Latch** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0](https://github.com/DrFanghaiz/latch/releases/tag/v0.8.0) - 2026-12-30
+
+### 新增
+
+- 应用内更新检查与一键升级：自动检查默认关闭，开启后最多每 24 小时检查一次（登录静默进入托盘时不联网）。下载后校验官方 SHA-256，支持 EXE 安装包和免安装版一键更新，MSI 引导前往发布页手动下载，并支持跳过指定版本。
+- 历史备份管理：展示备份数量与磁盘占用，支持锁定重要备份，提供「全部保留 / 保留最近 30 份 / 保留最近 30 天」保留策略与清理前预览；已锁定备份和清理备份不会被自动清理。
+- 配置健康检查：一键排查损坏的设置、配置、日志或目录指针文件、云盘同步冲突副本、路径失效的便携软件及各配置中找不到的软件；支持安全移入 `quarantine` 隔离目录、冲突副本精准对比合并、恢复文件名与重新定位便携 `.exe`。
+
+### 改进与修复
+
+- 降低主窗口资源占用：图标改由二进制 `latch-icon` 协议按需加载，主窗口最小化后立即释放图标缓存并在 20 秒后挂起渲染进程，关闭至托盘继续释放界面进程。
+- 修复全局暂停 15 分钟缺少到期定时器与恢复补查的问题；到期、手动结束暂停或重新开启后台保护时自动补查并同步托盘状态。
+- 修复未开启「全部后缀」时筛选或搜索会隐藏配置中自定义扩展名差异的问题；主列表和按分类批量修改按需显示「其他」分类。
+- 修复主窗口处于前台焦点时仍额外弹出 Windows 系统通知、便携软件允许留空扩展名、开机自启未核对当前程序路径，以及英文模式下推荐配置和部分更新错误提示显示中文的问题。
+
+[与 v0.7.0 比较](https://github.com/DrFanghaiz/latch/compare/v0.7.0...v0.8.0) · [架构与验证记录](docs/HEALTH_CHECK.md)
+
 ## [0.7.0](https://github.com/DrFanghaiz/latch/releases/tag/v0.7.0) - 2026-12-29
 
 ### 新增
