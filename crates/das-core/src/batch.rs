@@ -204,6 +204,7 @@ pub fn apply_target_prog_id_batch(
                 created_at: utc_now_iso(),
                 reason: format!("批量设置「{batch_label}」前的自动备份"),
                 source_profile_name: format!("批量设置 · {batch_label}"),
+                pinned: false,
                 previous_states: prev_states,
             };
             let saved = snap.save_to_dir(dir)?;
@@ -256,6 +257,7 @@ mod tests {
             default_icon: None,
             resolved_icon: None,
             is_current: true,
+            is_valid: true,
             is_uwp: true,
             is_custom: false,
             source: "CurrentDefault".into(),
@@ -273,6 +275,7 @@ mod tests {
             default_icon: None,
             resolved_icon: None,
             is_current: false,
+            is_valid: true,
             is_uwp: true,
             is_custom: false,
             source: "HKCU OpenWithProgids".into(),

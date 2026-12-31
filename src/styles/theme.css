@@ -92,6 +92,7 @@
   --radius-md: 8px;
   --radius-lg: 11px;
   --radius-xl: 14px;
+  --radius-full: 999px;
 
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
@@ -3405,6 +3406,99 @@ body:has(> .das-sheet.wide.open) .das-toast-region {
     flex-wrap: wrap;
     gap: 8px;
   }
+}
+
+/* ==========================================================================
+   In-App Update Panel & Topbar Quiet Update Indicator
+   ========================================================================== */
+
+.lt-update-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  flex-shrink: 0;
+  margin-left: 2px;
+}
+
+.lt-update-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+}
+
+.lt-update-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lt-update-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lt-update-size {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.lt-update-notes {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  overflow-wrap: anywhere;
+}
+
+.lt-update-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lt-update-progress-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.lt-update-progress-track {
+  width: 100%;
+  height: 5px;
+  border-radius: var(--radius-full);
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.lt-update-progress-fill {
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  transition: width 140ms var(--ease-out);
+}
+
+[data-theme="dark"] .lt-update-progress-fill {
+  background: var(--accent-text);
+}
+
+.lt-update-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 @media (prefers-reduced-motion: reduce) {

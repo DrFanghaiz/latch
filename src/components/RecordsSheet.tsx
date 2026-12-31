@@ -4,6 +4,8 @@ import {
   ChevronDown,
   ChevronUp,
   History,
+  Pin,
+  PinOff,
   RefreshCw,
   RotateCcw,
   Search,
@@ -15,17 +17,29 @@ import { api } from "../api";
 import { AuditEvidence } from "./AuditEvidence";
 import { HistoryRestoreModal, type HistorySource } from "./HistoryRestoreModal";
 import { useI18n } from "../i18n";
-import type { AssocProfile, AuditEvent, CleanupBackupMeta, SnapshotEntryPreview, SnapshotMeta, SnapshotPage } from "../types";
-import { Button, ConfirmPopover, SegmentedControl, Sheet, toast } from "./ui";
+import type {
+  AssocProfile,
+  AuditEvent,
+  CleanupBackupMeta,
+  SnapshotEntryPreview,
+  SnapshotMeta,
+  SnapshotPage,
+  SnapshotPruneReport,
+  SnapshotRetentionMode,
+  SnapshotStorageStats,
+} from "../types";
+import { Button, ConfirmPopover, SegmentedControl, SelectMenu, Sheet, toast } from "./ui";
 import "./RecordsSheet.css";
 
 interface RecordsSheetProps {
   open: boolean;
   undoLatest?: boolean;
   guardedProfile: AssocProfile | null;
+  retentionMode: SnapshotRetentionMode;
   stateVersion: number;
   onClose: () => void;
   onRollbackDone: () => void;
+  onRetentionModeChange: (mode: SnapshotRetentionMode) => Promise<void>;
 }
 
 type RecordTab = "snapshots" | "cleanup" | "audit";
@@ -38,10 +52,10 @@ interface CulpritStat {
   latestTimestamp: string;
 }
 
-function formatLocalTime(iso: string): string {
+function formatLocalTime(iso: string, locale: "zh" | "en"): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString("zh-CN", {
+  return d.toLocaleString(locale === "en" ? "en-US" : "zh-CN", {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -50,6 +64,13 @@ function formatLocalTime(iso: string): string {
     second: "2-digit",
     hour12: false,
   });
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 function extractActualApp(ev: AuditEvent): string | null {
@@ -86,13 +107,22 @@ export function RecordsSheet({
   open,
   undoLatest = false,
   guardedProfile,
+  retentionMode,
   stateVersion,
   onClose,
   onRollbackDone,
+  onRetentionModeChange,
 }: RecordsSheetProps) {
-  const { tr } = useI18n();
+  const { tr, locale } = useI18n();
   const [tab, setTab] = useState<RecordTab>("snapshots");
   const [snapshots, setSnapshots] = useState<SnapshotPage | null>(null);
+  const [storageStats, setStorageStats] = useState<SnapshotStorageStats | null>(null);
+  const [storageError, setStorageError] = useState("");
+  const [prunePreviewError, setPrunePreviewError] = useState("");
+  const [prunePreview, setPrunePreview] = useState<{ mode: SnapshotRetentionMode; report: SnapshotPruneReport } | null>(null);
+  const [savingRetention, setSavingRetention] = useState(false);
+  const [busyPath, setBusyPath] = useState<string | null>(null);
+  const [pruning, setPruning] = useState(false);
   const [format, setFormat] = useState("");
   const [page, setPage] = useState(0);
   const [expandedPath, setExpandedPath] = useState<string | null>(null);
@@ -112,8 +142,9 @@ export function RecordsSheet({
   const [showAllCulprits, setShowAllCulprits] = useState(false);
 
   const query = format.trim();
+  const fmtTime = (iso: string) => formatLocalTime(iso, locale);
   const openSnapshot = (snap: SnapshotMeta) => setSource({
-    kind: "snapshot", path: snap.path, time: formatLocalTime(snap.created_at),
+    kind: "snapshot", path: snap.path, time: fmtTime(snap.created_at),
     targets: query ? snap.entries.map((entry) => entry.target) : undefined,
   });
   const searchSnapshots = (value: string) => {
@@ -131,6 +162,10 @@ export function RecordsSheet({
       setSource(null);
       setLoadError("");
       setSnapshots(null);
+      setStorageStats(null);
+      setStorageError("");
+      setPrunePreviewError("");
+      setPrunePreview(null);
       setCleanups([]);
       setAudit([]);
       setShowStats(false);
@@ -146,18 +181,53 @@ export function RecordsSheet({
     toolbar.current?.parentElement?.scrollTo(0, 0);
   }, [tab, query, page, open]);
 
+  // Invalidate any stale prune preview immediately whenever retentionMode changes.
+  useEffect(() => {
+    setPrunePreview(null);
+    setPrunePreviewError("");
+  }, [retentionMode]);
+
   // Load only the selected tab. Each new search invalidates the previous response.
   useEffect(() => {
     if (!open) return;
     let live = true;
     setLoading(true);
     setLoadError("");
+    setStorageError("");
+    setPrunePreviewError("");
     const load = async () => {
       try {
         if (tab === "snapshots") {
-          const result = await api.listSnapshots(query, page);
+          const [result, statsRes, previewRes] = await Promise.all([
+            api.listSnapshots(query, page),
+            api.getSnapshotStorageStats().then(
+              (ok) => ({ ok }),
+              (err) => ({ err: String(err) })
+            ),
+            retentionMode !== "unlimited"
+              ? api.pruneOldSnapshots(retentionMode, true).then(
+                  (ok) => ({ ok }),
+                  (err) => ({ err: String(err) })
+                )
+              : Promise.resolve({ ok: null as SnapshotPruneReport | null }),
+          ]);
           if (!live) return;
           setSnapshots(result);
+          if (result.page !== page) {
+            setPage(result.page);
+          }
+          if ("ok" in statsRes) {
+            setStorageStats(statsRes.ok);
+          } else {
+            setStorageStats(null);
+            setStorageError(statsRes.err);
+          }
+          if ("ok" in previewRes) {
+            setPrunePreview(previewRes.ok ? { mode: retentionMode, report: previewRes.ok } : null);
+          } else {
+            setPrunePreview(null);
+            setPrunePreviewError(previewRes.err);
+          }
           if (undoPending.current) {
             undoPending.current = false;
             if (!query && !result.page && !result.unreadable && result.items[0]?.entry_count) {
@@ -166,7 +236,9 @@ export function RecordsSheet({
           }
         } else if (tab === "cleanup") {
           const rows = await api.listCleanupHistory();
-          if (live) setCleanups(rows);
+          if (live) {
+            setCleanups(rows);
+          }
         } else {
           const rows = await api.getAuditLog();
           if (live) setAudit(rows);
@@ -179,7 +251,7 @@ export function RecordsSheet({
     };
     const timer = window.setTimeout(load, tab === "snapshots" && query ? 170 : 0);
     return () => { live = false; window.clearTimeout(timer); };
-  }, [open, tab, query, page, reload, stateVersion]);
+  }, [open, tab, query, page, reload, stateVersion, retentionMode]);
 
   useEffect(() => {
     setDetail(null);
@@ -193,6 +265,110 @@ export function RecordsSheet({
     });
     return () => { live = false; };
   }, [expandedPath, stateVersion, reload]);
+
+  const handleTogglePin = async (snap: SnapshotMeta) => {
+    if (busyPath || pruning || savingRetention) return;
+    setBusyPath(snap.path);
+    setPrunePreview(null);
+    try {
+      const next = await api.toggleSnapshotPinned(snap.path, !snap.pinned);
+      toast.success(
+        next
+          ? tr("已锁定该备份，自动清理时会保留", "Backup pinned. Automatic cleanup will keep it.")
+          : tr("已取消锁定", "Backup unpinned")
+      );
+      setReload((n) => n + 1);
+    } catch (err) {
+      toast.error(tr(`更新锁定状态失败：${err}`, `Failed to update pin: ${err}`));
+    } finally {
+      setBusyPath(null);
+    }
+  };
+
+  const handleDeleteSnapshot = async (snap: SnapshotMeta) => {
+    if (busyPath || pruning || savingRetention) return;
+    setBusyPath(snap.path);
+    setPrunePreview(null);
+    try {
+      await api.deleteSnapshotBackup(snap.path);
+      if (expandedPath === snap.path) setExpandedPath(null);
+      toast.success(tr("已删除该历史备份", "Backup deleted"));
+      setReload((n) => n + 1);
+    } catch (err) {
+      toast.error(tr(`删除备份失败：${err}`, `Failed to delete backup: ${err}`));
+    } finally {
+      setBusyPath(null);
+    }
+  };
+
+  const handleDeleteCleanup = async (record: CleanupBackupMeta) => {
+    if (busyPath || pruning || savingRetention) return;
+    setBusyPath(record.path);
+    try {
+      await api.deleteCleanupBackup(record.path);
+      toast.success(tr("已删除该清理备份", "Cleanup backup deleted"));
+      setReload((n) => n + 1);
+    } catch (err) {
+      toast.error(tr(`删除清理备份失败：${err}`, `Failed to delete cleanup backup: ${err}`));
+    } finally {
+      setBusyPath(null);
+    }
+  };
+
+  const handleRetentionChange = async (nextMode: SnapshotRetentionMode) => {
+    if (savingRetention || pruning) return;
+    setSavingRetention(true);
+    setPrunePreview(null);
+    try {
+      await onRetentionModeChange(nextMode);
+      setReload((n) => n + 1);
+    } catch (err) {
+      toast.error(tr(`保存保留策略失败：${err}`, `Failed to save retention policy: ${err}`));
+    } finally {
+      setSavingRetention(false);
+    }
+  };
+
+  const handlePruneNow = async () => {
+    if (
+      retentionMode === "unlimited" ||
+      loading ||
+      pruning ||
+      savingRetention ||
+      busyPath !== null ||
+      !prunePreview ||
+      prunePreview.mode !== retentionMode ||
+      prunePreview.report.target_paths.length === 0
+    ) {
+      return;
+    }
+    setPruning(true);
+    try {
+      const report = await api.pruneOldSnapshots(
+        retentionMode,
+        false,
+        prunePreview.report.target_paths
+      );
+      if (report.deleted_count > 0) {
+        toast.success(
+          tr(
+            `已清理 ${report.deleted_count} 份旧备份，释放 ${formatBytes(report.freed_bytes)}`,
+            `Removed ${report.deleted_count} old backups (${formatBytes(report.freed_bytes)} freed)`
+          )
+        );
+      } else {
+        toast.info(tr("当前没有超出保留策略的旧备份", "No backups exceeded the retention limit"));
+      }
+      setPrunePreview(null);
+      setReload((n) => n + 1);
+    } catch (err) {
+      toast.error(tr(`清理旧备份失败：${err}`, `Failed to prune backups: ${err}`));
+      setPrunePreview(null);
+      setReload((n) => n + 1);
+    } finally {
+      setPruning(false);
+    }
+  };
 
   const { culpritStats, totalTamperEvents, totalAutoRestored } = useMemo(() => {
     const map = new Map<string, CulpritStat>();
@@ -261,6 +437,14 @@ export function RecordsSheet({
     }
   };
 
+  const retentionOptions: Array<{ value: SnapshotRetentionMode; label: string }> = [
+    { value: "unlimited", label: tr("自动保留：不限制", "Keep: Unlimited") },
+    { value: "keep_50", label: tr("保留最近 50 份", "Keep latest 50") },
+    { value: "keep_30", label: tr("保留最近 30 份", "Keep latest 30") },
+    { value: "keep_100", label: tr("保留最近 100 份", "Keep latest 100") },
+    { value: "days_30", label: tr("保留 30 天内", "Keep last 30 days") },
+  ];
+
   const maxCulpritCount = culpritStats[0]?.count ?? 1;
   const visibleCulprits = showAllCulprits ? culpritStats : culpritStats.slice(0, 4);
   const latest = snapshots && !query && snapshots.page === 0 && snapshots.unreadable === 0
@@ -327,33 +511,97 @@ export function RecordsSheet({
       </div>
 
       {tab === "snapshots" && (
-        <div className="lt-backup-tools">
-          <div className="das-search">
-            <Search className="das-search-icon" size={14} />
-            <input
-              className="das-search-input"
-              aria-label={tr("按格式查找备份", "Find backups by format")}
-              placeholder={tr("按格式查找，如 .pdf", "Find a format, e.g. .pdf")}
-              value={format} spellCheck={false}
-              onChange={(e) => searchSnapshots(e.target.value)}
-            />
-            {format && (
-              <button type="button" className="das-search-clear"
-                aria-label={tr("清空格式", "Clear format")}
-                onClick={() => searchSnapshots("")}>
-                <X size={13} />
-              </button>
-            )}
-          </div>
-          {latest && latest.entry_count > 0 && !loadError && (
-            <Button size="sm" variant="soft" disabled={loading} icon={<Undo2 size={14} />}
-              onClick={() => openSnapshot(latest)}
-              title={tr(`先核对 ${formatLocalTime(latest.created_at)} 的备份`, `Review the ${formatLocalTime(latest.created_at)} backup first`)}>
-              {tr("撤销上次修改…", "Undo last change…")}
-            </Button>
+        <>
+          {(storageStats || storageError || prunePreviewError) && (
+            <div className="lt-backup-storage-bar">
+              <div className="lt-backup-storage-meta das-tabular">
+                {storageStats ? (
+                  <>
+                    <span>
+                      {tr(
+                        `占用 ${formatBytes(storageStats.snapshot_bytes)}`,
+                        `${formatBytes(storageStats.snapshot_bytes)} used`
+                      )}
+                    </span>
+                    {storageStats.pinned_count > 0 && (
+                      <span>
+                        {tr(`· ${storageStats.pinned_count} 份已锁定`, `· ${storageStats.pinned_count} pinned`)}
+                      </span>
+                    )}
+                  </>
+                ) : storageError ? (
+                  <span title={storageError}>
+                    {tr("无法读取备份占用信息，请刷新重试", "Could not read backup size. Refresh to retry.")}
+                  </span>
+                ) : null}
+                {prunePreviewError && (
+                  <span title={prunePreviewError}>
+                    {tr(
+                      `${storageStats || storageError ? "· " : ""}清理预览失败，请刷新重试`,
+                      `${storageStats || storageError ? "· " : ""}Prune preview failed. Refresh to retry.`
+                    )}
+                  </span>
+                )}
+              </div>
+              <div className="lt-backup-storage-controls">
+                <SelectMenu<SnapshotRetentionMode>
+                  size="sm"
+                  align="right"
+                  width={156}
+                  value={retentionMode}
+                  options={retentionOptions}
+                  onChange={handleRetentionChange}
+                />
+                {prunePreview &&
+                  prunePreview.mode === retentionMode &&
+                  prunePreview.report.deleted_count > 0 &&
+                  !loading &&
+                  !savingRetention && (
+                    <ConfirmPopover
+                      message={tr(
+                        `按当前策略清理 ${prunePreview.report.deleted_count} 份旧备份（释放 ${formatBytes(prunePreview.report.freed_bytes)}）？已锁定的备份会保留。`,
+                        `Remove ${prunePreview.report.deleted_count} older backups (${formatBytes(prunePreview.report.freed_bytes)})? Pinned backups will be kept.`
+                      )}
+                      confirmLabel={tr("清理旧备份", "Prune")}
+                      onConfirm={handlePruneNow}
+                    >
+                      <Button size="sm" variant="soft" loading={pruning} disabled={busyPath !== null}>
+                        {tr(`清理 ${prunePreview.report.deleted_count} 份`, `Prune ${prunePreview.report.deleted_count}`)}
+                      </Button>
+                    </ConfirmPopover>
+                  )}
+              </div>
+            </div>
           )}
-          {query && <span>{tr("仅核对所查格式", "Review this format only")}</span>}
-        </div>
+
+          <div className="lt-backup-tools">
+            <div className="das-search">
+              <Search className="das-search-icon" size={14} />
+              <input
+                className="das-search-input"
+                aria-label={tr("按格式查找备份", "Find backups by format")}
+                placeholder={tr("按格式查找，如 .pdf", "Find a format, e.g. .pdf")}
+                value={format} spellCheck={false}
+                onChange={(e) => searchSnapshots(e.target.value)}
+              />
+              {format && (
+                <button type="button" className="das-search-clear"
+                  aria-label={tr("清空格式", "Clear format")}
+                  onClick={() => searchSnapshots("")}>
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+            {latest && latest.entry_count > 0 && !loadError && (
+              <Button size="sm" variant="soft" disabled={loading} icon={<Undo2 size={14} />}
+                onClick={() => openSnapshot(latest)}
+                title={tr(`先核对 ${fmtTime(latest.created_at)} 的备份`, `Review the ${fmtTime(latest.created_at)} backup first`)}>
+                {tr("撤销上次修改…", "Undo last change…")}
+              </Button>
+            )}
+            {query && <span>{tr("仅核对所查格式", "Review this format only")}</span>}
+          </div>
+        </>
       )}
       {loadError ? (
         <div className="das-card das-empty" role="alert">
@@ -373,15 +621,31 @@ export function RecordsSheet({
               <div className="das-app-info">
                 <div className="lt-cleanup-title">
                   <span>{tr(`清理备份 · ${record.entry_count} 项`, `Backup · ${record.entry_count} entries`)}</span>
-                  <span className="das-mono">{formatLocalTime(record.created_at)}</span>
+                  <span className="das-mono">{fmtTime(record.created_at)}</span>
                 </div>
                 {record.labels.length > 0 && <span className="das-app-sub">{record.labels.join(" · ")}</span>}
                 {record.unavailable_reason && <div className="lt-review-note">{record.unavailable_reason}</div>}
               </div>
-              {!record.unavailable_reason && <Button size="sm" disabled={loading} icon={<RotateCcw size={12} />}
-                onClick={() => setSource({ kind: "cleanup", path: record.path, time: formatLocalTime(record.created_at) })}>
-                {tr("撤销清理", "Undo cleanup")}
-              </Button>}
+              <div className="lt-backup-row-actions">
+                {!record.unavailable_reason && <Button size="sm" disabled={loading || busyPath === record.path} icon={<RotateCcw size={12} />}
+                  onClick={() => setSource({ kind: "cleanup", path: record.path, time: fmtTime(record.created_at) })}>
+                  {tr("撤销清理", "Undo cleanup")}
+                </Button>}
+                <ConfirmPopover
+                  message={tr("删除这份清理备份？删除后将无法再撤销该次清理。", "Delete this cleanup backup? You will not be able to undo that cleanup afterward.")}
+                  confirmLabel={tr("删除", "Delete")}
+                  onConfirm={() => handleDeleteCleanup(record)}
+                >
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={loading || busyPath === record.path}
+                    icon={<Trash2 size={12} />}
+                    aria-label={tr("删除清理备份", "Delete cleanup backup")}
+                    title={tr("删除此清理备份", "Delete cleanup backup")}
+                  />
+                </ConfirmPopover>
+              </div>
             </div>
           ))}
         </div>
@@ -408,15 +672,27 @@ export function RecordsSheet({
               {snapshots.items.map((snap) => {
                 const expanded = expandedPath === snap.path;
                 const visibleEntries = expanded && detail ? detail : snap.entries;
-                const time = formatLocalTime(snap.created_at);
+                const time = fmtTime(snap.created_at);
                 const reason = snap.reason === `Pre-apply backup for profile '${snap.source_profile_name}'`
                   ? tr("按此配置更改之前的默认应用", "Defaults before applying this profile") : snap.reason;
+                const rowBusy = busyPath === snap.path;
                 return (
                   <div key={snap.path} className="lt-sheet-row">
                     <div className="das-app-info">
                       <div className="lt-backup-title">
                         <span className="das-app-name" title={snap.source_profile_name}>{snap.source_profile_name}</span>
-                        <span className="das-mono das-tabular">{time}</span>
+                        {snap.pinned && (
+                          <span className="das-pill accent">{tr("已锁定", "Pinned")}</span>
+                        )}
+                      </div>
+                      <div className="lt-backup-meta das-mono das-tabular">
+                        <span>{time}</span>
+                        {typeof snap.size_bytes === "number" && snap.size_bytes > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{formatBytes(snap.size_bytes)}</span>
+                          </>
+                        )}
                       </div>
                       <span className="das-app-sub" title={reason}>{reason}</span>
                       <div className="lt-snap-chips">
@@ -441,10 +717,50 @@ export function RecordsSheet({
                         {detailError || tr("正在读取…", "Loading…")}
                       </span>}
                     </div>
-                    <Button size="sm" variant="secondary" icon={<RotateCcw size={12} />}
-                      disabled={loading || snap.entry_count === 0} onClick={() => openSnapshot(snap)}>
-                      {tr("对比并还原…", "Compare & restore…")}
-                    </Button>
+                    <div className="lt-backup-row-actions">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={loading || rowBusy}
+                        icon={snap.pinned ? <PinOff size={12} /> : <Pin size={12} />}
+                        onClick={() => handleTogglePin(snap)}
+                        aria-label={snap.pinned ? tr("取消锁定备份", "Unpin backup") : tr("锁定备份", "Pin backup")}
+                        title={
+                          snap.pinned
+                            ? tr("取消锁定（允许自动清理或删除）", "Unpin backup")
+                            : tr("锁定备份，防止被自动清理或误删", "Pin backup to protect from cleanup")
+                        }
+                      />
+                      {snap.pinned ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled
+                          icon={<Trash2 size={12} />}
+                          aria-label={tr("已锁定不可删除", "Pinned backup cannot be deleted")}
+                          title={tr("已锁定的备份不可删除，请先取消锁定", "Unpin first before deleting")}
+                        />
+                      ) : (
+                        <ConfirmPopover
+                          message={tr("删除这份历史备份？此操作不可撤销。", "Delete this backup? This cannot be undone.")}
+                          confirmLabel={tr("删除", "Delete")}
+                          onConfirm={() => handleDeleteSnapshot(snap)}
+                        >
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={loading || rowBusy}
+                            icon={<Trash2 size={12} />}
+                            aria-label={tr("删除备份", "Delete backup")}
+                            title={tr("删除此备份", "Delete backup")}
+                          />
+                        </ConfirmPopover>
+                      )}
+                      <Button size="sm" variant="secondary" icon={<RotateCcw size={12} />}
+                        disabled={loading || rowBusy || snap.entry_count === 0} onClick={() => openSnapshot(snap)}>
+                        {tr("对比并还原…", "Compare & restore…")}
+                      </Button>
+                    </div>
                   </div>
                 );
               })}
@@ -617,7 +933,7 @@ export function RecordsSheet({
                       className="das-mono das-tabular"
                       style={{ fontSize: 11.5, color: "var(--text-muted)" }}
                     >
-                      {formatLocalTime(ev.timestamp)}
+                      {fmtTime(ev.timestamp)}
                     </span>
                   </div>
 

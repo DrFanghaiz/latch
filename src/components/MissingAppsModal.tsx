@@ -46,9 +46,17 @@ export function MissingAppsModal({
       const map: Record<string, ProgIdCandidate[]> = {};
       const failed: string[] = [];
       results.forEach((result, index) => {
-        const target = missingItems[index].target;
+        const item = missingItems[index];
+        const target = item.target;
         if (result.status === "rejected") failed.push(target);
-        map[target] = result.status === "fulfilled" ? result.value : [];
+        const rawList = result.status === "fulfilled" ? result.value : [];
+        // Exclude any candidate whose ProgId is invalid (including a broken current Windows
+        // default) or matches the known-missing expected ProgId.
+        map[target] = rawList.filter(
+          (c) =>
+            c.is_valid !== false &&
+            c.prog_id.toLowerCase() !== item.expected_prog_id.toLowerCase()
+        );
       });
       if (failed.length > 0) {
         const targets = failed.join(", ");
@@ -88,10 +96,12 @@ export function MissingAppsModal({
     setSaving(true);
     const updates: Record<string, AssociationRule> = {};
     const removals: string[] = [];
+    const expectedMissingProgIds: Record<string, string> = {};
     try {
       for (const item of missingItems) {
         const choice = choices[item.target];
         if (!choice || choice === SKIP_VALUE) continue;
+        expectedMissingProgIds[item.target] = item.expected_prog_id;
         if (choice === REMOVE_VALUE) {
           removals.push(item.target);
           continue;
@@ -110,7 +120,7 @@ export function MissingAppsModal({
           guard_mode: item.guard_mode,
         };
       }
-      await api.mergeProfileRules(profile.id, updates, removals);
+      await api.repairMissingProfileRules(profile.id, expectedMissingProgIds, updates, removals);
       const replaced = Object.keys(updates).length;
       const removed = removals.length;
       const parts: string[] = [];

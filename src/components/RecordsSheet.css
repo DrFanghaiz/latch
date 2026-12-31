@@ -1,11 +1,36 @@
 .lt-backup-tools,
 .lt-history-pages,
-.lt-app-stats-toggle {
+.lt-app-stats-toggle,
+.lt-backup-storage-bar {
   display: flex;
   align-items: center;
   gap: 10px;
   color: var(--text-secondary);
   font-size: 12px;
+}
+
+.lt-backup-storage-bar {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+}
+
+.lt-backup-storage-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.lt-backup-storage-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .lt-backup-tools {
@@ -34,14 +59,24 @@
 
 .lt-backup-title {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
 }
 
-.lt-backup-title .das-mono {
-  flex: none;
+.lt-backup-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--text-muted);
   font-size: 11.5px;
+}
+
+.lt-backup-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .lt-backup-list .lt-snap-chip {

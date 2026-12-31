@@ -9,6 +9,7 @@ import {
   Download,
   FileCode2,
   FolderPlus,
+  HeartPulse,
   Pencil,
   Shield,
   Sparkles,
@@ -37,6 +38,7 @@ export interface ProfilePopoverProps {
   onExportXml: () => void;
   onOpenDelete: () => void;
   onOpenPortable: () => void;
+  onOpenHealth: () => void;
 }
 
 interface PopoverPos {
@@ -60,6 +62,7 @@ export function ProfilePopover({
   onExportXml,
   onOpenDelete,
   onOpenPortable,
+  onOpenHealth,
 }: ProfilePopoverProps) {
   const { tr } = useI18n();
   const [open, setOpen] = useState(false);
@@ -522,6 +525,20 @@ export function ProfilePopover({
                   <span className="das-menu-left">
                     <FolderPlus size={13} className="pp-item-icon" />
                     <span className="pp-item-label">{tr("便携软件", "Portable apps")}</span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-pp-item=""
+                  className="das-menu-item"
+                  title={tr("检查损坏配置、缺失软件、便携路径与同步冲突", "Inspect broken files, missing apps, portable paths and sync conflicts")}
+                  onClick={() => run(onOpenHealth)}
+                >
+                  <span className="das-menu-left">
+                    <HeartPulse size={13} className="pp-item-icon" />
+                    <span className="pp-item-label">{tr("配置健康检查", "Config health")}</span>
                   </span>
                 </button>
               </div>

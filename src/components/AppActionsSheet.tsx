@@ -69,6 +69,24 @@ export function AppActionsSheet({
   const [loading, setLoading] = useState(false);
   const [categoryOptions, setCategoryOptions] = useState<CategoryAppOption[]>([]);
   const [extraIcons, setExtraIcons] = useState<Record<string, string>>({});
+  const [iconResetTick, setIconResetTick] = useState(0);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    api.onIconsReset(() => {
+      if (disposed) return;
+      setExtraIcons({});
+      setIconResetTick((n) => n + 1);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 
   const [replaceTargets, setReplaceTargets] = useState<Set<string>>(new Set());
   const [selectedReplacementKey, setSelectedReplacementKey] = useState<string | null>(null);
@@ -150,7 +168,7 @@ export function AppActionsSheet({
         const missingSpecs = Array.from(
           new Set(list
             .map((o) => o.resolved_icon)
-            .filter((s): s is string => Boolean(s && !icons[s] && !extraIcons[s]))
+            .filter((s): s is string => Boolean(s && (iconResetTick > 0 || (!icons[s] && !extraIcons[s]))))
           )
         );
         if (missingSpecs.length > 0) {
@@ -172,7 +190,7 @@ export function AppActionsSheet({
     return () => {
       cancelled = true;
     };
-  }, [app, categoryKey, currentKey, stateVersion, tr]);
+  }, [app, categoryKey, currentKey, stateVersion, iconResetTick, tr]);
 
   const selfOption = useMemo(
     () => (app ? categoryOptions.find((opt) => sameApp(app, opt)) ?? null : null),

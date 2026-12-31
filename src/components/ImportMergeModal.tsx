@@ -7,10 +7,12 @@ import { Button, Modal, SegmentedControl, Switch } from "./ui";
 interface ImportMergeModalProps {
   open: boolean;
   incoming: AssocProfile | null;
-  activeProfile: AssocProfile | null;
+  targetProfile: AssocProfile | null;
+  targetIsActive?: boolean;
+  isConflictCopy?: boolean;
   busy: boolean;
   onClose: () => void;
-  onMergeIntoActive: (selectedRules: Record<string, AssociationRule>) => Promise<void>;
+  onMergeIntoTarget: (selectedRules: Record<string, AssociationRule>) => Promise<void>;
   onSaveAsNew: (activate: boolean) => Promise<void>;
 }
 
@@ -26,17 +28,19 @@ interface RuleDiffRow {
 export function ImportMergeModal({
   open,
   incoming,
-  activeProfile,
+  targetProfile,
+  targetIsActive = true,
+  isConflictCopy = false,
   busy,
   onClose,
-  onMergeIntoActive,
+  onMergeIntoTarget,
   onSaveAsNew,
 }: ImportMergeModalProps) {
   const { tr } = useI18n();
-  const [mode, setMode] = useState<ImportMode>(activeProfile ? "merge" : "new");
+  const [mode, setMode] = useState<ImportMode>(targetProfile ? "merge" : "new");
   const [activateNew, setActivateNew] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const session = useRef<{ incoming: AssocProfile; activeId?: string } | null>(null);
+  const session = useRef<{ incoming: AssocProfile; targetId?: string } | null>(null);
   const guardLabels = {
     notify: tr("仅提醒", "Notify"),
     auto_restore: tr("自动按配置改回", "Auto-restore"),
@@ -47,7 +51,7 @@ export function ImportMergeModal({
     if (!incoming) return [];
     const list: RuleDiffRow[] = [];
     for (const [target, rule] of Object.entries(incoming.rules)) {
-      const existing = activeProfile?.rules[target] ?? null;
+      const existing = targetProfile?.rules[target] ?? null;
       let status: RuleDiffRow["status"] = "added";
       if (existing) {
         status =
@@ -61,7 +65,7 @@ export function ImportMergeModal({
     const order = { changed: 0, added: 1, same: 2 };
     list.sort((a, b) => order[a.status] - order[b.status] || a.target.localeCompare(b.target));
     return list;
-  }, [incoming, activeProfile]);
+  }, [incoming, targetProfile]);
 
   const actionableRows = useMemo(
     () => rows.filter((r) => r.status !== "same"),
@@ -77,17 +81,17 @@ export function ImportMergeModal({
       session.current = null;
       return;
     }
-    const activeId = activeProfile?.id;
-    const initial = session.current?.incoming !== incoming || session.current.activeId !== activeId;
+    const targetId = targetProfile?.id;
+    const initial = session.current?.incoming !== incoming || session.current.targetId !== targetId;
     if (initial) {
-      session.current = { incoming, activeId };
-      setMode(activeId ? "merge" : "new");
-      setActivateNew(!activeId);
+      session.current = { incoming, targetId };
+      setMode(targetId ? "merge" : "new");
+      setActivateNew(!targetId);
     }
     setSelected((prev) =>
       new Set(actionableRows.map((r) => r.target).filter((t) => initial || prev.has(t)))
     );
-  }, [open, incoming, activeProfile?.id, actionableRows]);
+  }, [open, incoming, targetProfile?.id, actionableRows]);
 
   const toggle = (target: string) => {
     setSelected((prev) => {
@@ -100,7 +104,7 @@ export function ImportMergeModal({
 
   const handleConfirm = async () => {
     if (!incoming) return;
-    if (mode === "merge" && activeProfile) {
+    if (mode === "merge" && targetProfile) {
       const picked: Record<string, AssociationRule> = {};
       for (const row of actionableRows) {
         if (selected.has(row.target)) {
@@ -108,7 +112,7 @@ export function ImportMergeModal({
         }
       }
       if (Object.keys(picked).length === 0) return;
-      await onMergeIntoActive(picked);
+      await onMergeIntoTarget(picked);
     } else {
       await onSaveAsNew(activateNew);
     }
@@ -126,7 +130,9 @@ export function ImportMergeModal({
       onClose={() => !busy && onClose()}
       title={
         incoming
-          ? tr(`导入配置「${incoming.name}」`, `Import "${incoming.name}"`)
+          ? isConflictCopy
+            ? tr(`对比冲突副本「${incoming.name}」`, `Review conflict copy "${incoming.name}"`)
+            : tr(`导入配置「${incoming.name}」`, `Import "${incoming.name}"`)
           : tr("导入配置", "Import Profile")
       }
       footer={
@@ -138,12 +144,12 @@ export function ImportMergeModal({
             variant="primary"
             loading={busy}
             disabled={
-              totalIncoming === 0 || (mode === "merge" && activeProfile !== null && selectedCount === 0)
+              totalIncoming === 0 || (mode === "merge" && targetProfile !== null && selectedCount === 0)
             }
             icon={<Download size={13} />}
             onClick={handleConfirm}
           >
-            {mode === "merge" && activeProfile
+            {mode === "merge" && targetProfile
               ? tr(`合并所选 (${selectedCount})`, `Merge selected (${selectedCount})`)
               : activateNew
                 ? tr(`另存并启用 (${totalIncoming})`, `Save & activate (${totalIncoming})`)
@@ -154,7 +160,7 @@ export function ImportMergeModal({
     >
       {incoming && (
         <>
-          {activeProfile && (
+          {targetProfile && (
             <SegmentedControl<ImportMode>
               value={mode}
               ariaLabel={tr("导入方式", "Import mode")}
@@ -162,7 +168,9 @@ export function ImportMergeModal({
               options={[
                 {
                   value: "merge",
-                  label: tr("合并到当前配置", "Merge into active profile"),
+                  label: targetIsActive
+                    ? tr("合并到当前配置", "Merge into active profile")
+                    : tr(`合并到「${targetProfile.name}」`, `Merge into “${targetProfile.name}”`),
                 },
                 {
                   value: "new",
@@ -172,7 +180,7 @@ export function ImportMergeModal({
             />
           )}
 
-          {mode === "merge" && activeProfile ? (
+          {mode === "merge" && targetProfile ? (
             <>
               <div className="lt-metric-strip">
                 <div className="lt-metric-cell">
@@ -202,7 +210,7 @@ export function ImportMergeModal({
                 <div className="das-card">
                   <div className="das-empty" style={{ padding: "24px 16px" }}>
                     <div className="das-empty-title">
-                      {tr("所有规则已与当前配置一致", "All rules already match current profile")}
+                      {tr(`所有规则已与「${targetProfile.name}」一致`, `All rules already match “${targetProfile.name}”`)}
                     </div>
                     <div className="das-empty-desc">
                       {tr("无需合并，或可切换为「另存为新配置」。", "Nothing to merge, or switch to Save as new.")}
@@ -220,7 +228,7 @@ export function ImportMergeModal({
                     }}
                   >
                     <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                      {tr(`用文件中的应用和保护方式更新「${activeProfile.name}」`, `Update “${activeProfile.name}” with imported apps and protection modes`)}
+                      {tr(`用文件中的应用和保护方式更新「${targetProfile.name}」`, `Update “${targetProfile.name}” with imported apps and protection modes`)}
                     </span>
                     <div style={{ display: "inline-flex", gap: 4 }}>
                       {addedCount > 0 && changedCount > 0 && (

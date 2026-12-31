@@ -17,8 +17,8 @@ use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
-    COINIT_APARTMENTTHREADED,
+    CoCreateInstance, CoIncrementMTAUsage, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::UI::Shell::{
     ApplicationAssociationRegistration, AssocQueryStringW, IApplicationAssociationRegistration,
@@ -50,6 +50,10 @@ pub struct CandidateHandler {
     pub is_recommended: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// An actionable ProgId candidate that can be directly written to `UserChoice` / `UserChoiceLatest`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProgIdCandidate {
@@ -59,6 +63,8 @@ pub struct ProgIdCandidate {
     pub default_icon: Option<String>,
     pub resolved_icon: Option<String>,
     pub is_current: bool,
+    #[serde(default = "default_true")]
+    pub is_valid: bool,
     pub is_uwp: bool,
     pub is_custom: bool,
     pub source: String,
@@ -121,12 +127,28 @@ impl RegisteredAppIndex {
     }
 }
 
+fn pin_process_com_runtime() {
+    // Keep MTA COM support active across transient worker threads (e.g. headless tray checks)
+    // so in-proc Shell/WinRT servers are less likely to tear down mid-flight.
+    // Only cache a successful cookie so transient initialization failures can retry.
+    static MTA_COOKIE: Mutex<Option<isize>> = Mutex::new(None);
+    let mut guard = MTA_COOKIE.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        match unsafe { CoIncrementMTAUsage() } {
+            Ok(cookie) if cookie.0 != 0 => *guard = Some(cookie.0),
+            Ok(_) => {}
+            Err(e) => eprintln!("CoIncrementMTAUsage failed: {e}"),
+        }
+    }
+}
+
 pub struct ComGuard {
     should_uninit: bool,
 }
 
 impl ComGuard {
     pub fn init_sta() -> Self {
+        pin_process_com_runtime();
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         Self {
             should_uninit: hr.is_ok(),
@@ -369,7 +391,7 @@ fn expand_common_env_vars(raw: &str) -> String {
 }
 
 /// Extracts the executable path from a Windows shell command line like `"C:\Path\App.exe" "%1"`.
-pub(crate) fn extract_exe_from_command(cmd: &str) -> Option<String> {
+pub fn extract_exe_from_command(cmd: &str) -> Option<String> {
     let trimmed = cmd.trim();
     if trimmed.is_empty() {
         return None;
@@ -975,7 +997,8 @@ pub fn list_prog_id_candidates_with_ctx(
             .as_deref()
             .map(|c| c.eq_ignore_ascii_case(&prog_id))
             .unwrap_or(false);
-        if !is_current && !meta_cache.is_valid(&prog_id) {
+        let is_valid = meta_cache.is_valid(&prog_id);
+        if !is_current && !is_valid {
             continue;
         }
 
@@ -997,6 +1020,7 @@ pub fn list_prog_id_candidates_with_ctx(
             default_icon,
             resolved_icon,
             is_current,
+            is_valid,
             is_uwp,
             is_custom,
             source,
@@ -1201,5 +1225,22 @@ mod tests {
         })
         .join()
         .expect("COM drop thread must not panic or crash");
+    }
+
+    #[test]
+    fn test_assoc_query_session_concurrent_threads_do_not_unload_com_servers() {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    for _ in 0..5 {
+                        let session = AssocQuerySession::new().expect("AssocQuerySession::new");
+                        let _ = session.query_current_default(".latch_nonexistent_ext").unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("concurrent COM worker must not crash");
+        }
     }
 }

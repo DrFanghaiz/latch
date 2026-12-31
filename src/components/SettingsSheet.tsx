@@ -3,7 +3,9 @@ import {
   ArrowUpRight,
   Bell,
   CheckCircle2,
+  Download,
   FolderSync,
+  HeartPulse,
   PauseCircle,
   PlayCircle,
   Radar,
@@ -11,27 +13,34 @@ import {
   RotateCcw,
   Settings,
   Sparkles,
+  X,
 } from "lucide-react";
 import { api } from "../api";
 import { version as packageVersion } from "../../package.json";
 import { useI18n, type LocaleMode } from "../i18n";
-import type { AppSettings, StorageInfo, SystemEnv } from "../types";
+import type {
+  AppSettings,
+  InstallKind,
+  StorageInfo,
+  SystemEnv,
+  UpdateCheckInfo,
+  UpdateTaskStatus,
+} from "../types";
 import type { ThemeMode } from "../App";
-import {
-  compareSemver,
-  fetchLatestRelease,
-  RELEASE_PAGE_URL,
-  type LatestReleaseInfo,
-} from "../utils/releaseCheck";
+import { RELEASE_PAGE_URL } from "../utils/releaseCheck";
+import { localizeUpdateError } from "../utils/updateError";
 import { Button, SegmentedControl, Sheet, Switch, toast } from "./ui";
 
 interface SettingsSheetProps {
   open: boolean;
+  stateVersion: number;
   settings: AppSettings;
   env: SystemEnv | null;
   hasActiveProfile: boolean;
   snoozeSecs: number;
   themeMode: ThemeMode;
+  availableUpdate: UpdateCheckInfo | null;
+  updateTask: UpdateTaskStatus | null;
   onClose: () => void;
   onThemeModeChange: (mode: ThemeMode) => void;
   onUpdateSettings: (next: AppSettings) => Promise<void>;
@@ -39,6 +48,10 @@ interface SettingsSheetProps {
   onCheckCompleted: () => void;
   onStorageChanged: () => void;
   onOpenCleanup: () => void;
+  onOpenHealth: () => void;
+  onUpdateInfoChange: (info: UpdateCheckInfo | null) => void;
+  onStartUpdateInstall: (version: string) => Promise<void>;
+  onCancelUpdateInstall: () => Promise<void>;
 }
 
 function compactOsName(env: SystemEnv | null): string {
@@ -47,13 +60,23 @@ function compactOsName(env: SystemEnv | null): string {
   return `${short} ${env.display_version} · ${env.current_build}`;
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export function SettingsSheet({
   open,
+  stateVersion,
   settings,
   env,
   hasActiveProfile,
   snoozeSecs,
   themeMode,
+  availableUpdate,
+  updateTask,
   onClose,
   onThemeModeChange,
   onUpdateSettings,
@@ -61,6 +84,10 @@ export function SettingsSheet({
   onCheckCompleted,
   onStorageChanged,
   onOpenCleanup,
+  onOpenHealth,
+  onUpdateInfoChange,
+  onStartUpdateInstall,
+  onCancelUpdateInstall,
 }: SettingsSheetProps) {
   const { tr, localeMode, setLocaleMode } = useI18n();
   const [saving, setSaving] = useState(false);
@@ -72,14 +99,34 @@ export function SettingsSheet({
     | { status: "idle" }
     | { status: "checking" }
     | { status: "up_to_date"; latest: string }
-    | { status: "available"; release: LatestReleaseInfo }
+    | { status: "available"; info: UpdateCheckInfo }
     | { status: "error"; message: string }
-  >({ status: "idle" });
+  >(() => (availableUpdate?.has_update ? { status: "available", info: availableUpdate } : { status: "idle" }));
+  const [showFullNotes, setShowFullNotes] = useState(false);
+
+  const installing = Boolean(updateTask?.active);
+  const progress = updateTask?.progress ?? null;
 
   useEffect(() => {
-    if (!open) return;
+    setUpdateState((prev) => {
+      if (prev.status === "checking") return prev;
+      if (availableUpdate?.has_update) {
+        return { status: "available", info: availableUpdate };
+      }
+      // If parent cleared availableUpdate (e.g., skipped version), also clear stale local panel.
+      if (prev.status === "available" && !availableUpdate) {
+        return { status: "idle" };
+      }
+      return prev;
+    });
+  }, [availableUpdate]);
+
+  useEffect(() => {
+    if (!open) {
+      setStorage(null);
+      return;
+    }
     let cancelled = false;
-    setStorage(null);
     api.getStorageInfo().then((info) => {
       if (!cancelled) setStorage(info);
     }).catch((err) => {
@@ -89,7 +136,7 @@ export function SettingsSheet({
       console.warn("无法读取桌面端版本，沿用构建版本", err);
     });
     return () => { cancelled = true; };
-  }, [open, tr]);
+  }, [open, stateVersion, tr]);
 
   const storageModeLabel = (mode: StorageInfo["mode"]) => {
     switch (mode) {
@@ -102,12 +149,57 @@ export function SettingsSheet({
     }
   };
 
-  const patch = async (partial: Partial<AppSettings>) => {
+  const installKindLabel = (kind: InstallKind) => {
+    switch (kind) {
+      case "nsis":
+        return tr("EXE 安装版", "EXE Installer");
+      case "msi":
+        return tr("MSI 安装版", "MSI Installer");
+      default:
+        return tr("免安装版", "Portable");
+    }
+  };
+
+  const manualOnlyText = (info: UpdateCheckInfo): string | null => {
+    switch (info.manual_only_code) {
+      case "untrusted_url":
+        return tr(
+          "下载链接未指向官方发布地址，请手动前往发布页下载",
+          "Download URL did not match the official release endpoint. Download manually instead."
+        );
+      case "missing_sha256":
+        return tr(
+          "发布包缺少 SHA-256 校验值，请手动前往发布页下载",
+          "Release asset is missing a SHA-256 checksum. Download manually instead."
+        );
+      case "dir_not_writable":
+        return tr(
+          "当前免安装版所在目录没有写入权限，请手动下载替换",
+          "The portable app folder is not writable. Download and replace manually."
+        );
+      case "msi_manual_install":
+        return tr(
+          "MSI 安装版请前往发布页手动下载安装包升级，以保证 Windows Installer 完整校验",
+          "MSI installations update manually from the release page so Windows Installer verifies the package safely."
+        );
+      case "missing_asset":
+        return tr(
+          "当前版本未附带匹配的安装文件，请前往发布页手动下载",
+          "No matching installer asset was found for this release. Open the release page instead."
+        );
+      default:
+        return info.manual_only_reason;
+    }
+  };
+
+  const patch = async (partial: Partial<AppSettings>): Promise<boolean> => {
     setSaving(true);
     try {
       await onUpdateSettings({ ...settings, ...partial });
+      return true;
     } catch (err) {
       toast.error(tr(`保存失败：${String(err)}`, `Save failed: ${String(err)}`));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -193,36 +285,75 @@ export function SettingsSheet({
   };
 
   const handleCheckUpdate = async () => {
+    if (installing) return;
+    setShowFullNotes(false);
     setUpdateState({ status: "checking" });
     try {
-      const release = await fetchLatestRelease();
-      if (compareSemver(release.version, appVersion) > 0) {
-        setUpdateState({ status: "available", release });
+      const info = await api.checkForUpdates(false);
+      if (!info) {
+        setUpdateState({ status: "idle" });
+        return;
+      }
+      if (info.has_update) {
+        setUpdateState({ status: "available", info });
+        onUpdateInfoChange(info);
       } else {
-        setUpdateState({ status: "up_to_date", latest: release.version });
+        setUpdateState({ status: "up_to_date", latest: info.latest_version });
+        onUpdateInfoChange(null);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      const friendly = localizeUpdateError(null, msg, tr);
       setUpdateState({
         status: "error",
-        message: msg.includes("Abort")
-          ? tr("连接超时，请稍后再试", "Request timed out")
-          : tr(`检查失败（${msg}）`, `Check failed (${msg})`),
+        message: tr(`检查失败：${friendly}`, `Check failed: ${friendly}`),
       });
     }
+  };
+
+  const handleSkipVersion = async (version: string) => {
+    if (saving || installing) return;
+    const saved = await patch({ skipped_update_version: version });
+    if (!saved) return;
+    setUpdateState({ status: "idle" });
+    onUpdateInfoChange(null);
+    toast.info(tr(`已跳过 v${version}，仍可随时手动检查更新`, `Skipped v${version}. You can still check manually anytime.`));
   };
 
   const handleOpenRelease = async (url: string) => {
     try {
       await api.openReleasePage(url);
     } catch (err) {
-      toast.error(tr(`打开下载页失败：${String(err)}`, `Failed to open page: ${String(err)}`));
+      const msg = err instanceof Error ? err.message : String(err);
+      const friendly = localizeUpdateError(null, msg, tr);
+      toast.error(tr(`打开下载页失败：${friendly}`, `Failed to open page: ${friendly}`));
     }
   };
 
   const snoozeMins = Math.ceil(snoozeSecs / 60);
   const checkOnly = !settings.watchdog_enabled || snoozeSecs > 0;
   const modeBadge = storage ? storageModeLabel(storage.mode) : null;
+  const updateInfo = updateState.status === "available" ? updateState.info : null;
+  const noteLines = updateInfo?.notes ? updateInfo.notes.split("\n").filter((l) => l.trim().length > 0) : [];
+  const hasMoreNotes = noteLines.length > 4;
+  const manualHint = updateInfo ? manualOnlyText(updateInfo) : null;
+  // Strictly bind task progress to the matching release version (never cross-display across versions).
+  const progressMatchesCurrent = Boolean(
+    progress &&
+      updateInfo &&
+      updateTask?.latest_version &&
+      updateTask.latest_version === updateInfo.latest_version
+  );
+  const visibleProgress = progressMatchesCurrent ? progress : null;
+  const showStandaloneActiveTask = Boolean(
+    installing &&
+      progress &&
+      (!updateInfo || updateTask?.latest_version !== updateInfo.latest_version)
+  );
+  const canCancelStandalone = Boolean(showStandaloneActiveTask && progress?.stage === "downloading");
+  const canCancelNow = Boolean(installing && progressMatchesCurrent && visibleProgress?.stage === "downloading");
+  const formatProgressError = (code?: string | null, raw?: string | null) =>
+    localizeUpdateError(code, raw, tr);
 
   return (
     <Sheet
@@ -306,7 +437,7 @@ export function SettingsSheet({
             <Switch
               disabled={saving}
               checked={settings.watchdog_enabled}
-              onChange={(v) => patch({ watchdog_enabled: v })}
+              onChange={(v) => { void patch({ watchdog_enabled: v }); }}
               ariaLabel={tr("后台保护", "Background protection")}
             />
           </div>
@@ -331,7 +462,7 @@ export function SettingsSheet({
               <Switch
                 disabled={saving}
                 checked={settings.popup_alert_enabled}
-                onChange={(v) => patch({ popup_alert_enabled: v })}
+                onChange={(v) => { void patch({ popup_alert_enabled: v }); }}
                 ariaLabel={tr("右下角快捷提醒", "Quick alerts")}
               />
             </div>
@@ -381,7 +512,7 @@ export function SettingsSheet({
             <Switch
               disabled={saving}
               checked={settings.close_to_tray}
-              onChange={(v) => patch({ close_to_tray: v })}
+              onChange={(v) => { void patch({ close_to_tray: v }); }}
               ariaLabel={tr("关闭窗口后留在托盘", "Close to tray")}
             />
           </div>
@@ -396,7 +527,7 @@ export function SettingsSheet({
             <Switch
               disabled={saving}
               checked={settings.autostart_enabled}
-              onChange={(v) => patch({ autostart_enabled: v })}
+              onChange={(v) => { void patch({ autostart_enabled: v }); }}
               ariaLabel={tr("登录时启动", "Start at sign-in")}
             />
           </div>
@@ -456,6 +587,26 @@ export function SettingsSheet({
         <div className="das-card" style={{ marginTop: 10 }}>
           <div className="das-setting-row">
             <div className="das-setting-text">
+              <span className="das-setting-title">{tr("配置健康检查", "Config health check")}</span>
+              <span className="das-setting-sub">
+                {tr("扫描损坏文件、缺失应用、便携路径和同步冲突", "Scan corrupted files, missing apps, portable paths and sync conflicts")}
+              </span>
+            </div>
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<HeartPulse size={12} />}
+              onClick={() => {
+                onClose();
+                onOpenHealth();
+              }}
+            >
+              {tr("检查", "Inspect")}
+            </Button>
+          </div>
+
+          <div className="das-setting-row">
+            <div className="das-setting-text">
               <span className="das-setting-title">{tr("清理失效的打开方式", "Clean up Open with entries")}</span>
               <span className="das-setting-sub">
                 {tr("先扫描，确认后再备份并清理", "Scan first. Confirm to back up and remove entries.")}
@@ -477,8 +628,26 @@ export function SettingsSheet({
       </div>
 
       <div>
-        <div className="das-section-label">{tr("关于与环境", "About & System")}</div>
+        <div className="das-section-label">{tr("关于与更新", "About & Updates")}</div>
         <div className="das-card">
+          <div className="das-setting-row">
+            <div className="das-setting-text">
+              <span className="das-setting-title">{tr("自动检查更新", "Automatic update checks")}</span>
+              <span className="das-setting-sub">
+                {tr(
+                  "默认关闭；开启后在打开或切回主窗口时每 24 小时最多检查一次",
+                  "Off by default. Checks at most once every 24h when opening or focusing Latch."
+                )}
+              </span>
+            </div>
+            <Switch
+              disabled={saving}
+              checked={Boolean(settings.auto_check_updates)}
+              onChange={(v) => { void patch({ auto_check_updates: v }); }}
+              ariaLabel={tr("自动检查更新", "Automatic update checks")}
+            />
+          </div>
+
           <div className="das-setting-row">
             <div className="das-setting-text">
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -489,23 +658,14 @@ export function SettingsSheet({
                 {updateState.status === "up_to_date"
                   ? tr(`已是最新（v${updateState.latest}）`, `Up to date (v${updateState.latest})`)
                   : updateState.status === "available"
-                    ? tr(`发现新版本 v${updateState.release.version}`, `New version v${updateState.release.version}`)
+                    ? tr(`发现新版本 v${updateState.info.latest_version}`, `New version v${updateState.info.latest_version}`)
                     : updateState.status === "error"
                       ? updateState.message
-                      : tr("仅手动点击时查询 GitHub", "Manual read-only GitHub check")}
+                      : tr("仅在开启自动检查或点击时查询 GitHub", "Connects to GitHub only when checking updates")}
               </span>
             </div>
             <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-              {updateState.status === "available" ? (
-                <Button
-                  size="sm"
-                  variant="soft"
-                  icon={<ArrowUpRight size={13} />}
-                  onClick={() => handleOpenRelease(updateState.release.htmlUrl)}
-                >
-                  {tr("前往下载", "Download")}
-                </Button>
-              ) : updateState.status === "up_to_date" ? (
+              {updateState.status === "up_to_date" && (
                 <span
                   style={{
                     display: "inline-flex",
@@ -519,10 +679,21 @@ export function SettingsSheet({
                   <CheckCircle2 size={13} />
                   <span>{tr("最新", "Latest")}</span>
                 </span>
-              ) : null}
+              )}
+              {updateState.status === "error" && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon={<ArrowUpRight size={12} />}
+                  onClick={() => handleOpenRelease(RELEASE_PAGE_URL)}
+                >
+                  {tr("打开下载页", "Releases")}
+                </Button>
+              )}
               <Button
                 size="sm"
                 variant="secondary"
+                disabled={installing}
                 loading={updateState.status === "checking"}
                 icon={<RefreshCw size={12} />}
                 onClick={handleCheckUpdate}
@@ -532,6 +703,182 @@ export function SettingsSheet({
               </Button>
             </div>
           </div>
+
+          {showStandaloneActiveTask && progress && (
+            <div className="lt-update-panel">
+              <div className="lt-update-head">
+                <div className="lt-update-meta">
+                  <span className="das-setting-title das-mono das-tabular">
+                    {updateTask?.latest_version ? `v${updateTask.latest_version}` : tr("正在更新", "Updating")}
+                  </span>
+                </div>
+              </div>
+              <div className="lt-update-progress-wrap" aria-live="polite">
+                <div className="lt-update-progress-row">
+                  <span>
+                    {progress.stage === "verifying"
+                      ? tr("正在校验文件完整性 (SHA-256)…", "Verifying SHA-256 checksum…")
+                      : progress.stage === "installing"
+                        ? tr("校验通过，正在启动更新…", "Verified. Starting update…")
+                        : tr(
+                            `正在下载 ${formatBytes(progress.downloaded)} / ${formatBytes(progress.total)}`,
+                            `Downloading ${formatBytes(progress.downloaded)} / ${formatBytes(progress.total)}`
+                          )}
+                  </span>
+                  {progress.stage === "downloading" && (
+                    <span className="das-mono das-tabular">{progress.percent}%</span>
+                  )}
+                </div>
+                <div className="lt-update-progress-track">
+                  <div
+                    className="lt-update-progress-fill"
+                    style={{
+                      width: `${progress.stage === "verifying" || progress.stage === "installing" ? 100 : progress.percent}%`,
+                    }}
+                  />
+                </div>
+              </div>
+              <div className="lt-update-actions">
+                {canCancelStandalone ? (
+                  <Button size="sm" variant="secondary" icon={<X size={13} />} onClick={onCancelUpdateInstall}>
+                    {tr("取消下载", "Cancel")}
+                  </Button>
+                ) : (
+                  <Button size="sm" variant="primary" loading disabled>
+                    {progress.stage === "installing"
+                      ? tr("正在启动更新…", "Starting update…")
+                      : tr("正在校验…", "Verifying…")}
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {updateInfo && (
+            <div className="lt-update-panel">
+              <div className="lt-update-head">
+                <div className="lt-update-meta">
+                  <span className="das-setting-title das-mono das-tabular">
+                    v{updateInfo.latest_version}
+                  </span>
+                  <span className="das-pill accent">
+                    {installKindLabel(updateInfo.install_kind)}
+                  </span>
+                  {updateInfo.asset && updateInfo.asset.size > 0 && (
+                    <span className="das-mono das-tabular lt-update-size">
+                      {formatBytes(updateInfo.asset.size)}
+                    </span>
+                  )}
+                </div>
+                {settings.skipped_update_version !== updateInfo.latest_version && !installing && (
+                  <button
+                    type="button"
+                    className="lt-link-toggle"
+                    disabled={saving}
+                    onClick={() => handleSkipVersion(updateInfo.latest_version)}
+                  >
+                    {tr("跳过此版本", "Skip version")}
+                  </button>
+                )}
+              </div>
+
+              {noteLines.length > 0 && (
+                <div className="lt-update-notes">
+                  {(showFullNotes ? noteLines : noteLines.slice(0, 4)).map((line, i) => (
+                    <div key={i}>{line}</div>
+                  ))}
+                  {hasMoreNotes && (
+                    <button
+                      type="button"
+                      className="lt-link-toggle"
+                      style={{ marginTop: 4 }}
+                      onClick={() => setShowFullNotes((v) => !v)}
+                    >
+                      {showFullNotes ? tr("收起更新说明", "Show less") : tr("展开全部更新说明", "Show full notes")}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {manualHint && <div className="lt-review-note">{manualHint}</div>}
+
+              {visibleProgress && (installing || visibleProgress.stage === "error" || visibleProgress.stage === "cancelled") && (
+                <div className="lt-update-progress-wrap" aria-live="polite">
+                  <div className="lt-update-progress-row">
+                    <span>
+                      {visibleProgress.stage === "verifying"
+                        ? tr("正在校验文件完整性 (SHA-256)…", "Verifying SHA-256 checksum…")
+                        : visibleProgress.stage === "installing"
+                          ? tr("校验通过，正在启动更新…", "Verified. Starting update…")
+                          : visibleProgress.stage === "cancelled"
+                            ? tr("已取消下载", "Download cancelled")
+                            : visibleProgress.stage === "error"
+                              ? formatProgressError(visibleProgress.error_code, visibleProgress.message)
+                              : tr(
+                                  `正在下载 ${formatBytes(visibleProgress.downloaded)} / ${formatBytes(visibleProgress.total)}`,
+                                  `Downloading ${formatBytes(visibleProgress.downloaded)} / ${formatBytes(visibleProgress.total)}`
+                                )}
+                    </span>
+                    {visibleProgress.stage === "downloading" && (
+                      <span className="das-mono das-tabular">{visibleProgress.percent}%</span>
+                    )}
+                  </div>
+                  {(visibleProgress.stage === "downloading" || visibleProgress.stage === "verifying" || visibleProgress.stage === "installing") && (
+                    <div className="lt-update-progress-track">
+                      <div
+                        className="lt-update-progress-fill"
+                        style={{
+                          width: `${visibleProgress.stage === "verifying" || visibleProgress.stage === "installing" ? 100 : visibleProgress.percent}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="lt-update-actions">
+                {updateInfo.can_auto_install && updateInfo.asset ? (
+                  canCancelNow ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon={<X size={13} />}
+                      onClick={onCancelUpdateInstall}
+                    >
+                      {tr("取消下载", "Cancel")}
+                    </Button>
+                  ) : installing && progressMatchesCurrent ? (
+                    <Button size="sm" variant="primary" loading disabled>
+                      {visibleProgress?.stage === "installing"
+                        ? tr("正在启动更新…", "Starting update…")
+                        : tr("正在校验…", "Verifying…")}
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={installing}
+                      icon={<Download size={13} />}
+                      onClick={() => onStartUpdateInstall(updateInfo.latest_version)}
+                    >
+                      {tr("下载并更新", "Download & update")}
+                    </Button>
+                  )
+                ) : null}
+                <Button
+                  size="sm"
+                  variant={updateInfo.can_auto_install ? "ghost" : "soft"}
+                  icon={<ArrowUpRight size={13} />}
+                  disabled={installing}
+                  onClick={() => handleOpenRelease(updateInfo.html_url)}
+                >
+                  {updateInfo.can_auto_install
+                    ? tr("手动下载", "Manual download")
+                    : tr("前往下载", "Open release page")}
+                </Button>
+              </div>
+            </div>
+          )}
 
           <div className="lt-env-grid">
             <div className="lt-env-cell">

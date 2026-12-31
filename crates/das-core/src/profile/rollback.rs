@@ -140,6 +140,7 @@ pub fn rollback_selected(
         created_at: utc_now_iso(),
         reason: format!("还原「{}」前的自动备份", snap.source_profile_name),
         source_profile_name: "历史还原".into(),
+        pinned: false,
         previous_states,
     };
     let saved = reverse.save_to_dir(dir)?;

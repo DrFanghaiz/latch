@@ -6,10 +6,12 @@ use crate::applier::notify_shell_assoc_changed;
 use crate::reg::{delete_tree, query_string, to_wide_null, RegError, RegKey, HKEY_CURRENT_USER};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::Mutex;
 use windows::core::PCWSTR;
 use windows::Win32::System::Registry::RegDeleteValueW;
 
 pub const CUSTOM_PROG_ID_PREFIX: &str = "Latch.Custom.";
+static CUSTOM_APP_WRITES: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CustomAppRequest {
@@ -142,6 +144,7 @@ fn merge_extensions(stored: &str, additional: &[String]) -> Result<Vec<String>, 
 }
 
 pub fn register_custom_app(req: &CustomAppRequest) -> Result<CustomAppInfo, String> {
+    let _write = CUSTOM_APP_WRITES.lock().unwrap_or_else(|e| e.into_inner());
     let exe = Path::new(&req.exe_path);
     if !exe
         .metadata()
@@ -165,6 +168,9 @@ pub fn register_custom_app(req: &CustomAppRequest) -> Result<CustomAppInfo, Stri
     )?;
     let base_path = format!(r"Software\Classes\{prog_id}");
     let normalized_exts = registered_extensions(&base_path, &req.extensions, Some(&req.exe_path))?;
+    if normalized_exts.is_empty() {
+        return Err("请至少填写一个可打开的扩展名（如 .pdf）".into());
+    }
 
     let display_name = if req.display_name.trim().is_empty() {
         raw_suffix
@@ -235,33 +241,54 @@ pub fn register_custom_app(req: &CustomAppRequest) -> Result<CustomAppInfo, Stri
     })
 }
 
-pub fn list_custom_apps() -> Vec<CustomAppInfo> {
-    let Ok(classes) = RegKey::open_read(HKEY_CURRENT_USER, r"Software\Classes") else {
-        return Vec::new();
+pub fn try_list_custom_apps() -> Result<Vec<CustomAppInfo>, String> {
+    let classes = match RegKey::open_read(HKEY_CURRENT_USER, r"Software\Classes") {
+        Ok(k) => k,
+        Err(RegError::NotFound) => return Ok(Vec::new()),
+        Err(e) => return Err(format!("无法读取便携软件注册表项：{e}")),
     };
+    let subkeys = classes
+        .try_enum_subkeys()
+        .map_err(|e| format!("枚举便携软件注册表项失败：{e}"))?;
     let mut apps = Vec::new();
-    for sub in classes.enum_subkeys() {
+    for sub in subkeys {
         if !sub.starts_with(CUSTOM_PROG_ID_PREFIX) {
             continue;
         }
         let base = format!(r"Software\Classes\{sub}");
-        let display_name =
-            query_string(HKEY_CURRENT_USER, &base, "").unwrap_or_else(|_| sub.clone());
-        let exe_path = query_string(HKEY_CURRENT_USER, &base, "DASExePath").unwrap_or_default();
-        let command = query_string(
+        let display_name = match query_string(HKEY_CURRENT_USER, &base, "") {
+            Ok(v) => v,
+            Err(RegError::NotFound) => sub.clone(),
+            Err(e) => return Err(format!("读取便携软件 {sub} 名称失败：{e}")),
+        };
+        let exe_path = match query_string(HKEY_CURRENT_USER, &base, "DASExePath") {
+            Ok(v) => v,
+            Err(RegError::NotFound) => String::new(),
+            Err(e) => return Err(format!("读取便携软件 {sub} 程序路径失败：{e}")),
+        };
+        let command = match query_string(
             HKEY_CURRENT_USER,
             &format!(r"{base}\shell\open\command"),
             "",
-        )
-        .unwrap_or_default();
-        let default_icon = query_string(HKEY_CURRENT_USER, &format!(r"{base}\DefaultIcon"), "")
-            .unwrap_or_default();
-        let extensions = query_string(HKEY_CURRENT_USER, &base, "DASExtensions")
-            .unwrap_or_default()
-            .split(';')
-            .map(|s| s.trim().to_lowercase())
-            .filter(|s| s.starts_with('.'))
-            .collect();
+        ) {
+            Ok(v) => v,
+            Err(RegError::NotFound) => String::new(),
+            Err(e) => return Err(format!("读取便携软件 {sub} 启动命令失败：{e}")),
+        };
+        let default_icon = match query_string(HKEY_CURRENT_USER, &format!(r"{base}\DefaultIcon"), "") {
+            Ok(v) => v,
+            Err(RegError::NotFound) => String::new(),
+            Err(e) => return Err(format!("读取便携软件 {sub} 图标失败：{e}")),
+        };
+        let extensions = match query_string(HKEY_CURRENT_USER, &base, "DASExtensions") {
+            Ok(v) => v,
+            Err(RegError::NotFound) => String::new(),
+            Err(e) => return Err(format!("读取便携软件 {sub} 扩展名失败：{e}")),
+        }
+        .split(';')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| s.starts_with('.'))
+        .collect();
         apps.push(CustomAppInfo {
             prog_id: sub,
             display_name,
@@ -276,10 +303,15 @@ pub fn list_custom_apps() -> Vec<CustomAppInfo> {
             .to_lowercase()
             .cmp(&b.display_name.to_lowercase())
     });
-    apps
+    Ok(apps)
+}
+
+pub fn list_custom_apps() -> Vec<CustomAppInfo> {
+    try_list_custom_apps().unwrap_or_default()
 }
 
 pub fn unregister_custom_app(prog_id: &str, extensions: &[String]) -> Result<(), String> {
+    let _write = CUSTOM_APP_WRITES.lock().unwrap_or_else(|e| e.into_inner());
     if !prog_id.starts_with(CUSTOM_PROG_ID_PREFIX)
         || prog_id == CUSTOM_PROG_ID_PREFIX
         || prog_id.contains(['\\', '/', '\0'])
@@ -309,6 +341,172 @@ pub fn unregister_custom_app(prog_id: &str, extensions: &[String]) -> Result<(),
 
     notify_shell_assoc_changed();
     Ok(())
+}
+
+fn extract_args_from_command(command: &str, old_exe: &str) -> String {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return "\"%1\"".to_string();
+    }
+    // 1. Standard quoted executable form: `"C:\Path\App.exe" --flag "%1"`
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        if let Some(end) = rest.find('"') {
+            let after = rest[end + 1..].trim();
+            if !after.is_empty() {
+                return after.to_string();
+            }
+            return "\"%1\"".to_string();
+        }
+    }
+    // 2. Unquoted executable prefix match using char-boundary-safe slicing
+    let old = old_exe.trim();
+    if !old.is_empty() {
+        if let Some(prefix) = trimmed.get(..old.len()) {
+            if prefix.eq_ignore_ascii_case(old) {
+                let after = trimmed[old.len()..].trim();
+                if !after.is_empty() {
+                    return after.to_string();
+                }
+            }
+        }
+    }
+    "\"%1\"".to_string()
+}
+
+/// Updates the executable path of an existing Latch-managed portable app in place,
+/// preserving its `ProgId`, display name, extensions, and argument template.
+/// Writes command & icon before `DASExePath` and rolls back on partial failure.
+pub fn relocate_custom_app(prog_id: &str, new_exe_path: &str) -> Result<CustomAppInfo, String> {
+    let _write = CUSTOM_APP_WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    if !prog_id.starts_with(CUSTOM_PROG_ID_PREFIX)
+        || prog_id == CUSTOM_PROG_ID_PREFIX
+        || prog_id.contains(['\\', '/', '\0'])
+    {
+        return Err(format!("无法更新非 Latch 便携软件标识：{prog_id}"));
+    }
+    let trimmed_exe = new_exe_path.trim();
+    let exe = Path::new(trimmed_exe);
+    if !exe.is_absolute() {
+        return Err("请选择完整的绝对路径（.exe）".into());
+    }
+    if !exe
+        .metadata()
+        .map_err(|e| format!("找不到程序文件 {trimmed_exe}：{e}"))?
+        .is_file()
+    {
+        return Err(format!("目标路径不是有效的可执行文件：{trimmed_exe}"));
+    }
+    if !exe
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        return Err("请选择 .exe 可执行文件".into());
+    }
+
+    let base = format!(r"Software\Classes\{prog_id}");
+    let root = RegKey::open_write(HKEY_CURRENT_USER, &base)
+        .map_err(|e| format!("找不到便携软件注册项 {prog_id}：{e}"))?;
+    if root.query_string("DASManaged").map_err(|e| e.to_string())? != "1" {
+        return Err(format!("无法修改非 Latch 管理的注册项：{prog_id}"));
+    }
+
+    let display_name = root.query_string("").unwrap_or_else(|_| prog_id.to_string());
+    let old_exe = match root.query_string("DASExePath") {
+        Ok(v) => v,
+        Err(RegError::NotFound) => String::new(),
+        Err(e) => return Err(format!("读取原程序路径失败：{e}")),
+    };
+    let cmd_key_path = format!(r"{base}\shell\open\command");
+    let icon_key_path = format!(r"{base}\DefaultIcon");
+
+    let old_icon: Option<String> = match query_string(HKEY_CURRENT_USER, &icon_key_path, "") {
+        Ok(v) => Some(v),
+        Err(RegError::NotFound) => None,
+        Err(e) => return Err(format!("读取原图标设置失败：{e}")),
+    };
+    let old_cmd: Option<String> = match query_string(HKEY_CURRENT_USER, &cmd_key_path, "") {
+        Ok(v) => Some(v),
+        Err(RegError::NotFound) => None,
+        Err(e) => return Err(format!("读取原启动命令失败：{e}")),
+    };
+    let args = extract_args_from_command(old_cmd.as_deref().unwrap_or(""), &old_exe);
+    let extensions: Vec<String> = root
+        .query_string("DASExtensions")
+        .unwrap_or_default()
+        .split(';')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| s.starts_with('.'))
+        .collect();
+
+    let command = format!("\"{trimmed_exe}\" {args}");
+    let default_icon = format!("\"{trimmed_exe}\",0");
+
+    let restore_default_value = |subkey: &str, prev: &Option<String>| -> Result<(), String> {
+        match prev {
+            Some(val) => RegKey::create_write(HKEY_CURRENT_USER, subkey)
+                .and_then(|k| k.set_string("", val))
+                .map_err(|e| e.to_string()),
+            None => {
+                let empty_name = to_wide_null("");
+                match RegKey::open_write(HKEY_CURRENT_USER, subkey) {
+                    Ok(k) => match unsafe { RegDeleteValueW(k.raw(), PCWSTR(empty_name.as_ptr())) }
+                        .map_err(RegError::from_error)
+                    {
+                        Ok(()) | Err(RegError::NotFound) => Ok(()),
+                        Err(e) => Err(e.to_string()),
+                    },
+                    Err(RegError::NotFound) => Ok(()),
+                    Err(e) => Err(e.to_string()),
+                }
+            }
+        }
+    };
+
+    let cmd_key = RegKey::create_write(HKEY_CURRENT_USER, &cmd_key_path)
+        .map_err(|e| format!("打开启动命令注册项失败：{e}"))?;
+    cmd_key
+        .set_string("", &command)
+        .map_err(|e| format!("更新启动命令失败：{e}"))?;
+
+    let icon_res = RegKey::create_write(HKEY_CURRENT_USER, &icon_key_path)
+        .and_then(|k| k.set_string("", &default_icon));
+    if let Err(e) = icon_res {
+        return match restore_default_value(&cmd_key_path, &old_cmd) {
+            Ok(()) => Err(format!("更新图标路径失败，已还原启动命令：{e}")),
+            Err(rb) => Err(format!(
+                "更新图标路径失败（{e}），且还原启动命令失败（{rb}）"
+            )),
+        };
+    }
+
+    if let Err(e) = root.set_string("DASExePath", trimmed_exe) {
+        let mut rb_errs = Vec::new();
+        if let Err(rc) = restore_default_value(&cmd_key_path, &old_cmd) {
+            rb_errs.push(format!("启动命令：{rc}"));
+        }
+        if let Err(ri) = restore_default_value(&icon_key_path, &old_icon) {
+            rb_errs.push(format!("图标：{ri}"));
+        }
+        if rb_errs.is_empty() {
+            return Err(format!("更新程序路径记录失败，已还原原有设置：{e}"));
+        }
+        return Err(format!(
+            "更新程序路径记录失败（{e}），且部分还原失败（{}）",
+            rb_errs.join("；")
+        ));
+    }
+
+    notify_shell_assoc_changed();
+
+    Ok(CustomAppInfo {
+        prog_id: prog_id.to_string(),
+        display_name,
+        exe_path: trimmed_exe.to_string(),
+        command,
+        default_icon,
+        extensions,
+    })
 }
 
 #[cfg(test)]
@@ -358,5 +556,47 @@ mod tests {
         );
         assert!(merge_extensions("", &[r".txt\other".into()]).is_err());
         assert!(merge_extensions("", &[".pdf;.txt".into()]).is_err());
+    }
+
+    #[test]
+    fn relocate_preserves_custom_arguments_and_rejects_invalid_targets() {
+        assert_eq!(
+            extract_args_from_command(
+                r#""D:\Old\SumatraPDF.exe" -reuse-instance "%1""#,
+                r"D:\Old\SumatraPDF.exe"
+            ),
+            r#"-reuse-instance "%1""#
+        );
+        assert_eq!(
+            extract_args_from_command(r#""D:\Old\App.exe" "%1""#, r"D:\Old\App.exe"),
+            r#""%1""#
+        );
+        assert_eq!(extract_args_from_command("", ""), r#""%1""#);
+        // UTF-8 Chinese path mismatch must not panic on char boundaries.
+        assert_eq!(
+            extract_args_from_command(r#"C:\工具软件\播放器.exe "%1""#, r"C:\A\B\C\D\E.exe"),
+            r#""%1""#
+        );
+        assert!(relocate_custom_app("Notepad.exe", r"C:\Windows\notepad.exe").is_err());
+        assert!(relocate_custom_app("Latch.Custom.Test", r"relative\app.exe").is_err());
+        assert!(relocate_custom_app("Latch.Custom.Test", r"C:\definitely-missing-latch.exe").is_err());
+    }
+
+    #[test]
+    fn register_custom_app_rejects_empty_extensions_without_touching_registry() {
+        let req = CustomAppRequest {
+            exe_path: r"C:\Windows\System32\notepad.exe".into(),
+            display_name: "EmptyExtProbe".into(),
+            extensions: Vec::new(),
+            args_template: None,
+            id_suffix: Some("LatchEmptyExtProbeUnitTest".into()),
+        };
+        let err = register_custom_app(&req).unwrap_err();
+        assert!(err.contains("扩展名"));
+        assert!(RegKey::open_read(
+            HKEY_CURRENT_USER,
+            r"Software\Classes\Latch.Custom.LatchEmptyExtProbeUnitTest"
+        )
+        .is_err());
     }
 }

@@ -15,8 +15,10 @@ import type {
   CleanupBackupMeta,
   CleanupUndoReport,
   CleanupUndoRow,
+  ConfigHealthReport,
   CustomAppInfo,
   CustomAppRequest,
+  DiffItem,
   DiffReport,
   GuardMode,
   PendingAlertPayload,
@@ -25,9 +27,15 @@ import type {
   SnapshotEntryPreview,
   SnapshotPage,
   SnapshotComparison,
+  SnapshotPruneReport,
+  SnapshotRetentionMode,
+  SnapshotStorageStats,
   StaleOpenWithItem,
   StorageInfo,
   SystemEnv,
+  UpdateCheckInfo,
+  UpdateProgressEvent,
+  UpdateTaskStatus,
   WatchdogCheckResult,
 } from "./types";
 
@@ -76,6 +84,10 @@ const mockState = {
     watchdog_enabled: true,
     autostart_enabled: false,
     popup_alert_enabled: true,
+    auto_check_updates: false,
+    skipped_update_version: null,
+    last_update_check_at: null,
+    snapshot_retention_mode: "unlimited",
   } as AppSettings,
   storage: {
     mode: "default",
@@ -452,12 +464,42 @@ const mockState = {
       reason: "一键应用配置「日常主力配置」前的自动备份",
       source_profile_name: "日常主力配置",
       entry_count: 2,
+      pinned: true,
+      size_bytes: 1840,
       entries: [
         { target: ".mp4", prog_id: "PotPlayerMini64.mp4", display_name: "PotPlayer", intended_prog_id: "QQMusic.mp4" },
         { target: ".png", prog_id: "AppX4mntx4h978m1v9gtzv0ewksfd6pmwsre", display_name: "照片查看器", intended_prog_id: "Paint.Picture" },
       ],
     },
+    {
+      id: "snapshot-20261215-091000-002",
+      path: "C:\\Users\\demo\\AppData\\Local\\Latch\\snapshots\\snapshot-20261215-091000-002.json",
+      created_at: "2026-12-15T09:10:00Z",
+      reason: "切换 .pdf 默认打开方式前的自动备份",
+      source_profile_name: "单项切换",
+      entry_count: 1,
+      pinned: false,
+      size_bytes: 920,
+      entries: [
+        { target: ".pdf", prog_id: "Acrobat.Document.DC", display_name: "Adobe Acrobat DC", intended_prog_id: "MSEdgePDF" },
+      ],
+    },
   ],
+  health: {
+    checked_profiles: 1,
+    checked_portable_apps: 1,
+    total_issues: 0,
+    dangling_active_profile_id: null,
+    corrupted_files: [],
+    sync_conflicts: [],
+    missing_profile_apps: [],
+    broken_portable_apps: [],
+  } as ConfigHealthReport,
+  healthDemoSeeded: false,
+  updateProgressListeners: new Set<(ev: UpdateProgressEvent) => void>(),
+  mockUpdateTask: null as UpdateTaskStatus | null,
+  mockUpdateTaskSeq: 1,
+  mockUpdateCancelled: false,
   snoozeSecs: 0,
   pauses: new Map<string, { until: number; expected: string }>(),
   customApps: [] as CustomAppInfo[],
@@ -1151,8 +1193,36 @@ export const api = {
     });
   },
 
+  async getCanonicalProfileById(profileId: string): Promise<AssocProfile | null> {
+    if (!isTauriRuntime()) {
+      const soleConflict = mockState.health.sync_conflicts.some(
+        (c) => c.profile_id === profileId && c.is_sole_copy
+      );
+      if (soleConflict) return null;
+      const found = mockState.profiles.find((p) => p.id === profileId);
+      return found ? structuredClone(found) : null;
+    }
+    return invoke<AssocProfile | null>("get_canonical_profile_by_id", { profileId });
+  },
+
   async readProfilePreview(path: string): Promise<AssocProfile> {
     if (!isTauriRuntime()) {
+      const conflict = mockState.health.sync_conflicts.find((c) => c.path === path);
+      if (conflict) {
+        return {
+          schema_version: 1,
+          id: conflict.profile_id,
+          name: conflict.profile_name,
+          description: "云盘同步冲突副本",
+          created_at: new Date().toISOString(),
+          updated_at: conflict.updated_at,
+          rules: {
+            ".ts": { prog_id: "VSCode.ts", display_name: "Visual Studio Code", executable_hint: "Code.exe", guard_mode: "notify" },
+            ".toml": { prog_id: "VSCode.toml", display_name: "Visual Studio Code", executable_hint: "Code.exe", guard_mode: "notify" },
+            ".mp4": { prog_id: "VLC.mp4", display_name: "VLC Media Player", executable_hint: "vlc.exe", guard_mode: "auto_restore" },
+          },
+        };
+      }
       return {
         schema_version: 1,
         id: "imported-dev-demo",
@@ -1191,8 +1261,16 @@ export const api = {
   async importProfileFile(path: string): Promise<AssocProfile> {
     if (!isTauriRuntime()) {
       const preview = await this.readProfilePreview(path);
-      mockState.profiles.push(preview);
-      return preview;
+      let nextId = preview.id;
+      if (!nextId || mockState.profiles.some((p) => p.id === nextId)) {
+        let seq = 1;
+        do {
+          nextId = `profile-imported-${Date.now()}-${seq++}`;
+        } while (mockState.profiles.some((p) => p.id === nextId));
+      }
+      const saved: AssocProfile = { ...preview, id: nextId };
+      mockState.profiles.push(saved);
+      return structuredClone(saved);
     }
     return invoke<AssocProfile>("import_profile_file", { path });
   },
@@ -1232,6 +1310,461 @@ export const api = {
 
   async exportDismXmlFile(id: string, destPath: string): Promise<void> {
     return invoke<void>("export_dism_xml_file", { id, destPath });
+  },
+
+  async getSnapshotStorageStats(): Promise<SnapshotStorageStats> {
+    if (!isTauriRuntime()) {
+      const snapshot_bytes = mockState.snapshots.reduce((sum, s) => sum + (s.size_bytes ?? 1024), 0);
+      const cleanup_bytes = mockState.cleanupHistory.length * 1400;
+      return {
+        snapshot_count: mockState.snapshots.length,
+        cleanup_count: mockState.cleanupHistory.length,
+        pinned_count: mockState.snapshots.filter((s) => s.pinned).length,
+        snapshot_bytes,
+        cleanup_bytes,
+        total_bytes: snapshot_bytes + cleanup_bytes,
+      };
+    }
+    return invoke<SnapshotStorageStats>("get_snapshot_storage_stats");
+  },
+
+  async toggleSnapshotPinned(path: string, pinned: boolean): Promise<boolean> {
+    if (!isTauriRuntime()) {
+      const snap = mockState.snapshots.find((s) => s.path === path);
+      if (!snap) throw new Error("找不到该备份");
+      snap.pinned = pinned;
+      return pinned;
+    }
+    return invoke<boolean>("toggle_snapshot_pinned", { path, pinned });
+  },
+
+  async deleteSnapshotBackup(path: string): Promise<number> {
+    if (!isTauriRuntime()) {
+      const idx = mockState.snapshots.findIndex((s) => s.path === path);
+      if (idx < 0) throw new Error("找不到该备份");
+      if (mockState.snapshots[idx].pinned) throw new Error("该备份已锁定，请先取消锁定后再删除");
+      const size = mockState.snapshots[idx].size_bytes ?? 1024;
+      mockState.snapshots.splice(idx, 1);
+      return size;
+    }
+    return invoke<number>("delete_snapshot_backup", { path });
+  },
+
+  async deleteCleanupBackup(path: string): Promise<number> {
+    if (!isTauriRuntime()) {
+      const idx = mockState.cleanupHistory.findIndex((b) => b.path === path);
+      if (idx < 0) throw new Error("找不到清理备份");
+      mockState.cleanupHistory.splice(idx, 1);
+      return 1400;
+    }
+    return invoke<number>("delete_cleanup_backup", { path });
+  },
+
+  async pruneOldSnapshots(
+    mode: SnapshotRetentionMode,
+    dryRun: boolean,
+    confirmedPaths?: string[]
+  ): Promise<SnapshotPruneReport> {
+    if (!isTauriRuntime()) {
+      if (mode === "unlimited") {
+        return {
+          deleted_count: 0,
+          freed_bytes: 0,
+          kept_pinned_count: mockState.snapshots.filter((s) => s.pinned).length,
+          target_paths: [],
+        };
+      }
+      const limit = mode === "keep_30" ? 30 : mode === "keep_50" ? 50 : mode === "keep_100" ? 100 : null;
+      const cutoffMs = mode === "days_30" ? Date.now() - 30 * 86400 * 1000 : null;
+      const keptPinned = mockState.snapshots.filter((s) => s.pinned).length;
+      const sorted = [...mockState.snapshots].sort((a, b) => b.created_at.localeCompare(a.created_at));
+      let seenUnpinned = 0;
+      const toDelete: string[] = [];
+      let freed = 0;
+      for (const s of sorted) {
+        if (s.pinned) continue;
+        seenUnpinned += 1;
+        const overCount = limit !== null && seenUnpinned > limit;
+        const overAge = cutoffMs !== null && Date.parse(s.created_at) < cutoffMs;
+        if (overCount || overAge) {
+          toDelete.push(s.path);
+          freed += s.size_bytes ?? 1024;
+        }
+      }
+      if (!dryRun && !confirmedPaths) {
+        throw new Error("缺少已确认的待清理备份列表，请先预览后再确认");
+      }
+      if (!dryRun && confirmedPaths) {
+        const a = [...toDelete].sort().join("\0");
+        const b = [...confirmedPaths].sort().join("\0");
+        if (a !== b) throw new Error("待清理备份列表已变化，请刷新后再确认");
+      }
+      const deleteSet = new Set(toDelete);
+      if (!dryRun && toDelete.length > 0) {
+        mockState.snapshots = mockState.snapshots.filter((s) => !deleteSet.has(s.path));
+      }
+      return { deleted_count: toDelete.length, freed_bytes: freed, kept_pinned_count: keptPinned, target_paths: toDelete };
+    }
+    return invoke<SnapshotPruneReport>("prune_old_snapshots", {
+      mode,
+      dryRun,
+      confirmedPaths: confirmedPaths ?? null,
+    });
+  },
+
+  async scanConfigHealth(): Promise<ConfigHealthReport> {
+    if (!isTauriRuntime()) {
+      const demoHealth =
+        typeof window !== "undefined" &&
+        new URLSearchParams(window.location.search).get("demoHealth") === "1";
+      if (demoHealth && !mockState.healthDemoSeeded) {
+        mockState.healthDemoSeeded = true;
+        mockState.health = {
+          checked_profiles: 2,
+          checked_portable_apps: 1,
+          total_issues: 6,
+          dangling_active_profile_id: "removed-office-profile",
+          corrupted_files: [
+            {
+              kind: "audit",
+              reason_kind: "corrupted",
+              file_name: "audit.json",
+              path: "C:\\Users\\demo\\AppData\\Local\\Latch\\audit.json",
+              error: "unexpected EOF at line 1 column 14",
+            },
+          ],
+          sync_conflicts: [
+            {
+              file_name: "profile-work-default-DESKTOP-998877665544-OneDrive-Conflict-Copy.json",
+              path: "C:\\Users\\demo\\AppData\\Local\\Latch\\profiles\\profile-work-default-DESKTOP-998877665544-OneDrive-Conflict-Copy.json",
+              profile_id: "profile-work-default",
+              profile_name: "日常办公",
+              expected_file_name: "profile-work-default.json",
+              updated_at: "2026-12-28T10:00:00Z",
+              rule_count: 18,
+              is_sole_copy: false,
+              reason_kind: "duplicate_id",
+            },
+            {
+              file_name: "profile-media-renamed-by-cloud-sync-copy.json",
+              path: "C:\\Users\\demo\\AppData\\Local\\Latch\\profiles\\profile-media-renamed-by-cloud-sync-copy.json",
+              profile_id: "profile-media",
+              profile_name: "影音剪辑",
+              expected_file_name: "profile-media.json",
+              updated_at: "2026-12-29T08:30:00Z",
+              rule_count: 9,
+              is_sole_copy: true,
+              reason_kind: "filename_mismatch",
+            },
+          ],
+          missing_profile_apps: [
+            {
+              profile_id: "profile-work-default",
+              profile_name: "日常办公",
+              is_active: true,
+              missing: [
+                { target: ".mp4", expected_prog_id: "PotPlayerMini64.mp4", expected_display_name: "PotPlayer" },
+              ],
+            },
+          ],
+          broken_portable_apps: [
+            {
+              prog_id: "Latch.Custom.SumatraPDF",
+              display_name: "SumatraPDF",
+              exe_path: "D:\\OldTools\\SumatraPDF\\SumatraPDF.exe",
+              extensions: [".pdf", ".epub"],
+            },
+          ],
+        };
+      }
+      return structuredClone(mockState.health);
+    }
+    return invoke<ConfigHealthReport>("scan_config_health");
+  },
+
+  async quarantineHealthFile(path: string, expectedKind: string): Promise<string> {
+    if (!isTauriRuntime()) {
+      mockState.health.corrupted_files = mockState.health.corrupted_files.filter((f) => f.path !== path);
+      mockState.health.sync_conflicts = mockState.health.sync_conflicts.filter((f) => f.path !== path);
+      if (expectedKind === "storage_pointer") {
+        mockState.storage = {
+          ...mockState.storage,
+          mode: "default",
+          custom_dir: null,
+          active_dir: mockState.storage.default_dir,
+        };
+      }
+      mockState.health.total_issues =
+        mockState.health.corrupted_files.length +
+        mockState.health.sync_conflicts.length +
+        mockState.health.missing_profile_apps.length +
+        mockState.health.broken_portable_apps.length +
+        (mockState.health.dangling_active_profile_id ? 1 : 0);
+      const rootDir =
+        expectedKind === "storage_pointer"
+          ? mockState.storage.default_dir
+          : mockState.storage.active_dir;
+      return `${rootDir}\\quarantine\\backup.bak`;
+    }
+    return invoke<string>("quarantine_health_file", { path, expectedKind });
+  },
+
+  async restoreCanonicalProfileName(path: string): Promise<string> {
+    if (!isTauriRuntime()) {
+      const found = mockState.health.sync_conflicts.find((c) => c.path === path);
+      mockState.health.sync_conflicts = mockState.health.sync_conflicts.filter((c) => c.path !== path);
+      mockState.health.total_issues =
+        mockState.health.corrupted_files.length +
+        mockState.health.sync_conflicts.length +
+        mockState.health.missing_profile_apps.length +
+        mockState.health.broken_portable_apps.length +
+        (mockState.health.dangling_active_profile_id ? 1 : 0);
+      return found?.expected_file_name ?? "profile.json";
+    }
+    return invoke<string>("restore_canonical_profile_name", { path });
+  },
+
+  async clearDanglingActiveProfile(expectedProfileId: string): Promise<void> {
+    if (!isTauriRuntime()) {
+      if (mockState.health.dangling_active_profile_id === expectedProfileId) {
+        mockState.health.dangling_active_profile_id = null;
+        if (mockState.settings.active_profile_id === expectedProfileId) {
+          mockState.settings.active_profile_id = null;
+        }
+        mockState.health.total_issues =
+          mockState.health.corrupted_files.length +
+          mockState.health.sync_conflicts.length +
+          mockState.health.missing_profile_apps.length +
+          mockState.health.broken_portable_apps.length;
+      }
+      return;
+    }
+    return invoke<void>("clear_dangling_active_profile", { expectedProfileId });
+  },
+
+  async listMissingRulesForProfile(profileId: string): Promise<DiffItem[]> {
+    if (!isTauriRuntime()) {
+      const prof = mockState.profiles.find((p) => p.id === profileId);
+      if (!prof) return [];
+      const healthEntry = mockState.health.missing_profile_apps.find((m) => m.profile_id === profileId);
+      if (!healthEntry) return [];
+      return healthEntry.missing
+        .filter((m) => prof.rules[m.target]?.prog_id === m.expected_prog_id)
+        .map((m) => ({
+          target: m.target,
+          category: "video",
+          likely_ucpd_protected: false,
+          status: "target_missing",
+          expected_prog_id: m.expected_prog_id,
+          expected_display_name: m.expected_display_name,
+          actual_prog_id: null,
+          actual_display_name: null,
+          guard_mode: prof.rules[m.target]?.guard_mode ?? "notify",
+          deeplink: { kind: "GenericSettings", uri: "ms-settings:defaultapps" },
+          fallback_suggestions: [],
+        }));
+    }
+    return invoke<DiffItem[]>("list_missing_rules_for_profile", { profileId });
+  },
+
+  async repairMissingProfileRules(
+    profileId: string,
+    expectedMissingProgIds: Record<string, string>,
+    upserts: Record<string, AssociationRule>,
+    removals: string[]
+  ): Promise<AssocProfile> {
+    if (!isTauriRuntime()) {
+      const prof = mockState.profiles.find((p) => p.id === profileId);
+      if (!prof) throw new Error("找不到配置");
+      for (const target of [...Object.keys(upserts), ...removals]) {
+        const expected = expectedMissingProgIds[target];
+        const current = prof.rules[target];
+        if (!expected || !current || current.prog_id !== expected) {
+          throw new Error(`配置中的 ${target} 规则已变化，请重新检查后再修复`);
+        }
+      }
+      for (const [target, rule] of Object.entries(upserts)) {
+        prof.rules[target] = { ...rule, guard_mode: prof.rules[target]?.guard_mode ?? rule.guard_mode };
+      }
+      for (const target of removals) {
+        delete prof.rules[target];
+      }
+      prof.updated_at = new Date().toISOString();
+      const repairedTargets = new Set([...Object.keys(upserts), ...removals]);
+      mockState.health.missing_profile_apps = mockState.health.missing_profile_apps
+        .map((entry) =>
+          entry.profile_id !== profileId
+            ? entry
+            : { ...entry, missing: entry.missing.filter((m) => !repairedTargets.has(m.target)) }
+        )
+        .filter((entry) => entry.missing.length > 0);
+      mockState.health.total_issues =
+        mockState.health.corrupted_files.length +
+        mockState.health.sync_conflicts.length +
+        mockState.health.missing_profile_apps.length +
+        mockState.health.broken_portable_apps.length +
+        (mockState.health.dangling_active_profile_id ? 1 : 0);
+      return structuredClone(prof);
+    }
+    return invoke<AssocProfile>("repair_missing_profile_rules", {
+      profileId,
+      expectedMissingProgIds,
+      upserts,
+      removals,
+    });
+  },
+
+  async relocatePortableApp(progId: string, newExePath: string): Promise<CustomAppInfo> {
+    if (!isTauriRuntime()) {
+      const existing = mockState.health.broken_portable_apps.find((a) => a.prog_id === progId);
+      mockState.health.broken_portable_apps = mockState.health.broken_portable_apps.filter((a) => a.prog_id !== progId);
+      mockState.health.total_issues =
+        mockState.health.corrupted_files.length +
+        mockState.health.sync_conflicts.length +
+        mockState.health.missing_profile_apps.length +
+        mockState.health.broken_portable_apps.length +
+        (mockState.health.dangling_active_profile_id ? 1 : 0);
+      const updated: CustomAppInfo = {
+        prog_id: progId,
+        display_name: existing?.display_name ?? progId.replace("Latch.Custom.", ""),
+        exe_path: newExePath,
+        command: `"${newExePath}" "%1"`,
+        default_icon: `"${newExePath}",0`,
+        extensions: existing?.extensions ?? [],
+      };
+      const idx = mockState.customApps.findIndex((c) => c.prog_id === progId);
+      if (idx >= 0) mockState.customApps[idx] = updated;
+      else mockState.customApps.push(updated);
+      return updated;
+    }
+    return invoke<CustomAppInfo>("relocate_portable_app", { progId, newExePath });
+  },
+
+  async openDataDir(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("open_data_dir");
+  },
+
+  async checkForUpdates(autoCheck = false): Promise<UpdateCheckInfo | null> {
+    if (!isTauriRuntime()) {
+      if (autoCheck && !mockState.settings.auto_check_updates) return null;
+      mockState.settings.last_update_check_at = new Date().toISOString();
+      const demoUpdate =
+        typeof window !== "undefined" &&
+        new URLSearchParams(window.location.search).get("demoUpdate") === "1";
+      if (demoUpdate) {
+        return {
+          current_version: packageVersion,
+          latest_version: "0.9.0",
+          tag_name: "v0.9.0",
+          has_update: true,
+          published_at: "2027-01-15T10:00:00Z",
+          html_url: "https://github.com/DrFanghaiz/latch/releases/tag/v0.9.0",
+          notes: "- 示例新版本说明（用于界面预览）\n- 支持 EXE 安装包与免安装版一键校验更新，MSI 引导手动下载",
+          install_kind: "nsis",
+          asset: {
+            name: "Latch_0.9.0_x64-setup.exe",
+            url: "https://github.com/DrFanghaiz/latch/releases/download/v0.9.0/Latch_0.9.0_x64-setup.exe",
+            sha256: "a".repeat(64),
+            size: 2_350_000,
+          },
+          can_auto_install: true,
+          manual_only_code: null,
+          manual_only_reason: null,
+        };
+      }
+      return {
+        current_version: packageVersion,
+        latest_version: packageVersion,
+        tag_name: `v${packageVersion}`,
+        has_update: false,
+        published_at: new Date().toISOString(),
+        html_url: `https://github.com/DrFanghaiz/latch/releases/tag/v${packageVersion}`,
+        notes: "",
+        install_kind: "nsis",
+        asset: null,
+        can_auto_install: false,
+        manual_only_code: null,
+        manual_only_reason: null,
+      };
+    }
+    return invoke<UpdateCheckInfo | null>("check_for_updates", { autoCheck });
+  },
+
+  async getUpdateStatus(): Promise<UpdateTaskStatus | null> {
+    if (!isTauriRuntime()) return mockState.mockUpdateTask ? structuredClone(mockState.mockUpdateTask) : null;
+    return invoke<UpdateTaskStatus | null>("get_update_status");
+  },
+
+  async downloadAndInstallUpdate(expectedVersion: string): Promise<void> {
+    if (!isTauriRuntime()) {
+      mockState.mockUpdateCancelled = false;
+      const taskId = ++mockState.mockUpdateTaskSeq;
+      const total = 2_350_000;
+      const emit = (
+        active: boolean,
+        stage: UpdateProgressEvent["stage"],
+        downloaded: number,
+        percent: number,
+        error_code: string | null,
+        message: string | null
+      ) => {
+        const ev: UpdateProgressEvent = {
+          task_id: taskId,
+          latest_version: expectedVersion,
+          stage,
+          downloaded,
+          total,
+          percent,
+          error_code,
+          message,
+        };
+        mockState.mockUpdateTask = { task_id: taskId, active, latest_version: expectedVersion, progress: ev };
+        mockState.updateProgressListeners.forEach((cb) => cb(ev));
+      };
+      for (const pct of [25, 65, 100]) {
+        if (mockState.mockUpdateCancelled) {
+          emit(false, "cancelled", 0, 0, "cancelled", "已取消下载");
+          throw new Error("已取消下载");
+        }
+        emit(true, "downloading", Math.round((total * pct) / 100), pct, null, null);
+        await new Promise((r) => window.setTimeout(r, 180));
+      }
+      if (mockState.mockUpdateCancelled) {
+        emit(false, "cancelled", 0, 0, "cancelled", "已取消下载");
+        throw new Error("已取消下载");
+      }
+      emit(true, "verifying", total, 100, null, null);
+      await new Promise((r) => window.setTimeout(r, 150));
+      emit(true, "installing", total, 100, null, null);
+      await new Promise((r) => window.setTimeout(r, 250));
+      // Browser preview does not exit; reset active flag with a clear preview notice so controls unlock.
+      const previewMsg = "浏览器预览模式不会真实安装更新";
+      emit(false, "error", total, 100, "browser_preview", previewMsg);
+      throw new Error(previewMsg);
+    }
+    return invoke<void>("download_and_install_update", { expectedVersion });
+  },
+
+  async cancelUpdateDownload(): Promise<void> {
+    if (!isTauriRuntime()) {
+      mockState.mockUpdateCancelled = true;
+      return;
+    }
+    return invoke<void>("cancel_update_download");
+  },
+
+  async onUpdateProgress(cb: (ev: UpdateProgressEvent) => void): Promise<() => void> {
+    if (!isTauriRuntime()) {
+      mockState.updateProgressListeners.add(cb);
+      return () => mockState.updateProgressListeners.delete(cb);
+    }
+    return listen<UpdateProgressEvent>("latch://update-progress", (e) => cb(e.payload));
+  },
+
+  async onIconsReset(cb: () => void): Promise<() => void> {
+    if (!isTauriRuntime()) return () => {};
+    return listen("latch://icons-reset", () => cb());
   },
 
   async listSnapshots(format = "", page = 0): Promise<SnapshotPage> {
@@ -1351,6 +1884,17 @@ export const api = {
   },
 
   async unregisterCustomApp(progId: string, extensions: string[]): Promise<void> {
+    if (!isTauriRuntime()) {
+      mockState.customApps = mockState.customApps.filter((a) => a.prog_id !== progId);
+      mockState.health.broken_portable_apps = mockState.health.broken_portable_apps.filter((a) => a.prog_id !== progId);
+      mockState.health.total_issues =
+        mockState.health.corrupted_files.length +
+        mockState.health.sync_conflicts.length +
+        mockState.health.missing_profile_apps.length +
+        mockState.health.broken_portable_apps.length +
+        (mockState.health.dangling_active_profile_id ? 1 : 0);
+      return;
+    }
     return invoke<void>("unregister_custom_portable_app", { progId, extensions });
   },
 

@@ -71,6 +71,30 @@ pub struct RegKey(HKEY);
 
 // Only a short name buffer can be fixed by retrying. Advancing the index on other errors
 // (e.g. a key deleted during a scan) can loop forever on a permanently invalid key.
+fn try_enumerate_entries<T>(
+    mut read: impl FnMut(u32, &mut [u16]) -> windows::core::Result<Option<T>>,
+) -> Result<Vec<T>, RegError> {
+    const MAX_NAME_UNITS: usize = 16_384; // Registry value name plus terminating NUL.
+    let mut names = vec![0u16; 512];
+    let mut out = Vec::new();
+    let mut idx = 0;
+    loop {
+        match read(idx, &mut names) {
+            Ok(item) => {
+                out.extend(item);
+                idx += 1;
+            }
+            Err(e) => match WIN32_ERROR::from_error(&e) {
+                Some(ERROR_NO_MORE_ITEMS) => return Ok(out),
+                Some(ERROR_MORE_DATA) if names.len() < MAX_NAME_UNITS => {
+                    names.resize(names.len() * 2, 0);
+                }
+                _ => return Err(RegError::from_error(e)),
+            },
+        }
+    }
+}
+
 fn enumerate_entries<T>(
     mut read: impl FnMut(u32, &mut [u16]) -> windows::core::Result<Option<T>>,
 ) -> Vec<T> {
@@ -367,6 +391,25 @@ impl RegKey {
 
     pub fn enum_subkeys(&self) -> Vec<String> {
         enumerate_entries(|idx, name_buf| {
+            let mut name_len = name_buf.len() as u32;
+            unsafe {
+                RegEnumKeyExW(
+                    self.0,
+                    idx,
+                    PWSTR(name_buf.as_mut_ptr()),
+                    &mut name_len,
+                    None,
+                    PWSTR::null(),
+                    None,
+                    None,
+                )?;
+            }
+            Ok(Some(String::from_utf16_lossy(&name_buf[..name_len as usize])))
+        })
+    }
+
+    pub fn try_enum_subkeys(&self) -> Result<Vec<String>, RegError> {
+        try_enumerate_entries(|idx, name_buf| {
             let mut name_len = name_buf.len() as u32;
             unsafe {
                 RegEnumKeyExW(

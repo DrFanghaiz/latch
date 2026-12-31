@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { AppWindow } from "lucide-react";
 
 interface AppIconProps {
@@ -7,13 +8,24 @@ interface AppIconProps {
 }
 
 export function AppIcon({ dataUrl, alt = "", size = 24 }: AppIconProps) {
-  if (dataUrl) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (failedSrc && failedSrc !== dataUrl) {
+      setFailedSrc(null);
+    }
+  }, [dataUrl, failedSrc]);
+
+  if (dataUrl && failedSrc !== dataUrl) {
     return (
       <img
         src={dataUrl}
         alt={alt}
+        loading="lazy"
+        decoding="async"
         className="das-app-icon"
         style={{ width: size, height: size }}
+        onError={() => setFailedSrc(dataUrl)}
       />
     );
   }

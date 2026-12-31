@@ -70,6 +70,24 @@ export function LatchInspector({
   const [candidateError, setCandidateError] = useState(false);
   const [liveSummary, setLiveSummary] = useState<AssocSummary | null>(null);
   const [icons, setIcons] = useState<Record<string, string>>({});
+  const [iconResetTick, setIconResetTick] = useState(0);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    api.onIconsReset(() => {
+      if (disposed) return;
+      setIcons({});
+      setIconResetTick((n) => n + 1);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
   const [applyingProgId, setApplyingProgId] = useState<string | null>(null);
   const [policyBusy, setPolicyBusy] = useState(false);
   const [ucpdBlock, setUcpdBlock] = useState<{
@@ -132,7 +150,7 @@ export function LatchInspector({
     return () => {
       cancelled = true;
     };
-  }, [target, needsSummary, stateVersion, tr]);
+  }, [target, needsSummary, stateVersion, iconResetTick, tr]);
 
   const effectiveSummary = needsSummary && liveSummary?.target === target ? liveSummary : summary;
 

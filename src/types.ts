@@ -55,6 +55,7 @@ export interface ProgIdCandidate {
   default_icon: string | null;
   resolved_icon: string | null;
   is_current: boolean;
+  is_valid?: boolean;
   is_uwp: boolean;
   is_custom: boolean;
   source: string;
@@ -207,7 +208,125 @@ export interface SnapshotMeta {
   reason: string;
   source_profile_name: string;
   entry_count: number;
+  pinned?: boolean;
+  size_bytes?: number;
   entries: SnapshotEntryPreview[];
+}
+
+export interface SnapshotStorageStats {
+  snapshot_count: number;
+  cleanup_count: number;
+  pinned_count: number;
+  snapshot_bytes: number;
+  cleanup_bytes: number;
+  total_bytes: number;
+}
+
+export interface SnapshotPruneReport {
+  deleted_count: number;
+  freed_bytes: number;
+  kept_pinned_count: number;
+  target_paths: string[];
+}
+
+export type SnapshotRetentionMode =
+  | "unlimited"
+  | "keep_30"
+  | "keep_50"
+  | "keep_100"
+  | "days_30";
+
+export type InstallKind = "nsis" | "msi" | "portable";
+
+export interface UpdateAssetInfo {
+  name: string;
+  url: string;
+  sha256: string;
+  size: number;
+}
+
+export interface UpdateCheckInfo {
+  current_version: string;
+  latest_version: string;
+  tag_name: string;
+  has_update: boolean;
+  published_at: string | null;
+  html_url: string;
+  notes: string;
+  install_kind: InstallKind;
+  asset: UpdateAssetInfo | null;
+  can_auto_install: boolean;
+  manual_only_code: string | null;
+  manual_only_reason: string | null;
+}
+
+export interface UpdateProgressEvent {
+  task_id: number;
+  latest_version: string;
+  stage: "downloading" | "verifying" | "installing" | "cancelled" | "error";
+  downloaded: number;
+  total: number;
+  percent: number;
+  error_code: string | null;
+  message: string | null;
+}
+
+export interface UpdateTaskStatus {
+  task_id: number;
+  active: boolean;
+  latest_version: string | null;
+  progress: UpdateProgressEvent;
+}
+
+export interface CorruptedFileIssue {
+  kind: "storage_pointer" | "settings" | "audit" | "profile";
+  reason_kind: "corrupted" | "read_error";
+  file_name: string;
+  path: string;
+  error: string;
+}
+
+export interface SyncConflictIssue {
+  file_name: string;
+  path: string;
+  profile_id: string;
+  profile_name: string;
+  expected_file_name: string;
+  updated_at: string;
+  rule_count: number;
+  is_sole_copy: boolean;
+  reason_kind: "duplicate_id" | "filename_mismatch";
+}
+
+export interface MissingAppRule {
+  target: string;
+  expected_prog_id: string;
+  expected_display_name: string;
+}
+
+export interface ProfileMissingAppsIssue {
+  profile_id: string;
+  profile_name: string;
+  is_active: boolean;
+  missing: MissingAppRule[];
+}
+
+export interface BrokenPortableAppIssue {
+  prog_id: string;
+  display_name: string;
+  exe_path: string;
+  extensions: string[];
+}
+
+export interface ConfigHealthReport {
+  checked_profiles: number;
+  checked_portable_apps: number;
+  total_issues: number;
+  dangling_active_profile_id: string | null;
+  corrupted_files: CorruptedFileIssue[];
+  sync_conflicts: SyncConflictIssue[];
+  missing_profile_apps: ProfileMissingAppsIssue[];
+  broken_portable_apps: BrokenPortableAppIssue[];
 }
 
 export interface SnapshotPage {
@@ -252,6 +371,10 @@ export interface AppSettings {
   watchdog_enabled: boolean;
   autostart_enabled: boolean;
   popup_alert_enabled: boolean;
+  auto_check_updates?: boolean;
+  skipped_update_version?: string | null;
+  last_update_check_at?: string | null;
+  snapshot_retention_mode?: SnapshotRetentionMode;
 }
 
 export interface StorageInfo {

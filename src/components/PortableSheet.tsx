@@ -96,6 +96,15 @@ export function PortableSheet({
       toast.warning(tr("请选择 .exe 文件", "Choose an .exe file"));
       return;
     }
+    if (extensions.length === 0) {
+      toast.warning(
+        tr(
+          "请至少填写一个可打开的格式（如 .pdf, .epub）",
+          "Enter at least one supported format (e.g. .pdf, .epub)"
+        )
+      );
+      return;
+    }
 
     setSubmitting(true);
     try {

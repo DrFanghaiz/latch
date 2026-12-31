@@ -5,7 +5,9 @@ export type PresetKey = "office" | "developer" | "media";
 export interface PresetTemplate {
   key: PresetKey;
   name: string;
+  nameEn: string;
   description: string;
+  descriptionEn: string;
   rules: { targets: string[]; handlers: string[] }[];
 }
 
@@ -21,7 +23,9 @@ export const PRESET_TEMPLATES: Record<PresetKey, PresetTemplate> = {
   office: {
     key: "office",
     name: "日常办公",
+    nameEn: "Daily Office",
     description: "Word / Excel / PowerPoint、PDF 与系统看图",
+    descriptionEn: "Word / Excel / PowerPoint, PDF and Photos",
     rules: makeRules([
       [".doc .docx .rtf", "winword.exe soffice.exe swriter.exe wps.exe"],
       [".xls .xlsx .csv", "excel.exe scalc.exe soffice.exe et.exe wps.exe"],
@@ -38,7 +42,9 @@ export const PRESET_TEMPLATES: Record<PresetKey, PresetTemplate> = {
   developer: {
     key: "developer",
     name: "开发者极简",
+    nameEn: "Developer",
     description: "代码与配置交给编辑器，搭配轻量看图与解压",
+    descriptionEn: "Code and config editors with lightweight image and archive tools",
     rules: makeRules([
       [".json .yaml .yml .toml .xml .ini .log .js .ts .py .rs .c .cpp .h .java .go .sh .ps1 .sql .css", "code.exe cursor.exe notepad++.exe sublime_text.exe notepad.exe uwp:microsoft.windowsnotepad_8wekyb3d8bbwe"],
       [".md .txt", "code.exe cursor.exe typora.exe notepad++.exe notepad.exe uwp:microsoft.windowsnotepad_8wekyb3d8bbwe"],
@@ -50,7 +56,9 @@ export const PRESET_TEMPLATES: Record<PresetKey, PresetTemplate> = {
   media: {
     key: "media",
     name: "影音与阅读",
+    nameEn: "Media & Reading",
     description: "本地影音播放器、看图与 PDF / EPUB 阅读",
+    descriptionEn: "Local media players, image viewer and PDF / EPUB reader",
     rules: makeRules([
       [".mp4 .mkv .avi .mov .wmv .flv .webm .m2ts .m4v", "potplayermini64.exe potplayermini.exe mpv.exe vlc.exe uwp:microsoft.zunemusic_8wekyb3d8bbwe"],
       [".mp3 .flac .wav .aac .ogg .m4a .wma .opus", "foobar2000.exe musicbee.exe potplayermini64.exe vlc.exe uwp:microsoft.zunemusic_8wekyb3d8bbwe"],
@@ -176,11 +184,17 @@ export function buildNotifyProfile(
 export function buildPresetProfile(
   groups: ReturnType<typeof recommendForPreset>,
   presetKey: PresetKey,
-  name: string
+  name: string,
+  isEn = false
 ): AssocProfile {
+  const tpl = PRESET_TEMPLATES[presetKey];
   return buildNotifyProfile(
-    groups, presetKey, name,
-    `${PRESET_TEMPLATES[presetKey].description}。默认应用与配置不同时仅提醒。`
+    groups,
+    presetKey,
+    name,
+    isEn
+      ? `${tpl.descriptionEn}. Notify only when defaults differ.`
+      : `${tpl.description}。默认应用与配置不同时仅提醒。`
   );
 }
 

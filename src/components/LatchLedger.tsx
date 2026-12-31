@@ -100,6 +100,13 @@ export function LatchLedger({
   onSelectApp,
 }: LatchLedgerProps) {
   const { tr, categoryLabel } = useI18n();
+  const visibleCategories = useMemo<(AssocCategory | "all")[]>(
+    () =>
+      selectedCat === "other" || associations.some((a) => a.category === "other")
+        ? [...CATEGORIES, "other"]
+        : CATEGORIES,
+    [associations, selectedCat]
+  );
   const customTargetOffer = useMemo(() => {
     const parsed = parseCustomTargetQuery(search, filtered.length === 0);
     if (!parsed) return null;
@@ -128,7 +135,7 @@ export function LatchLedger({
     <>
       <div className="lt-rail">
         <div className="lt-tabs" role="tablist" aria-label={tr("文件分类", "Categories")}>
-          {CATEGORIES.map((cat) => (
+          {visibleCategories.map((cat) => (
             <button
               key={cat}
               type="button"

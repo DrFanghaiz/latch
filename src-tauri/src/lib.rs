@@ -1,8 +1,12 @@
+mod health;
 mod history;
+mod icons;
+mod memory;
 mod native_alert;
 mod pauses;
 mod pending;
 mod storage;
+mod updater;
 
 use das_core::applier::{apply_association_with_options, notify_shell_assoc_changed, ApplyOutcome};
 use das_core::assoc::{
@@ -20,7 +24,6 @@ use das_core::custom_app::{
     list_custom_apps, register_custom_app, unregister_custom_app, CustomAppInfo, CustomAppRequest,
 };
 use das_core::env::{probe_system_env, SystemEnv};
-use das_core::icon::extract_icon_data_url;
 use das_core::profile::{
     apply_profile, default_data_dir, diff_profile, export_dism_xml, utc_now_compact, utc_now_iso, write_json_atomic, ApplyOptions, AssocProfile,
     AssociationRule, BatchApplyReport, DiffStatus, GuardMode, RestoreSnapshot,
@@ -76,6 +79,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_retention_mode() -> String {
+    "unlimited".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub active_profile_id: Option<String>,
@@ -84,6 +91,14 @@ pub struct AppSettings {
     pub autostart_enabled: bool,
     #[serde(default = "default_true")]
     pub popup_alert_enabled: bool,
+    #[serde(default)]
+    pub auto_check_updates: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_update_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_update_check_at: Option<String>,
+    #[serde(default = "default_retention_mode")]
+    pub snapshot_retention_mode: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     alert_dark: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,6 +113,10 @@ impl Default for AppSettings {
             watchdog_enabled: true,
             autostart_enabled: false,
             popup_alert_enabled: true,
+            auto_check_updates: false,
+            skipped_update_version: None,
+            last_update_check_at: None,
+            snapshot_retention_mode: default_retention_mode(),
             alert_dark: None,
             alert_english: None,
         }
@@ -191,6 +210,13 @@ pub struct DriftNotificationPayload {
 }
 
 #[derive(Default)]
+struct GlobalSnoozeState {
+    generation: u64,
+    until: Option<Instant>,
+    pending_expiry_gen: Option<u64>,
+}
+
+#[derive(Default)]
 struct AppState {
     default_data_dir: PathBuf,
     portable_data_dir: PathBuf,
@@ -200,10 +226,15 @@ struct AppState {
     profile_writes: Mutex<()>,
     pending_alert: Mutex<Option<PendingAlertPayload>>,
     pending_restore: Mutex<pending::PendingRestore>,
-    icon_cache: Mutex<HashMap<String, Option<String>>>,
+    icons: icons::IconRegistry,
+    suspend: memory::SuspendController,
+    trusted_update: Mutex<Option<updater::TrustedUpdatePlan>>,
+    update_task: Mutex<Option<updater::ActiveUpdateTask>>,
+    update_check_in_progress: AtomicBool,
+    last_auto_check_epoch: AtomicU64,
     notified_drifts: Mutex<HashSet<(String, String)>>,
     auto_restore_hits: Mutex<HashMap<String, Vec<Instant>>>,
-    snoozed_until: Mutex<Option<Instant>>,
+    snoozed_until: Mutex<GlobalSnoozeState>,
     pauses: Mutex<HashMap<String, pauses::Pause>>,
     menu_snooze_minutes: AtomicU64,
     explicit_quit: AtomicBool,
@@ -337,26 +368,89 @@ impl AppState {
 
     fn snooze_remaining_secs(&self) -> u64 {
         let mut guard = self.snoozed_until.lock().unwrap();
-        if let Some(until) = *guard {
+        if let Some(until) = guard.until {
             let now = Instant::now();
             if until > now {
                 return until.duration_since(now).as_secs_f64().ceil() as u64;
             }
-            *guard = None;
+            // Clear `until` only; preserve `pending_expiry_gen` so a concurrent tray hover
+            // right at the deadline cannot suppress the timer's scheduled resume re-check.
+            guard.until = None;
         }
         0
     }
 
-    fn set_snooze_minutes(&self, minutes: u32) -> u64 {
+    fn set_snooze_with_meta(&self, minutes: u32) -> (u64, u64, Option<Instant>, bool) {
         let mut guard = self.snoozed_until.lock().unwrap();
+        let now = Instant::now();
+        let was_snoozed =
+            guard.until.is_some_and(|u| u > now) || guard.pending_expiry_gen.is_some();
         if minutes == 0 {
-            *guard = None;
-            0
+            guard.until = None;
+            guard.pending_expiry_gen = None;
+            if was_snoozed {
+                guard.generation = guard.generation.wrapping_add(1);
+            }
+            (0, guard.generation, None, was_snoozed)
         } else {
+            guard.generation = guard.generation.wrapping_add(1);
+            let gen = guard.generation;
             let dur = Duration::from_secs((minutes as u64).saturating_mul(60));
-            *guard = Some(Instant::now() + dur);
-            dur.as_secs()
+            let until = now + dur;
+            guard.until = Some(until);
+            guard.pending_expiry_gen = Some(gen);
+            (dur.as_secs(), gen, Some(until), was_snoozed)
         }
+    }
+
+    /// Always clears any snooze state and advances generation — used when background
+    /// protection transitions `false -> true` so any stale queued timer check is superseded.
+    fn force_end_snooze_generation(&self) -> u64 {
+        let mut guard = self.snoozed_until.lock().unwrap();
+        guard.generation = guard.generation.wrapping_add(1);
+        guard.until = None;
+        guard.pending_expiry_gen = None;
+        guard.generation
+    }
+
+    #[cfg(test)]
+    fn set_snooze_minutes(&self, minutes: u32) -> u64 {
+        self.set_snooze_with_meta(minutes).0
+    }
+
+    fn toggle_snooze_15_with_meta(&self) -> (u64, u64, Option<Instant>, bool) {
+        let mut guard = self.snoozed_until.lock().unwrap();
+        let now = Instant::now();
+        let currently_active = guard.until.is_some_and(|u| u > now);
+        let had_pending = guard.pending_expiry_gen.is_some();
+        guard.generation = guard.generation.wrapping_add(1);
+        let gen = guard.generation;
+        if currently_active {
+            guard.until = None;
+            guard.pending_expiry_gen = None;
+            (0, gen, None, true)
+        } else {
+            let dur = Duration::from_secs(15 * 60);
+            let until = now + dur;
+            guard.until = Some(until);
+            guard.pending_expiry_gen = Some(gen);
+            (dur.as_secs(), gen, Some(until), had_pending)
+        }
+    }
+
+    fn consume_snooze_expiry(&self, gen: u64) -> bool {
+        let mut guard = self.snoozed_until.lock().unwrap();
+        if guard.generation == gen && guard.pending_expiry_gen == Some(gen) {
+            guard.until = None;
+            guard.pending_expiry_gen = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn is_snooze_generation_current(&self, gen: u64) -> bool {
+        self.snoozed_until.lock().unwrap().generation == gen
     }
 
     /// Circuit breaker: returns `true` if `target` is allowed to auto-restore right now,
@@ -380,10 +474,30 @@ fn sanitize_id(id: &str) -> String {
         .collect()
 }
 
+fn normalize_exe_path_for_compare(path: &Path) -> String {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = resolved.to_string_lossy();
+    text.strip_prefix(r"\\?\")
+        .unwrap_or(&text)
+        .to_ascii_lowercase()
+}
+
+fn autostart_matches_exe(reg_value: &str, current_exe: &Path) -> bool {
+    let Some(cmd_exe) = das_core::assoc::extract_exe_from_command(reg_value.trim()) else {
+        return false;
+    };
+    normalize_exe_path_for_compare(Path::new(&cmd_exe))
+        == normalize_exe_path_for_compare(current_exe)
+}
+
 fn is_autostart_enabled() -> bool {
-    query_string(HKEY_CURRENT_USER, RUN_KEY_PATH, RUN_VALUE_NAME)
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false)
+    let Ok(val) = query_string(HKEY_CURRENT_USER, RUN_KEY_PATH, RUN_VALUE_NAME) else {
+        return false;
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    autostart_matches_exe(&val, &exe)
 }
 
 fn set_autostart(enabled: bool) -> Result<(), String> {
@@ -414,7 +528,8 @@ fn load_all_profiles(dir: &Path) -> Result<Vec<AssocProfile>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("无法读取配置目录 {}：{e}", dir.display())),
     };
-    let mut profiles = Vec::new();
+    let mut profiles: Vec<AssocProfile> = Vec::new();
+    let mut by_id: HashMap<String, (bool, AssocProfile)> = HashMap::new();
     let mut read_error = None;
     for entry in entries {
         let path = entry
@@ -424,13 +539,26 @@ fn load_all_profiles(dir: &Path) -> Result<Vec<AssocProfile>, String> {
             continue;
         }
         match AssocProfile::load_from_file(&path) {
-            Ok(profile) => profiles.push(profile),
+            Ok(profile) => {
+                let expected = format!("{}.json", sanitize_id(&profile.id));
+                let canonical = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(&expected));
+                match by_id.get(&profile.id) {
+                    Some((true, _)) if !canonical => {}
+                    _ => {
+                        by_id.insert(profile.id.clone(), (canonical, profile));
+                    }
+                }
+            }
             Err(e) => {
                 eprintln!("{e}");
                 read_error = Some(e);
             }
         }
     }
+    profiles.extend(by_id.into_values().map(|(_, p)| p));
     // A damaged file should not block access to other profiles.
     if profiles.is_empty() {
         if let Some(e) = read_error {
@@ -443,6 +571,8 @@ fn load_all_profiles(dir: &Path) -> Result<Vec<AssocProfile>, String> {
 
 fn show_or_recreate_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
+        let state = app.state::<Arc<AppState>>();
+        memory::resume_main_webview(app, &state);
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
@@ -543,7 +673,7 @@ fn observe_drift(
             WatchdogTrigger::RegistryChange => "change",
             WatchdogTrigger::BootCheck => "startup",
             WatchdogTrigger::Manual { .. } => "manual",
-            WatchdogTrigger::Resume => "resume",
+            WatchdogTrigger::Resume | WatchdogTrigger::GlobalResume { .. } => "resume",
         }.into(),
         same_name_process: name.is_some_and(|file| running_procs.contains(&file.to_ascii_lowercase())),
         file_modified_within_30m: recently_modified,
@@ -1030,6 +1160,9 @@ fn execute_profile_restore(
     )?;
 
     state.pending_restore.lock().unwrap().record(id, &report.items);
+    if report.snapshot_path.is_some() {
+        history::auto_prune_if_configured(state);
+    }
     drop(write);
     state.append_audit(app, "batch_restore", &profile.name, report_summary(&report));
     state.notified_drifts.lock().unwrap().clear();
@@ -1053,6 +1186,8 @@ enum WatchdogTrigger {
     BootCheck,
     /// The timer for one format elapsed, or the user resumed its protection.
     Resume,
+    /// Global snooze ended or background protection was re-enabled, tagged with snooze generation.
+    GlobalResume { expected_gen: u64 },
     /// Explicit manual check initiated by the user from UI or tray menu.
     Manual { notify_when_clean: bool },
 }
@@ -1092,6 +1227,71 @@ fn background_check(app: &AppHandle, state: &Arc<AppState>, trigger: WatchdogTri
     }
 }
 
+fn spawn_resume_watchdog_check(app: &AppHandle, state: &Arc<AppState>, expected_gen: u64) {
+    let app_bg = app.clone();
+    let st_bg = state.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if !st_bg.is_snooze_generation_current(expected_gen) {
+            return;
+        }
+        sync_tray_menu(&app_bg, &st_bg);
+        background_check(
+            &app_bg,
+            &st_bg,
+            WatchdogTrigger::GlobalResume { expected_gen },
+        );
+        if st_bg.is_snooze_generation_current(expected_gen) {
+            emit_ui_state_changed_if_open(&app_bg);
+        }
+    });
+}
+
+fn finish_snooze_transition(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    secs: u64,
+    gen: u64,
+    until: Option<Instant>,
+    was_snoozed: bool,
+) -> u64 {
+    if let Some(deadline) = until {
+        close_alert_window(app, state);
+        let app_timer = app.clone();
+        let state_timer = state.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep_until(deadline.into()).await;
+            if !state_timer.consume_snooze_expiry(gen) {
+                return;
+            }
+            spawn_resume_watchdog_check(&app_timer, &state_timer, gen);
+        });
+    }
+    sync_tray_ui(app, state, None);
+    let _ = app.emit("latch://state-changed", ());
+    if secs == 0 && was_snoozed {
+        spawn_resume_watchdog_check(app, state, gen);
+    }
+    secs
+}
+
+fn apply_global_snooze(app: &AppHandle, state: &Arc<AppState>, minutes: u32) -> u64 {
+    let (secs, gen, until, was_snoozed) = state.set_snooze_with_meta(minutes);
+    finish_snooze_transition(app, state, secs, gen, until, was_snoozed)
+}
+
+fn toggle_global_snooze_15(app: &AppHandle, state: &Arc<AppState>) -> bool {
+    let (secs, gen, until, was_snoozed) = state.toggle_snooze_15_with_meta();
+    finish_snooze_transition(app, state, secs, gen, until, was_snoozed) > 0
+}
+
+/// Dispatches tray refresh + a generation-scoped resume check after `settings` and snooze
+/// generation have already been updated atomically under the `settings` lock.
+fn dispatch_guard_resume_check(app: &AppHandle, state: &Arc<AppState>, resume_gen: u64) {
+    sync_tray_ui(app, state, None);
+    let _ = app.emit("latch://state-changed", ());
+    spawn_resume_watchdog_check(app, state, resume_gen);
+}
+
 fn run_watchdog_check(
     app: &AppHandle,
     state: &Arc<AppState>,
@@ -1108,6 +1308,11 @@ fn run_watchdog_check(
     let is_registry_change = trigger == WatchdogTrigger::RegistryChange;
 
     let settings = state.settings.lock().unwrap().clone();
+    if let WatchdogTrigger::GlobalResume { expected_gen } = trigger {
+        if !state.is_snooze_generation_current(expected_gen) {
+            return Ok(WatchdogCheckResult::default());
+        }
+    }
     let snooze_secs = state.snooze_remaining_secs();
 
     if !manual_trigger && (!settings.watchdog_enabled || snooze_secs > 0) {
@@ -1162,6 +1367,11 @@ fn run_watchdog_check(
     let paused = state.paused_targets(&profile);
     let report = diff_profile(&profile)?;
     let current = state.settings.lock().unwrap().clone();
+    if let WatchdogTrigger::GlobalResume { expected_gen } = trigger {
+        if !state.is_snooze_generation_current(expected_gen) {
+            return Ok(WatchdogCheckResult::default());
+        }
+    }
     if current.active_profile_id.as_deref() != Some(&active_id) {
         return Err("已切换配置，请重新检查".into());
     }
@@ -1422,19 +1632,6 @@ fn run_watchdog_check(
 
     sync_tray_tooltip(app, state, Some(remaining_abnormal));
 
-    if !auto_restored.is_empty() {
-        let mut body = format!(
-            "已按「{}」改回 {} 项（{}）",
-            profile.name,
-            auto_restored.len(),
-            auto_restored.join("、")
-        );
-        if remaining_abnormal > 0 {
-            body.push_str(&format!("，仍有 {remaining_abnormal} 项与配置不同"));
-        }
-        send_system_toast(app, "已自动改回默认应用", &body);
-    }
-
     let latest = state.settings.lock().unwrap().clone();
     let popup_enabled = latest.popup_alert_enabled
         && latest.watchdog_enabled
@@ -1455,40 +1652,58 @@ fn run_watchdog_check(
     {
         close_alert_window(app, state);
     }
-    if !alert_items.is_empty() && popup_enabled && !main_focused {
-        show_or_update_alert_window(
-            app,
-            state,
-            PendingAlertPayload {
-                profile_id: active_id.clone(),
-                profile_name: profile.name.clone(),
-                is_preview: false,
-                items: alert_items,
-            },
-        );
-    } else {
-        if !ucpd_blocked.is_empty() {
-            send_system_toast(
-                app,
-                "请在 Windows 设置中确认默认应用",
-                &format!(
-                    "{} 无法自动改回，请打开 Latch 查看要选择的应用",
-                    ucpd_blocked.join("、")
-                ),
+
+    // Only emit desktop popups / Windows system toasts when the main window is NOT focused,
+    // avoiding duplicate notifications while the user is actively interacting with Latch.
+    if !main_focused {
+        if !auto_restored.is_empty() {
+            let mut body = format!(
+                "已按「{}」改回 {} 项（{}）",
+                profile.name,
+                auto_restored.len(),
+                auto_restored.join("、")
             );
+            if remaining_abnormal > 0 {
+                body.push_str(&format!("，仍有 {remaining_abnormal} 项与配置不同"));
+            }
+            send_system_toast(app, "已自动改回默认应用", &body);
         }
 
-        if !newly_drifted.is_empty() {
-            send_system_toast(
+        if !alert_items.is_empty() && popup_enabled {
+            show_or_update_alert_window(
                 app,
-                "默认应用与配置不同",
-                &format!(
-                    "有 {} 项默认应用与「{}」不同（{}），打开 Latch 选择要改回的格式",
-                    newly_drifted.len(),
-                    profile.name,
-                    newly_drifted.join("、")
-                ),
+                state,
+                PendingAlertPayload {
+                    profile_id: active_id.clone(),
+                    profile_name: profile.name.clone(),
+                    is_preview: false,
+                    items: alert_items,
+                },
             );
+        } else {
+            if !ucpd_blocked.is_empty() {
+                send_system_toast(
+                    app,
+                    "请在 Windows 设置中确认默认应用",
+                    &format!(
+                        "{} 无法自动改回，请打开 Latch 查看要选择的应用",
+                        ucpd_blocked.join("、")
+                    ),
+                );
+            }
+
+            if !newly_drifted.is_empty() {
+                send_system_toast(
+                    app,
+                    "默认应用与配置不同",
+                    &format!(
+                        "有 {} 项默认应用与「{}」不同（{}），打开 Latch 选择要改回的格式",
+                        newly_drifted.len(),
+                        profile.name,
+                        newly_drifted.join("、")
+                    ),
+                );
+            }
         }
     }
 
@@ -1509,7 +1724,9 @@ fn run_watchdog_check(
     }
 
     let should_emit = match trigger {
-        WatchdogTrigger::BootCheck | WatchdogTrigger::Resume => {
+        WatchdogTrigger::BootCheck
+        | WatchdogTrigger::Resume
+        | WatchdogTrigger::GlobalResume { .. } => {
             any_auto_written
                 || any_audit_written
                 || !newly_drifted.is_empty()
@@ -1642,6 +1859,9 @@ async fn apply_category_batch(
                 sync_result = prof.save_to_file(&path);
             }
         }
+        if report.snapshot_path.is_some() {
+            history::auto_prune_if_configured(&state);
+        }
         drop(write);
         state.append_audit(&app, "manual_apply", &label, report_summary(&report));
         if report.applied_count > 0 || report.failed_count > 0 {
@@ -1659,84 +1879,16 @@ async fn apply_category_batch(
 }
 
 #[tauri::command]
-async fn get_icons_batch(
+fn get_icons_batch(
+    app: AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
     specs: Vec<String>,
-) -> Result<HashMap<String, String>, String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut unique_specs: Vec<String> = Vec::new();
-        let mut seen = HashSet::new();
-        for spec in specs {
-            if spec.trim().is_empty() {
-                continue;
-            }
-            if seen.insert(spec.clone()) {
-                unique_specs.push(spec);
-            }
-        }
-
-        let mut result = HashMap::new();
-        let mut missing = Vec::new();
-        {
-            let cache = state.icon_cache.lock().unwrap();
-            for spec in unique_specs {
-                if let Some(cached) = cache.get(&spec) {
-                    if let Some(url) = cached {
-                        result.insert(spec, url.clone());
-                    }
-                } else {
-                    missing.push(spec);
-                }
-            }
-        }
-
-        if missing.is_empty() {
-            return result;
-        }
-
-        let extracted: Vec<(String, Option<String>)> = if missing.len() <= 2 {
-            missing
-                .into_iter()
-                .map(|spec| {
-                    let url = extract_icon_data_url(&spec);
-                    (spec, url)
-                })
-                .collect()
-        } else {
-            let worker_count = missing.len().min(4);
-            let chunk_size = (missing.len() + worker_count - 1) / worker_count;
-            let mut pairs = Vec::with_capacity(missing.len());
-            std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(worker_count);
-                for chunk in missing.chunks(chunk_size) {
-                    handles.push(scope.spawn(move || {
-                        chunk
-                            .iter()
-                            .map(|spec| (spec.clone(), extract_icon_data_url(spec)))
-                            .collect::<Vec<_>>()
-                    }));
-                }
-                for h in handles {
-                    if let Ok(part) = h.join() {
-                        pairs.extend(part);
-                    }
-                }
-            });
-            pairs
-        };
-
-        let mut cache = state.icon_cache.lock().unwrap();
-        for (spec, url_opt) in extracted {
-            if let Some(ref url) = url_opt {
-                result.insert(spec.clone(), url.clone());
-            }
-            cache.insert(spec, url_opt);
-        }
-        result
-    })
-    .await
-    .map_err(|e| format!("task join failed: {e}"))
+) -> HashMap<String, String> {
+    let (urls, evicted) = state.icons.register_specs(&specs);
+    if evicted {
+        let _ = app.emit("latch://icons-reset", ());
+    }
+    urls
 }
 
 #[tauri::command]
@@ -1775,6 +1927,7 @@ async fn apply_single(
                 created_at: utc_now_iso(),
                 reason: format!("切换 {norm} 默认打开方式前的自动备份"),
                 source_profile_name: "单项切换".into(),
+                pinned: false,
                 previous_states: BTreeMap::from([(norm.clone(), entry)]),
             };
             let path = snap.save_to_dir(&state.snapshots_dir())?;
@@ -1786,6 +1939,8 @@ async fn apply_single(
             if let Some(path) = snapshot_path.take() {
                 std::fs::remove_file(path).map_err(|e| format!("无法清理未用的还原点：{e}"))?;
             }
+        } else if snapshot_path.is_some() {
+            history::auto_prune_if_configured(&state);
         }
         let mut updated_active_profile = false;
         if matches!(
@@ -2189,6 +2344,32 @@ async fn apply_profile_by_id(
     .map_err(|e| format!("task join failed: {e}"))?
 }
 
+fn load_canonical_profile_optional(
+    profiles_dir: &Path,
+    profile_id: &str,
+) -> Result<Option<AssocProfile>, String> {
+    let safe = sanitize_id(profile_id);
+    if safe.is_empty() {
+        return Err("Invalid profile id".into());
+    }
+    let path = profiles_dir.join(format!("{safe}.json"));
+    let Some(profile) = storage::read_optional::<AssocProfile>(&path)? else {
+        return Ok(None);
+    };
+    if profile.id != profile_id {
+        return Err("规范配置文件的内部编号不匹配，请先在配置健康检查中核对".into());
+    }
+    Ok(Some(profile))
+}
+
+#[tauri::command]
+fn get_canonical_profile_by_id(
+    state: tauri::State<'_, Arc<AppState>>,
+    profile_id: String,
+) -> Result<Option<AssocProfile>, String> {
+    load_canonical_profile_optional(&state.profiles_dir(), &profile_id)
+}
+
 #[tauri::command]
 fn read_profile_preview(path: String) -> Result<AssocProfile, String> {
     AssocProfile::load_from_file(Path::new(&path))
@@ -2380,10 +2561,12 @@ fn update_app_settings(
     state: tauri::State<'_, Arc<AppState>>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
+    history::parse_retention_mode(&settings.snapshot_retention_mode)?;
     let mut guard = state.settings.lock().unwrap();
-    // Profile selection belongs to set_active_profile. A settings sheet may hold an older copy.
+    // Profile selection belongs to set_active_profile; update check timestamp is backend-owned.
     let cloned = AppSettings {
         active_profile_id: guard.active_profile_id.clone(),
+        last_update_check_at: guard.last_update_check_at.clone(),
         alert_dark: guard.alert_dark,
         alert_english: guard.alert_english,
         ..settings
@@ -2400,13 +2583,25 @@ fn update_app_settings(
         }
         return Err(e);
     }
+    let was_enabled = guard.watchdog_enabled;
+    // Bump snooze generation WHILE STILL HOLDING `settings` lock so no queued earlier timer
+    // check can observe `watchdog_enabled == true` with its stale generation.
+    let resume_gen = if !was_enabled && cloned.watchdog_enabled {
+        Some(state.force_end_snooze_generation())
+    } else {
+        None
+    };
     *guard = cloned.clone();
     drop(guard);
     if !cloned.watchdog_enabled || !cloned.popup_alert_enabled {
         close_alert_window(&app, &state);
     }
-    sync_tray_ui(&app, &state, None);
-    let _ = app.emit("latch://state-changed", ());
+    if let Some(gen) = resume_gen {
+        dispatch_guard_resume_check(&app, &state, gen);
+    } else {
+        sync_tray_ui(&app, &state, None);
+        let _ = app.emit("latch://state-changed", ());
+    }
     Ok(cloned)
 }
 
@@ -2416,13 +2611,7 @@ fn snooze_watchdog(
     state: tauri::State<'_, Arc<AppState>>,
     minutes: u32,
 ) -> u64 {
-    let secs = state.set_snooze_minutes(minutes);
-    if secs > 0 {
-        close_alert_window(&app, &state);
-    }
-    sync_tray_ui(&app, &state, None);
-    let _ = app.emit("latch://state-changed", ());
-    secs
+    apply_global_snooze(&app, &state, minutes)
 }
 
 #[tauri::command]
@@ -2655,6 +2844,7 @@ async fn trigger_watchdog_check_now(
 }
 
 pub fn run() {
+    updater::handle_post_update_startup();
     let start_minimized = std::env::args().any(|a| a == "--minimized");
     let default_dir = default_data_dir();
     let exe_dir = std::env::current_exe()
@@ -2691,6 +2881,7 @@ pub fn run() {
         ..AppState::default()
     });
 
+    let state_for_icons = shared_state.clone();
     let state_for_setup = shared_state.clone();
     let state_for_win = shared_state.clone();
     let state_for_run = shared_state.clone();
@@ -2707,6 +2898,9 @@ pub fn run() {
     }
 
     let app = tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol("latch-icon", move |_ctx, req, responder| {
+            icons::handle_icon_protocol(state_for_icons.clone(), req, responder);
+        })
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             let minimized = args.iter().any(|a| a == "--minimized");
             if !minimized {
@@ -2741,6 +2935,7 @@ pub fn run() {
             diff_profile_by_id,
             pauses::set_target_paused,
             apply_profile_by_id,
+            get_canonical_profile_by_id,
             read_profile_preview,
             merge_profile_rules,
             import_profile_file,
@@ -2749,12 +2944,29 @@ pub fn run() {
             scan_stale_open_with_entries,
             clean_stale_open_with_entries,
             history::list_all_snapshots,
+            history::get_snapshot_storage_stats,
+            history::toggle_snapshot_pinned,
+            history::delete_snapshot_backup,
+            history::delete_cleanup_backup,
+            history::prune_old_snapshots,
             history::snapshot_entries,
             history::preview_snapshot_file,
             history::rollback_snapshot_file,
             history::list_cleanup_history,
             history::preview_cleanup_backup,
             history::undo_cleanup_backup,
+            health::scan_config_health,
+            health::quarantine_health_file,
+            health::restore_canonical_profile_name,
+            health::clear_dangling_active_profile,
+            health::list_missing_rules_for_profile,
+            health::repair_missing_profile_rules,
+            health::relocate_portable_app,
+            health::open_data_dir,
+            updater::check_for_updates,
+            updater::get_update_status,
+            updater::cancel_update_download,
+            updater::download_and_install_update,
             list_custom_portable_apps,
             register_custom_portable_app,
             unregister_custom_portable_app,
@@ -2864,15 +3076,20 @@ pub fn run() {
                             send_system_toast(app, "无法保存后台保护设置", &e);
                             return;
                         }
+                        let resume_gen = if enabled {
+                            Some(state_menu.force_end_snooze_generation())
+                        } else {
+                            None
+                        };
                         *s = next;
                         drop(s);
-                        if !enabled {
+                        if let Some(gen) = resume_gen {
+                            dispatch_guard_resume_check(app, &state_menu, gen);
+                        } else {
                             close_alert_window(app, &state_menu);
+                            sync_tray_ui(app, &state_menu, None);
+                            let _ = app.emit("latch://state-changed", ());
                         }
-                        if enabled {
-                            state_menu.set_snooze_minutes(0);
-                        }
-                        sync_tray_ui(app, &state_menu, None);
                         send_system_toast(
                             app,
                             if enabled { "后台保护已开启" } else { "后台保护已关闭" },
@@ -2882,25 +3099,17 @@ pub fn run() {
                                 "不再自动记录差异、提醒或改回默认应用"
                             },
                         );
-                        let _ = app.emit("latch://state-changed", ());
                     }
                     "snooze_15" => {
-                        let was_snoozed = state_menu.snooze_remaining_secs() > 0;
-                        if was_snoozed {
-                            state_menu.set_snooze_minutes(0);
-                            sync_tray_ui(app, &state_menu, None);
-                            send_system_toast(app, "已结束临时暂停", "后台保护按当前设置运行");
-                        } else {
-                            state_menu.set_snooze_minutes(15);
-                            close_alert_window(app, &state_menu);
-                            sync_tray_ui(app, &state_menu, None);
+                        if toggle_global_snooze_15(app, &state_menu) {
                             send_system_toast(
                                 app,
                                 "已暂停后台保护 15 分钟",
                                 "暂停期间不会自动记录差异、提醒或改回默认应用",
                             );
+                        } else {
+                            send_system_toast(app, "已结束临时暂停", "后台保护按当前设置运行");
                         }
-                        let _ = app.emit("latch://state-changed", ());
                     }
                     "quit" => {
                         state_menu.explicit_quit.store(true, Ordering::SeqCst);
@@ -2981,6 +3190,7 @@ pub fn run() {
                             .store(true, Ordering::SeqCst);
                     }
                     WindowEvent::Focused(true) => {
+                        memory::resume_main_webview(window.app_handle(), &state_for_win);
                         if state_for_win
                             .window_was_unfocused
                             .swap(false, Ordering::SeqCst)
@@ -2988,10 +3198,19 @@ pub fn run() {
                             let _ = window.app_handle().emit("latch://window-focused", ());
                         }
                     }
+                    WindowEvent::Resized(_) => {
+                        if window.is_minimized().unwrap_or(false) {
+                            memory::schedule_minimize_suspend(window.app_handle(), &state_for_win);
+                        } else {
+                            memory::resume_main_webview(window.app_handle(), &state_for_win);
+                        }
+                    }
                     WindowEvent::Destroyed => {
                         state_for_win
                             .window_was_unfocused
                             .store(false, Ordering::SeqCst);
+                        state_for_win.suspend.reset_on_destroy();
+                        state_for_win.icons.clear_png_cache();
                     }
                     WindowEvent::CloseRequested { .. } => {
                         // Only a user closing the main window should honor the quit-on-close
@@ -3105,6 +3324,10 @@ mod tests {
         let legacy = r#"{"active_profile_id":null,"close_to_tray":true,"watchdog_enabled":true,"autostart_enabled":false}"#;
         let parsed: AppSettings = serde_json::from_str(legacy).expect("parse legacy settings");
         assert!(parsed.popup_alert_enabled);
+        assert!(!parsed.auto_check_updates);
+        assert_eq!(parsed.snapshot_retention_mode, "unlimited");
+        assert!(parsed.skipped_update_version.is_none());
+        assert!(parsed.last_update_check_at.is_none());
     }
 
     #[test]
@@ -3200,5 +3423,102 @@ mod tests {
         assert!(validate_release_url("https://evil.example/latch/releases").is_err());
         assert!(validate_release_url("javascript:alert(1)").is_err());
         assert!(validate_release_url("https://github.com/DrFanghaiz/latch/releases/latest \"foo\"").is_err());
+    }
+
+    #[test]
+    fn test_global_snooze_generation_and_expiry_consumption() {
+        let state = AppState::default();
+        let (secs1, gen1, until1, was1) = state.set_snooze_with_meta(15);
+        assert_eq!(secs1, 900);
+        assert!(until1.is_some());
+        assert!(!was1);
+        assert!(state.snooze_remaining_secs() > 0);
+
+        // Superseding with a new snooze invalidates the earlier timer generation.
+        let (_, gen2, _, was2) = state.set_snooze_with_meta(15);
+        assert!(was2);
+        assert_ne!(gen1, gen2);
+        assert!(!state.consume_snooze_expiry(gen1));
+
+        // Simulating a tray hover right at deadline: clearing `until` must NOT swallow expiry consumption.
+        state.snoozed_until.lock().unwrap().until = Some(Instant::now() - Duration::from_secs(1));
+        assert_eq!(state.snooze_remaining_secs(), 0);
+        assert!(state.consume_snooze_expiry(gen2));
+        // Second consumption is a no-op.
+        assert!(!state.consume_snooze_expiry(gen2));
+
+        // Manual resume cancels pending expiry and reports `was_snoozed == true`.
+        let (_, gen3, _, _) = state.set_snooze_with_meta(15);
+        assert!(state.is_snooze_generation_current(gen3));
+        let (secs_end, gen4, until_end, was_end) = state.set_snooze_with_meta(0);
+        assert_eq!(secs_end, 0);
+        assert!(until_end.is_none());
+        assert!(was_end);
+        assert!(!state.consume_snooze_expiry(gen3));
+        assert!(!state.is_snooze_generation_current(gen3));
+        assert!(state.is_snooze_generation_current(gen4));
+
+        // Redundant manual resume (already ended or timer already expired) must NOT advance
+        // generation, so an in-flight resume check for `gen4` is never cancelled.
+        let (_, gen4_repeat, _, was_repeat) = state.set_snooze_with_meta(0);
+        assert!(!was_repeat);
+        assert_eq!(gen4_repeat, gen4);
+        assert!(state.is_snooze_generation_current(gen4));
+
+        // Re-enabling guard forces a new generation even when not snoozed.
+        let gen5 = state.force_end_snooze_generation();
+        assert_ne!(gen5, gen4);
+        assert!(!state.is_snooze_generation_current(gen4));
+        assert!(state.is_snooze_generation_current(gen5));
+    }
+
+    #[test]
+    fn test_autostart_matches_exe_path_accurately() {
+        let exe = Path::new(r"C:\Apps\Latch\latch.exe");
+        assert!(autostart_matches_exe(
+            r#""C:\Apps\Latch\latch.exe" --minimized"#,
+            exe
+        ));
+        assert!(autostart_matches_exe(
+            r#""c:\apps\latch\LATCH.EXE" --minimized"#,
+            exe
+        ));
+        assert!(!autostart_matches_exe(
+            r#""D:\OldFolder\latch.exe" --minimized"#,
+            exe
+        ));
+        assert!(!autostart_matches_exe("", exe));
+        assert!(!autostart_matches_exe("not-a-valid-exe", exe));
+    }
+
+    #[test]
+    fn test_load_canonical_profile_optional_ignores_conflict_copies() {
+        let dir = std::env::temp_dir().join(format!(
+            "latch-canonical-test-{}-{}",
+            std::process::id(),
+            utc_now_compact()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Only a conflict copy exists (no canonical `work.json`) -> MUST return Ok(None)
+        let mut work = AssocProfile::new("work", "Daily Work");
+        work.save_to_file(&dir.join("work-DESKTOP-PC2.json")).unwrap();
+        assert!(load_canonical_profile_optional(&dir, "work").unwrap().is_none());
+
+        // Canonical `work.json` exists with matching ID -> returns Ok(Some)
+        work.save_to_file(&dir.join("work.json")).unwrap();
+        let loaded = load_canonical_profile_optional(&dir, "work").unwrap().unwrap();
+        assert_eq!(loaded.id, "work");
+
+        // Canonical filename containing a mismatched ID -> returns Err
+        let mut other = AssocProfile::new("other", "Other");
+        other.save_to_file(&dir.join("work.json")).unwrap();
+        assert!(load_canonical_profile_optional(&dir, "work").is_err());
+
+        // Corrupted canonical file -> returns Err
+        std::fs::write(dir.join("work.json"), b"{bad").unwrap();
+        assert!(load_canonical_profile_optional(&dir, "work").is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

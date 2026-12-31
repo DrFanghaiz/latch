@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   FileUp,
   ClipboardCheck,
@@ -12,6 +12,7 @@ import {
 import { api, isTauriRuntime } from "./api";
 import { useI18n } from "./i18n";
 import { applyIssueSummary } from "./utils/applyFeedback";
+import { localizeUpdateError } from "./utils/updateError";
 import {
   allRecommendedTargets,
   buildPresetProfile,
@@ -30,23 +31,64 @@ import {
   type DiffItem,
   type DiffReport,
   type GuardMode,
+  type ProfileMissingAppsIssue,
+  type SnapshotRetentionMode,
+  type SyncConflictIssue,
   type SystemEnv,
+  type UpdateCheckInfo,
+  type UpdateProgressEvent,
+  type UpdateTaskStatus,
 } from "./types";
 import { Button, Modal, SegmentedControl, Switch, Toaster, toast } from "./components/ui";
 import { ProfilePopover } from "./components/ProfilePopover";
 import { InterceptionStage } from "./components/InterceptionStage";
-import { DefaultCheckModal } from "./components/DefaultCheckModal";
 import { LatchLedger, filterAssociations, type LatchFilter } from "./components/LatchLedger";
-import { LatchInspector } from "./components/LatchInspector";
-import { AppActionsSheet, type AppGroupRef } from "./components/AppActionsSheet";
-import { ApplyPreviewModal } from "./components/ApplyPreviewModal";
-import { MissingAppsModal } from "./components/MissingAppsModal";
-import { ImportMergeModal } from "./components/ImportMergeModal";
-import { CleanupSheet } from "./components/CleanupSheet";
-import { CategoryBatchSheet } from "./components/CategoryBatchSheet";
-import { RecordsSheet } from "./components/RecordsSheet";
-import { PortableSheet } from "./components/PortableSheet";
-import { SettingsSheet } from "./components/SettingsSheet";
+import type { AppGroupRef } from "./components/AppActionsSheet";
+
+const LatchInspector = lazy(() =>
+  import("./components/LatchInspector").then((m) => ({ default: m.LatchInspector }))
+);
+const AppActionsSheet = lazy(() =>
+  import("./components/AppActionsSheet").then((m) => ({ default: m.AppActionsSheet }))
+);
+const ImportMergeModal = lazy(() =>
+  import("./components/ImportMergeModal").then((m) => ({ default: m.ImportMergeModal }))
+);
+const CleanupSheet = lazy(() =>
+  import("./components/CleanupSheet").then((m) => ({ default: m.CleanupSheet }))
+);
+const ApplyPreviewModal = lazy(() =>
+  import("./components/ApplyPreviewModal").then((m) => ({ default: m.ApplyPreviewModal }))
+);
+const DefaultCheckModal = lazy(() =>
+  import("./components/DefaultCheckModal").then((m) => ({ default: m.DefaultCheckModal }))
+);
+const MissingAppsModal = lazy(() =>
+  import("./components/MissingAppsModal").then((m) => ({ default: m.MissingAppsModal }))
+);
+const CategoryBatchSheet = lazy(() =>
+  import("./components/CategoryBatchSheet").then((m) => ({ default: m.CategoryBatchSheet }))
+);
+const RecordsSheet = lazy(() =>
+  import("./components/RecordsSheet").then((m) => ({ default: m.RecordsSheet }))
+);
+const PortableSheet = lazy(() =>
+  import("./components/PortableSheet").then((m) => ({ default: m.PortableSheet }))
+);
+const SettingsSheet = lazy(() =>
+  import("./components/SettingsSheet").then((m) => ({ default: m.SettingsSheet }))
+);
+const HealthSheet = lazy(() =>
+  import("./components/HealthSheet").then((m) => ({ default: m.HealthSheet }))
+);
+
+function useEverOpened(active: boolean): boolean {
+  const [mounted, setMounted] = useState(active);
+  useEffect(() => {
+    if (active && !mounted) setMounted(true);
+  }, [active, mounted]);
+  return mounted;
+}
 
 export type ThemeMode = "system" | "light" | "dark";
 const THEME_STORAGE_KEY = "latch-theme-mode";
@@ -62,7 +104,7 @@ function readStoredTheme(): ThemeMode {
 }
 
 export default function App() {
-  const { tr, categoryLabel, localeMode } = useI18n();
+  const { tr, categoryLabel, localeMode, isEn } = useI18n();
   const [themeMode, setThemeMode] = useState<ThemeMode>(readStoredTheme);
   const [env, setEnv] = useState<SystemEnv | null>(null);
   const [settings, setSettings] = useState<AppSettings>({
@@ -71,7 +113,25 @@ export default function App() {
     watchdog_enabled: true,
     autostart_enabled: false,
     popup_alert_enabled: true,
+    auto_check_updates: false,
+    skipped_update_version: null,
+    last_update_check_at: null,
+    snapshot_retention_mode: "unlimited",
   });
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckInfo | null>(null);
+  const availableUpdateRef = useRef<UpdateCheckInfo | null>(null);
+  availableUpdateRef.current = availableUpdate;
+  const [updateTask, setUpdateTask] = useState<UpdateTaskStatus | null>(null);
+  const updateTaskRef = useRef<UpdateTaskStatus | null>(null);
+  updateTaskRef.current = updateTask;
+  const lastUpdateProgressRef = useRef<UpdateProgressEvent | null>(null);
+  const installAttemptRef = useRef(0);
+  const iconResetGenRef = useRef(0);
+  const bootAutoCheckRanRef = useRef(false);
+  const settingsRef = useRef<AppSettings>(settings);
+  settingsRef.current = settings;
+  const importSeqRef = useRef(0);
+  const healthFixSeqRef = useRef(0);
   const [snoozeSecs, setSnoozeSecs] = useState(0);
   const [stateVersion, setStateVersion] = useState(0);
 
@@ -98,6 +158,10 @@ export default function App() {
   const [checkSaving, setCheckSaving] = useState(false);
   const [undoLatest, setUndoLatest] = useState(false);
   const [missingWizardOpen, setMissingWizardOpen] = useState(false);
+  const [healthMissingTarget, setHealthMissingTarget] = useState<{
+    profile: AssocProfile;
+    items: DiffItem[];
+  } | null>(null);
   const [restoringAll, setRestoringAll] = useState(false);
   const [restoringOne, setRestoringOne] = useState<string | null>(null);
 
@@ -112,10 +176,13 @@ export default function App() {
   const [portablePrefillExe, setPortablePrefillExe] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [healthOpen, setHealthOpen] = useState(false);
 
   // Import & merge preview modal
   const [importPreviewPath, setImportPreviewPath] = useState<string | null>(null);
   const [importPreviewProfile, setImportPreviewProfile] = useState<AssocProfile | null>(null);
+  const [importTargetProfile, setImportTargetProfile] = useState<AssocProfile | null>(null);
+  const [importConflictFile, setImportConflictFile] = useState<string | null>(null);
   const [importBusy, setImportBusy] = useState(false);
 
   // Profile modals (Capture, Built-in Preset Preview, Rename, Delete)
@@ -219,12 +286,18 @@ export default function App() {
         )
       );
       if (missingSpecs.length > 0) {
+        const iconGen = iconResetGenRef.current;
         api
           .getIconsBatch(missingSpecs)
           .then((map) => {
-            if (Object.keys(map).length === 0) return;
+            if (iconGen !== iconResetGenRef.current) return;
             setIcons((prev) => {
               const next = { ...prev, ...map };
+              // Mark any omitted specs (e.g. beyond registry cap) as empty so subsequent scans
+              // do not repeatedly re-request them and trigger eviction churn.
+              for (const spec of missingSpecs) {
+                if (!(spec in next)) next[spec] = "";
+              }
               iconsRef.current = next;
               return next;
             });
@@ -240,6 +313,8 @@ export default function App() {
       if (!scanPending.current) setLoadingAssoc(false);
     }
   }, [tr]);
+  const scanWorkspaceRef = useRef(scanWorkspace);
+  scanWorkspaceRef.current = scanWorkspace;
 
   const loadProfilesAndDiff = useCallback((scan = false) => {
     if (scan) scanPending.current = true;
@@ -271,8 +346,11 @@ export default function App() {
             setActiveDiff(null);
             setApplyPreview(null);
             setMissingWizardOpen(false);
+            setHealthMissingTarget(null);
             setImportPreviewPath(null);
             setImportPreviewProfile(null);
+            importSeqRef.current += 1;
+            healthFixSeqRef.current += 1;
             setBatchOpen(false);
             setSelectedApp(null);
             setRenameOpen(false);
@@ -282,6 +360,16 @@ export default function App() {
           }
           setSettings(curSettings);
           setSnoozeSecs(snooze);
+          if (!bootAutoCheckRanRef.current) {
+            bootAutoCheckRanRef.current = true;
+            if (curSettings.auto_check_updates) {
+              api.checkForUpdates(true).then((info) => {
+                if (info?.has_update && info.latest_version !== curSettings.skipped_update_version) {
+                  setAvailableUpdate(info);
+                }
+              }).catch(() => {});
+            }
+          }
           const profile = profs.find((p) => p.id === id);
           if (id && !profile) throw new Error(tr("找不到已启用的配置", "Active profile not found"));
           if (comparison && "Err" in comparison) throw new Error(comparison.Err);
@@ -301,6 +389,9 @@ export default function App() {
           setProfileLoadFailed(true);
           setApplyPreview(null);
           setMissingWizardOpen(false);
+          setHealthMissingTarget(null);
+          importSeqRef.current += 1;
+          healthFixSeqRef.current += 1;
           toast.error(tr(`无法加载配置，${err}`, `Could not load profiles. ${err}`));
         }
       } while (profilePendingRef.current);
@@ -324,6 +415,190 @@ export default function App() {
     void loadProfilesAndDiff(true);
   }, [includeAllUser, loadProfilesAndDiff]);
 
+  // Main-window update progress listener + live task hydration (persists even if SettingsSheet closes).
+  // Register the event listener BEFORE querying `getUpdateStatus` so no terminal event is missed
+  // in the gap between hydration and subscription.
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    let unlistenIcons: (() => void) | null = null;
+
+    (async () => {
+      const fn = await api.onUpdateProgress((ev) => {
+        if (disposed) return;
+        if (!lastUpdateProgressRef.current || ev.task_id >= lastUpdateProgressRef.current.task_id) {
+          lastUpdateProgressRef.current = ev;
+        }
+        const active = ev.stage === "downloading" || ev.stage === "verifying" || ev.stage === "installing";
+        setUpdateTask((prev) => {
+          if (prev && prev.task_id > ev.task_id) return prev;
+          return {
+            task_id: ev.task_id,
+            active,
+            latest_version: ev.latest_version || prev?.latest_version || availableUpdateRef.current?.latest_version || null,
+            progress: ev,
+          };
+        });
+      });
+      if (disposed) {
+        fn();
+        return;
+      }
+      unlisten = fn;
+
+      const status = await api.getUpdateStatus().catch(() => null);
+      if (!disposed && status) {
+        setUpdateTask((prev) => {
+          if (!prev || status.task_id > prev.task_id) return status;
+          if (status.task_id === prev.task_id && !prev.latest_version && status.latest_version) {
+            return { ...prev, latest_version: status.latest_version };
+          }
+          return prev;
+        });
+      }
+    })().catch(() => {});
+
+    api.onIconsReset(() => {
+      if (disposed) return;
+      iconResetGenRef.current += 1;
+      iconsRef.current = {};
+      setIcons({});
+      void scanWorkspaceRef.current(includeAllUserRef.current);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlistenIcons = fn;
+    });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+      unlistenIcons?.();
+    };
+  }, []);
+
+  const handleStartUpdateInstall = useCallback(async (expectedVersion: string) => {
+    if (updateTaskRef.current?.active) return;
+    const attemptId = ++installAttemptRef.current;
+    const startTaskId = updateTaskRef.current?.task_id ?? 0;
+    setUpdateTask((prev) => {
+      if (prev?.active) return prev;
+      return {
+        task_id: prev?.task_id ?? 0,
+        active: true,
+        latest_version: expectedVersion,
+        progress: {
+          task_id: prev?.task_id ?? 0,
+          latest_version: expectedVersion,
+          stage: "downloading",
+          downloaded: 0,
+          total: availableUpdate?.asset?.size ?? 0,
+          percent: 0,
+          error_code: null,
+          message: null,
+        },
+      };
+    });
+    try {
+      await api.downloadAndInstallUpdate(expectedVersion);
+    } catch (err) {
+      if (attemptId !== installAttemptRef.current) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      let cancelled = msg.includes("已取消");
+      const busyConflict = msg.includes("已有更新正在下载");
+      const latestEv = lastUpdateProgressRef.current;
+      let evCode =
+        latestEv &&
+        latestEv.task_id > startTaskId &&
+        latestEv.latest_version === expectedVersion &&
+        (latestEv.stage === "error" || latestEv.stage === "cancelled")
+          ? latestEv.error_code
+          : null;
+      let fetchedTerminalStatus: UpdateTaskStatus | null = null;
+      if (!cancelled && !busyConflict && !evCode) {
+        const status = await api.getUpdateStatus().catch(() => null);
+        if (attemptId !== installAttemptRef.current) return;
+        if (
+          status &&
+          status.task_id > startTaskId &&
+          status.latest_version === expectedVersion &&
+          !status.active &&
+          (status.progress.stage === "error" || status.progress.stage === "cancelled")
+        ) {
+          fetchedTerminalStatus = status;
+          if (status.progress.stage === "cancelled") {
+            cancelled = true;
+          }
+          evCode = status.progress.error_code;
+        }
+      }
+      const errorCode = cancelled
+        ? "cancelled"
+        : evCode ?? (msg.includes("浏览器预览模式") ? "browser_preview" : null);
+      setUpdateTask((prev) => {
+        // Never overwrite an active task on a busy conflict.
+        if (busyConflict && prev?.active) return prev;
+        // If we fetched a verified backend terminal status for this attempt's task,
+        // adopt it when `prev` is absent, older, or still showing an active stage for
+        // the exact same task_id — while never clobbering a strictly newer task_id.
+        if (fetchedTerminalStatus) {
+          if (prev && prev.task_id > fetchedTerminalStatus.task_id) return prev;
+          if (
+            prev &&
+            prev.task_id === fetchedTerminalStatus.task_id &&
+            !prev.active &&
+            (prev.progress.stage === "error" || prev.progress.stage === "cancelled")
+          ) {
+            return prev;
+          }
+          return fetchedTerminalStatus;
+        }
+        // Otherwise never overwrite an active task (same-version or different-version) or any newer task.
+        if (prev && prev.task_id > startTaskId && (prev.active || prev.latest_version !== expectedVersion)) {
+          return prev;
+        }
+        // If backend already emitted the terminal event for this exact task, keep it intact.
+        if (
+          prev &&
+          prev.task_id > startTaskId &&
+          !prev.active &&
+          prev.latest_version === expectedVersion &&
+          (prev.progress.stage === "error" || prev.progress.stage === "cancelled")
+        ) {
+          return prev;
+        }
+        const taskId = prev?.task_id ?? startTaskId;
+        const code = cancelled ? "cancelled" : prev?.progress.error_code ?? errorCode;
+        return {
+          task_id: taskId,
+          active: false,
+          latest_version: expectedVersion,
+          progress: {
+            task_id: taskId,
+            latest_version: expectedVersion,
+            stage: cancelled ? "cancelled" : "error",
+            downloaded: 0,
+            total: availableUpdate?.asset?.size ?? 0,
+            percent: 0,
+            error_code: code,
+            message: msg,
+          },
+        };
+      });
+      if (!cancelled) {
+        const friendly = localizeUpdateError(errorCode, msg, tr);
+        toast.error(tr(`更新失败：${friendly}`, `Update failed: ${friendly}`));
+      }
+    }
+  }, [availableUpdate?.asset?.size, tr]);
+
+  const handleCancelUpdateInstall = useCallback(async () => {
+    try {
+      await api.cancelUpdateDownload();
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     let disposed = false;
     let unlistenState: (() => void) | null = null;
@@ -336,6 +611,14 @@ export default function App() {
       if (now - lastFocusSyncAt < 250) return;
       lastFocusSyncAt = now;
       syncFromSystem();
+      const cur = settingsRef.current;
+      if (cur.auto_check_updates) {
+        api.checkForUpdates(true).then((info) => {
+          if (info?.has_update && info.latest_version !== cur.skipped_update_version) {
+            setAvailableUpdate(info);
+          }
+        }).catch(() => {});
+      }
     };
 
     api.onBackendStateChanged(syncFromSystem).then((fn) => {
@@ -475,6 +758,14 @@ export default function App() {
       .sort((a, b) => order[a.status] - order[b.status] || a.target.localeCompare(b.target));
   }, [activeDiff]);
 
+  const assocByTarget = useMemo(() => {
+    const m = new Map<string, AssocSummary>();
+    for (const a of associations) {
+      m.set(a.target, a);
+    }
+    return m;
+  }, [associations]);
+
   const filteredAssociations = useMemo(
     () => filterAssociations(associations, diffMap, selectedCat, activeDiff ? latchFilter : "all", search),
     [associations, diffMap, selectedCat, activeDiff, latchFilter, search]
@@ -482,9 +773,25 @@ export default function App() {
   const hasScope = Boolean(search.trim() || selectedCat !== "all" || (activeDiff && latchFilter !== "all"));
   const scopedAbnormal = useMemo(() => {
     if (!hasScope) return abnormalItems;
-    const visible = new Set(filteredAssociations.map((a) => a.target));
-    return abnormalItems.filter((item) => visible.has(item.target));
-  }, [abnormalItems, filteredAssociations, hasScope]);
+    const effectiveLatch = activeDiff ? latchFilter : "all";
+    if (effectiveLatch === "free") return [];
+    const q = search.trim().toLowerCase();
+    return abnormalItems.filter((item) => {
+      if (selectedCat !== "all" && item.category !== selectedCat) return false;
+      if (!q) return true;
+      const assoc = assocByTarget.get(item.target);
+      return (
+        item.target.toLowerCase().includes(q) ||
+        item.expected_display_name.toLowerCase().includes(q) ||
+        item.expected_prog_id.toLowerCase().includes(q) ||
+        Boolean(item.actual_display_name?.toLowerCase().includes(q)) ||
+        Boolean(item.actual_prog_id?.toLowerCase().includes(q)) ||
+        Boolean(assoc?.display_name?.toLowerCase().includes(q)) ||
+        Boolean(assoc?.effective_prog_id?.toLowerCase().includes(q)) ||
+        Boolean(assoc?.executable?.toLowerCase().includes(q))
+      );
+    });
+  }, [abnormalItems, assocByTarget, hasScope, activeDiff, latchFilter, selectedCat, search]);
   const previewItems = useMemo(() => scopedAbnormal.filter((item) =>
     applyPreview?.targets.includes(item.target)), [scopedAbnormal, applyPreview]);
   const missingItems = useMemo(
@@ -687,13 +994,14 @@ export default function App() {
   const handleSavePreset = async (activateImmediately: boolean) => {
     setPresetBusy(true);
     try {
-      const baseName = PRESET_TEMPLATES[presetKey].name;
+      const tpl = PRESET_TEMPLATES[presetKey];
+      const baseName = isEn ? tpl.nameEn : tpl.name;
       let name = baseName;
       for (let i = 2; profiles.some((p) => p.name === name); i++) {
         name = `${baseName} (${i})`;
       }
       const saved = await api.saveProfile(
-        buildPresetProfile(chosenPresetGroups, presetKey, name)
+        buildPresetProfile(chosenPresetGroups, presetKey, name, isEn)
       );
       if (activateImmediately) {
         await api.setActiveProfile(saved.id);
@@ -733,30 +1041,100 @@ export default function App() {
     }
   };
 
+  const handleImportPath = async (path: string, conflictIssue?: SyncConflictIssue) => {
+    const seq = ++importSeqRef.current;
+    try {
+      const preview = await api.readProfilePreview(path);
+      if (seq !== importSeqRef.current) return;
+      let conflictTarget: AssocProfile | null = null;
+      if (conflictIssue) {
+        if (preview.id !== conflictIssue.profile_id) {
+          toast.warning(
+            tr(
+              "该冲突副本的内容已变化，请重新执行配置健康检查",
+              "This conflict copy changed on disk. Re-run Config Health Check."
+            )
+          );
+          return;
+        }
+        conflictTarget = await api.getCanonicalProfileById(conflictIssue.profile_id);
+        if (seq !== importSeqRef.current) return;
+        if (!conflictTarget) {
+          toast.warning(
+            tr(
+              "原规范配置文件已不存在，无法合并；可重新检查并使用「恢复文件名」，或另存为新配置",
+              "Canonical profile file is gone. Re-run Config Health to restore its filename, or save as a new profile."
+            )
+          );
+        }
+      }
+      setImportTargetProfile(conflictTarget);
+      setImportConflictFile(conflictIssue ? conflictIssue.file_name : null);
+      setImportPreviewPath(path);
+      setImportPreviewProfile(preview);
+    } catch (err) {
+      if (seq !== importSeqRef.current) return;
+      toast.error(tr(`读取配置失败：${String(err)}`, `Failed to read profile: ${String(err)}`));
+    }
+  };
+
   const handleImportJson = async () => {
     const path = isTauriRuntime()
       ? await api.pickFile(tr("导入配置 JSON", "Import Profile JSON"), ["json"])
       : "mock-import.json";
     if (!path) return;
+    await handleImportPath(path);
+  };
+
+  const handleFixHealthMissingProfile = async (issue: ProfileMissingAppsIssue) => {
+    const seq = ++healthFixSeqRef.current;
     try {
-      const preview = await api.readProfilePreview(path);
-      setImportPreviewPath(path);
-      setImportPreviewProfile(preview);
+      const fresh = await api.listProfiles();
+      if (seq !== healthFixSeqRef.current) return;
+      setProfiles(fresh);
+      const targetProfile = fresh.find((p) => p.id === issue.profile_id);
+      if (!targetProfile) {
+        toast.warning(tr("找不到对应配置，请先刷新", "Profile not found. Refresh and retry."));
+        return;
+      }
+      const missing = await api.listMissingRulesForProfile(targetProfile.id);
+      if (seq !== healthFixSeqRef.current) return;
+      if (missing.length === 0) {
+        toast.success(tr("该配置的缺失软件已全部处理", "All missing apps in this profile are resolved"));
+        return;
+      }
+      setHealthMissingTarget({ profile: targetProfile, items: missing });
     } catch (err) {
-      toast.error(tr(`读取配置失败：${String(err)}`, `Failed to read profile: ${String(err)}`));
+      if (seq !== healthFixSeqRef.current) return;
+      toast.error(tr(`无法核对该配置，${err}`, `Could not check profile. ${err}`));
     }
   };
 
+  const effectiveMergeTarget = useMemo(() => {
+    if (importConflictFile) {
+      return importTargetProfile;
+    }
+    return activeProfile;
+  }, [importConflictFile, importTargetProfile, activeProfile]);
+
+  const clearImportModal = useCallback(() => {
+    setImportPreviewPath(null);
+    setImportPreviewProfile(null);
+    setImportTargetProfile(null);
+    setImportConflictFile(null);
+  }, []);
+
   const handleConfirmMergeImport = async (selectedRules: Record<string, AssociationRule>) => {
-    if (!activeProfile) return;
+    const target = effectiveMergeTarget;
+    if (!target) return;
+    const wasConflict = Boolean(importConflictFile);
     setImportBusy(true);
     try {
-      await api.mergeProfileRules(activeProfile.id, selectedRules);
-      setImportPreviewPath(null);
-      setImportPreviewProfile(null);
+      await api.mergeProfileRules(target.id, selectedRules);
+      clearImportModal();
       const diff = await loadProfilesAndDiff();
       const count = Object.keys(selectedRules).length;
-      if (diff && activeIdRef.current === activeProfile.id && diff.missing_target_count > 0) {
+      if (diff && activeIdRef.current === target.id && diff.missing_target_count > 0) {
         toast.warning(
           tr(
             `已合并 ${count} 条规则。当前配置有 ${diff.missing_target_count} 项找不到指定应用。`,
@@ -765,11 +1143,18 @@ export default function App() {
         );
         setMissingScope(null);
         setMissingWizardOpen(true);
+      } else if (wasConflict) {
+        toast.success(
+          tr(
+            `已将 ${count} 项规则合并至「${target.name}」，可回到「配置健康检查」隔离旧冲突副本`,
+            `Merged ${count} rules into "${target.name}". You can now quarantine the conflict copy in Config Health.`
+          )
+        );
       } else {
         toast.success(
           tr(
-            `已将 ${count} 项规则合并至「${activeProfile.name}」`,
-            `Merged ${count} rules into "${activeProfile.name}"`
+            `已将 ${count} 项规则合并至「${target.name}」`,
+            `Merged ${count} rules into "${target.name}"`
           )
         );
       }
@@ -788,8 +1173,7 @@ export default function App() {
       if (activate) {
         await api.setActiveProfile(imported.id);
       }
-      setImportPreviewPath(null);
-      setImportPreviewProfile(null);
+      clearImportModal();
       const diff = await loadProfilesAndDiff();
       if (activate && diff && activeIdRef.current === imported.id) {
         if (diff.missing_target_count > 0) {
@@ -893,6 +1277,13 @@ export default function App() {
     toast.success(tr("设置已保存", "Settings saved"));
   };
 
+  const handleRetentionModeChange = async (mode: SnapshotRetentionMode) => {
+    const saved = await api.updateAppSettings({ ...settings, snapshot_retention_mode: mode });
+    if (saved.active_profile_id === activeIdRef.current) setSettings(saved);
+    else await loadProfilesAndDiff();
+    toast.success(tr("已更新备份保留策略", "Backup retention policy updated"));
+  };
+
   const handleSnoozeChange = async (minutes: number) => {
     const secs = await api.snoozeWatchdog(minutes);
     setSnoozeSecs(secs);
@@ -922,6 +1313,24 @@ export default function App() {
     [associations, inspectorTarget]
   );
 
+  const inspectorEver = useEverOpened(inspectorTarget !== null);
+  const appActionsEver = useEverOpened(selectedApp !== null);
+  const importEver = useEverOpened(Boolean(importPreviewProfile));
+  const cleanupEver = useEverOpened(cleanupOpen);
+  const applyPreviewEver = useEverOpened(applyPreview !== null);
+  const checkEver = useEverOpened(checkOpen);
+  const missingEver = useEverOpened(missingWizardOpen || healthMissingTarget !== null);
+  const batchEver = useEverOpened(batchOpen);
+  const recordsEver = useEverOpened(recordsOpen);
+  const portableEver = useEverOpened(portableOpen);
+  const settingsEver = useEverOpened(settingsOpen);
+  const healthEver = useEverOpened(healthOpen);
+
+  const hasVisibleUpdate = Boolean(
+    availableUpdate?.has_update &&
+    availableUpdate.latest_version !== settings.skipped_update_version
+  );
+
   const captureScopeCount =
     captureScope === "all" ? validAllTargets.length : validCategoryTargets.length;
 
@@ -938,6 +1347,7 @@ export default function App() {
               onOpenCapture={() => openCaptureModal(false)}
               onOpenPreset={handleOpenPreset}
               onOpenPortable={() => setPortableOpen(true)}
+              onOpenHealth={() => setHealthOpen(true)}
               onImportJson={handleImportJson}
               onOpenRename={() => {
                 if (!activeProfile) return;
@@ -1074,9 +1484,14 @@ export default function App() {
                 variant="ghost"
                 icon={<Settings size={14} />}
                 onClick={() => setSettingsOpen(true)}
-                title={tr("外观、保护与维护设置", "Settings & cleanup")}
+                title={
+                  hasVisibleUpdate && availableUpdate
+                    ? tr(`设置 · 发现新版本 v${availableUpdate.latest_version}`, `Settings · Update v${availableUpdate.latest_version} available`)
+                    : tr("外观、保护与维护设置", "Settings & cleanup")
+                }
               >
                 {tr("设置", "Settings")}
+                {hasVisibleUpdate && <span className="lt-update-dot" aria-label={tr("有新版本可用", "Update available")} />}
               </Button>
             </div>
 
@@ -1136,7 +1551,12 @@ export default function App() {
             latchFilter={activeDiff ? latchFilter : "all"}
             onLatchFilterChange={setLatchFilter}
             includeAllUser={includeAllUser}
-            onToggleIncludeAllUser={setIncludeAllUser}
+            onToggleIncludeAllUser={(next) => {
+              setIncludeAllUser(next);
+              if (!next && selectedCat === "other") {
+                setSelectedCat("all");
+              }
+            }}
             search={search}
             selectedTarget={inspectorTarget}
             onSelectTarget={(t) => setInspectorTarget(t)}
@@ -1162,139 +1582,218 @@ export default function App() {
         </div>
       )}
 
-      {/* Unified Format Inspector Sheet */}
-      <LatchInspector
-        target={inspectorTarget}
-        summary={inspectorSummary}
-        onPauseChange={loadProfilesAndDiff}
-        pausedSeconds={inspectorTarget ? activeDiff?.paused_targets?.[inspectorTarget] ?? 0 : 0}
-        diff={inspectorTarget ? diffMap.get(inspectorTarget) ?? null : null}
-        activeProfile={activeProfile}
-        stateVersion={stateVersion}
-        restoring={restoringOne !== null && restoringOne === inspectorTarget}
-        onRestoreOne={handleRestoreOne}
-        onClose={() => setInspectorTarget(null)}
-        onChanged={syncFromSystem}
-        onOpenPortableRegister={(ext) => {
-          setPortablePrefillExe(null);
-          setPortablePrefillExt(ext);
-          setPortableOpen(true);
-        }}
-      />
-
-      {/* Per-App Bulk Takeover / Replace & Guard Sheet */}
-      <AppActionsSheet
-        app={selectedApp}
-        associations={associations}
-        icons={icons}
-        activeProfile={activeProfile}
-        stateVersion={stateVersion}
-        onClose={() => setSelectedApp(null)}
-        onChanged={syncFromSystem}
-        onSelectTarget={(t) => setInspectorTarget(t)}
-      />
-
-      {/* Profile JSON Import Diff & Merge Modal */}
-      <ImportMergeModal
-        open={Boolean(importPreviewProfile)}
-        incoming={importPreviewProfile}
-        activeProfile={activeProfile}
-        busy={importBusy}
-        onClose={() => {
-          setImportPreviewPath(null);
-          setImportPreviewProfile(null);
-        }}
-        onMergeIntoActive={handleConfirmMergeImport}
-        onSaveAsNew={handleConfirmSaveImportedNew}
-      />
-
-      {/* HKCU Stale Open-With Cleanup Sheet */}
-      <CleanupSheet
-        open={cleanupOpen}
-        stateVersion={stateVersion}
-        onClose={() => setCleanupOpen(false)}
-        onCleaned={syncFromSystem}
-      />
-
-      {/* Selective Restore Dry-Run Preview Modal */}
-      {activeProfile && (
-        <ApplyPreviewModal
-          key={activeProfile.id}
-          open={applyPreview !== null}
-          scopeLabel={applyPreview?.label}
-          profileName={activeProfile.name}
-          items={previewItems}
-          applying={restoringAll}
-          onClose={() => setApplyPreview(null)}
-          onConfirm={handleConfirmRestoreSelected}
-        />
+      {/* Secondary lazy-loaded sheets and modals (isolated Suspense boundaries prevent hiding active sheets) */}
+      {inspectorEver && (
+        <Suspense fallback={null}>
+          <LatchInspector
+            target={inspectorTarget}
+            summary={inspectorSummary}
+            onPauseChange={loadProfilesAndDiff}
+            pausedSeconds={inspectorTarget ? activeDiff?.paused_targets?.[inspectorTarget] ?? 0 : 0}
+            diff={inspectorTarget ? diffMap.get(inspectorTarget) ?? null : null}
+            activeProfile={activeProfile}
+            stateVersion={stateVersion}
+            restoring={restoringOne !== null && restoringOne === inspectorTarget}
+            onRestoreOne={handleRestoreOne}
+            onClose={() => setInspectorTarget(null)}
+            onChanged={syncFromSystem}
+            onOpenPortableRegister={(ext) => {
+              setPortablePrefillExe(null);
+              setPortablePrefillExt(ext);
+              setPortableOpen(true);
+            }}
+          />
+        </Suspense>
       )}
 
-      <DefaultCheckModal
-        open={checkOpen}
-        associations={associations}
-        busy={checkSaving}
-        onCreate={handleSaveCheck}
-        onClose={() => setCheckOpen(false)}
-      />
+      {appActionsEver && (
+        <Suspense fallback={null}>
+          <AppActionsSheet
+            app={selectedApp}
+            associations={associations}
+            icons={icons}
+            activeProfile={activeProfile}
+            stateVersion={stateVersion}
+            onClose={() => setSelectedApp(null)}
+            onChanged={syncFromSystem}
+            onSelectTarget={(t) => setInspectorTarget(t)}
+          />
+        </Suspense>
+      )}
 
-      {/* Cross-Machine Missing Apps Replacement Wizard */}
-      <MissingAppsModal
-        open={missingWizardOpen}
-        profile={activeProfile}
-        missingItems={missingItems}
-        onClose={() => setMissingWizardOpen(false)}
-        onUpdated={syncFromSystem}
-      />
+      {importEver && (
+        <Suspense fallback={null}>
+          <ImportMergeModal
+            open={Boolean(importPreviewProfile)}
+            incoming={importPreviewProfile}
+            targetProfile={effectiveMergeTarget}
+            targetIsActive={Boolean(effectiveMergeTarget && effectiveMergeTarget.id === activeProfile?.id)}
+            isConflictCopy={Boolean(importConflictFile)}
+            busy={importBusy}
+            onClose={clearImportModal}
+            onMergeIntoTarget={handleConfirmMergeImport}
+            onSaveAsNew={handleConfirmSaveImportedNew}
+          />
+        </Suspense>
+      )}
 
-      {/* Secondary Tool Sheets */}
-      <CategoryBatchSheet
-        open={batchOpen}
-        initialCategory={selectedCat === "all" ? "documents" : selectedCat}
-        associations={associations}
-        activeProfile={activeProfile}
-        stateVersion={stateVersion}
-        onClose={() => setBatchOpen(false)}
-        onApplied={syncFromSystem}
-      />
+      {cleanupEver && (
+        <Suspense fallback={null}>
+          <CleanupSheet
+            open={cleanupOpen}
+            stateVersion={stateVersion}
+            onClose={() => setCleanupOpen(false)}
+            onCleaned={syncFromSystem}
+          />
+        </Suspense>
+      )}
 
-      <RecordsSheet
-        open={recordsOpen}
-        guardedProfile={settings.watchdog_enabled && snoozeSecs === 0 ? activeProfile : null}
-        stateVersion={stateVersion}
-        undoLatest={undoLatest}
-        onClose={() => { setRecordsOpen(false); setUndoLatest(false); }}
-        onRollbackDone={syncFromSystem}
-      />
+      {healthEver && (
+        <Suspense fallback={null}>
+          <HealthSheet
+            open={healthOpen}
+            stateVersion={stateVersion}
+            onClose={() => setHealthOpen(false)}
+            onChanged={syncFromSystem}
+            onStorageChanged={() => {
+              importSeqRef.current += 1;
+              healthFixSeqRef.current += 1;
+              setHealthMissingTarget(null);
+              clearImportModal();
+              api.getSystemEnv().then(setEnv).catch(() => {});
+              syncFromSystem();
+            }}
+            onMergeConflictFile={(item) => { void handleImportPath(item.path, item); }}
+            onFixMissingProfileApps={(issue) => { void handleFixHealthMissingProfile(issue); }}
+          />
+        </Suspense>
+      )}
 
-      <PortableSheet
-        open={portableOpen}
-        prefillExtension={portablePrefillExt}
-        prefillExePath={portablePrefillExe}
-        activeProfileId={activeProfile?.id ?? null}
-        onClose={() => setPortableOpen(false)}
-        onConsumedPrefill={() => {
-          setPortablePrefillExt(null);
-          setPortablePrefillExe(null);
-        }}
-        onChanged={syncFromSystem}
-      />
+      {applyPreviewEver && activeProfile && (
+        <Suspense fallback={null}>
+          <ApplyPreviewModal
+            key={activeProfile.id}
+            open={applyPreview !== null}
+            scopeLabel={applyPreview?.label}
+            profileName={activeProfile.name}
+            items={previewItems}
+            applying={restoringAll}
+            onClose={() => setApplyPreview(null)}
+            onConfirm={handleConfirmRestoreSelected}
+          />
+        </Suspense>
+      )}
 
-      <SettingsSheet
-        open={settingsOpen}
-        settings={settings}
-        env={env}
-        hasActiveProfile={Boolean(activeProfile)}
-        snoozeSecs={snoozeSecs}
-        themeMode={themeMode}
-        onClose={() => setSettingsOpen(false)}
-        onThemeModeChange={setThemeMode}
-        onUpdateSettings={handleUpdateSettings}
-        onSnoozeChange={handleSnoozeChange}
-        onCheckCompleted={syncFromSystem}
-        onStorageChanged={syncFromSystem}
-        onOpenCleanup={() => setCleanupOpen(true)}
-      />
+      {checkEver && (
+        <Suspense fallback={null}>
+          <DefaultCheckModal
+            open={checkOpen}
+            associations={associations}
+            busy={checkSaving}
+            onCreate={handleSaveCheck}
+            onClose={() => setCheckOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {missingEver && (
+        <Suspense fallback={null}>
+          <MissingAppsModal
+            open={healthMissingTarget !== null || missingWizardOpen}
+            profile={
+              healthMissingTarget
+                ? profiles.find((p) => p.id === healthMissingTarget.profile.id) ?? healthMissingTarget.profile
+                : activeProfile
+            }
+            missingItems={healthMissingTarget?.items ?? missingItems}
+            onClose={() => {
+              setHealthMissingTarget(null);
+              setMissingWizardOpen(false);
+            }}
+            onUpdated={syncFromSystem}
+          />
+        </Suspense>
+      )}
+
+      {batchEver && (
+        <Suspense fallback={null}>
+          <CategoryBatchSheet
+            open={batchOpen}
+            initialCategory={selectedCat === "all" ? "documents" : selectedCat}
+            associations={associations}
+            activeProfile={activeProfile}
+            stateVersion={stateVersion}
+            onClose={() => setBatchOpen(false)}
+            onApplied={syncFromSystem}
+          />
+        </Suspense>
+      )}
+
+      {recordsEver && (
+        <Suspense fallback={null}>
+          <RecordsSheet
+            open={recordsOpen}
+            guardedProfile={settings.watchdog_enabled && snoozeSecs === 0 ? activeProfile : null}
+            retentionMode={settings.snapshot_retention_mode ?? "unlimited"}
+            stateVersion={stateVersion}
+            undoLatest={undoLatest}
+            onClose={() => { setRecordsOpen(false); setUndoLatest(false); }}
+            onRollbackDone={syncFromSystem}
+            onRetentionModeChange={handleRetentionModeChange}
+          />
+        </Suspense>
+      )}
+
+      {portableEver && (
+        <Suspense fallback={null}>
+          <PortableSheet
+            open={portableOpen}
+            prefillExtension={portablePrefillExt}
+            prefillExePath={portablePrefillExe}
+            activeProfileId={activeProfile?.id ?? null}
+            onClose={() => setPortableOpen(false)}
+            onConsumedPrefill={() => {
+              setPortablePrefillExt(null);
+              setPortablePrefillExe(null);
+            }}
+            onChanged={syncFromSystem}
+          />
+        </Suspense>
+      )}
+
+      {settingsEver && (
+        <Suspense fallback={null}>
+          <SettingsSheet
+            open={settingsOpen}
+            stateVersion={stateVersion}
+            settings={settings}
+            env={env}
+            hasActiveProfile={Boolean(activeProfile)}
+            snoozeSecs={snoozeSecs}
+            themeMode={themeMode}
+            availableUpdate={availableUpdate}
+            updateTask={updateTask}
+            onClose={() => setSettingsOpen(false)}
+            onThemeModeChange={setThemeMode}
+            onUpdateSettings={handleUpdateSettings}
+            onSnoozeChange={handleSnoozeChange}
+            onCheckCompleted={syncFromSystem}
+            onStorageChanged={() => {
+              importSeqRef.current += 1;
+              healthFixSeqRef.current += 1;
+              setHealthMissingTarget(null);
+              clearImportModal();
+              api.getSystemEnv().then(setEnv).catch(() => {});
+              syncFromSystem();
+            }}
+            onOpenCleanup={() => setCleanupOpen(true)}
+            onOpenHealth={() => setHealthOpen(true)}
+            onUpdateInfoChange={setAvailableUpdate}
+            onStartUpdateInstall={handleStartUpdateInstall}
+            onCancelUpdateInstall={handleCancelUpdateInstall}
+          />
+        </Suspense>
+      )}
 
       {/* Capture / Update Profile Modal */}
       <Modal

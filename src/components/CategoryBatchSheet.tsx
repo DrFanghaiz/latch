@@ -69,6 +69,7 @@ export function CategoryBatchSheet({
 
   const prevContextRef = useRef<{ open: boolean; category: AssocCategory } | null>(null);
   const reqSeqRef = useRef(0);
+  const iconResetGenRef = useRef(0);
   const iconsRef = useRef<Record<string, string>>({});
   const lastStateVersionRef = useRef(stateVersion);
 
@@ -78,6 +79,14 @@ export function CategoryBatchSheet({
       setLastReport(null);
     }
   }, [open, initialCategory]);
+
+  const visibleCategories = useMemo<AssocCategory[]>(
+    () =>
+      category === "other" || associations.some((a) => a.category === "other")
+        ? [...BATCH_CATEGORIES, "other"]
+        : BATCH_CATEGORIES,
+    [associations, category]
+  );
 
   const categoryTargets = useMemo(() => {
     return associations.filter((a) => a.category === category).map((a) => a.target);
@@ -120,15 +129,19 @@ export function CategoryBatchSheet({
           )
         );
         if (missingSpecs.length > 0) {
+          const iconGen = iconResetGenRef.current;
           const map = await api.getIconsBatch(missingSpecs).catch((err) => {
             if (seq === reqSeqRef.current) {
               toast.error(tr(`读取图标失败：${String(err)}`, `Failed to load icons: ${String(err)}`));
             }
-            return {};
+            return null;
           });
-          if (Object.keys(map).length > 0) {
+          if (map && iconGen === iconResetGenRef.current) {
             setIcons((prev) => {
               const next = { ...prev, ...map };
+              for (const spec of missingSpecs) {
+                if (!(spec in next)) next[spec] = "";
+              }
               iconsRef.current = next;
               return next;
             });
@@ -165,6 +178,25 @@ export function CategoryBatchSheet({
       void fetchCandidates(categoryTargets, true);
     }
   }, [stateVersion, open, categoryTargets, fetchCandidates]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    api.onIconsReset(() => {
+      if (disposed) return;
+      iconResetGenRef.current += 1;
+      iconsRef.current = {};
+      setIcons({});
+      if (open) void fetchCandidates(categoryTargets, true);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [open, categoryTargets, fetchCandidates]);
 
   const selectedApp = useMemo(
     () => apps.find((a) => a.app_key === selectedAppKey) ?? null,
@@ -303,7 +335,7 @@ export function CategoryBatchSheet({
           value={category}
           ariaLabel={tr("选择分类", "Category")}
           onChange={(next) => !applying && setCategory(next)}
-          options={BATCH_CATEGORIES.map((cat) => ({
+          options={visibleCategories.map((cat) => ({
             value: cat,
             label: categoryLabel(cat),
           }))}

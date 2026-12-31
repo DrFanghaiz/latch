@@ -1793,9 +1793,10 @@ dependencies = [
 
 [[package]]
 name = "latch"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "das-core",
+ "semver",
  "serde",
  "serde_json",
  "tauri",
@@ -1805,7 +1806,9 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tokio",
+ "webview2-com",
  "windows 0.52.0",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

@@ -18,8 +18,12 @@ pub(super) fn read_optional<T: DeserializeOwned>(path: &Path) -> Result<Option<T
         .map_err(|e| format!("{} 格式有误：{e}", path.display()))
 }
 
-// Appending and clearing must serialize the entire read-modify-write, including tray actions.
+// Appending, clearing, and quarantining audit.json must serialize the entire read-modify-write.
 static AUDIT_WRITES: Mutex<()> = Mutex::new(());
+
+pub(super) fn lock_audit_writes() -> std::sync::MutexGuard<'static, ()> {
+    AUDIT_WRITES.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 impl AuditEvent {
     pub(super) fn new(

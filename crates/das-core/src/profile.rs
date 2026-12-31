@@ -378,6 +378,8 @@ pub struct RestoreSnapshot {
     pub created_at: String,
     pub reason: String,
     pub source_profile_name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
     pub previous_states: BTreeMap<String, SnapshotEntry>,
 }
 
@@ -407,7 +409,30 @@ pub struct SnapshotMeta {
     pub source_profile_name: String,
     pub entry_count: usize,
     #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
     pub entries: Vec<SnapshotEntryPreview>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SnapshotStorageStats {
+    pub snapshot_count: usize,
+    pub cleanup_count: usize,
+    pub pinned_count: usize,
+    pub snapshot_bytes: u64,
+    pub cleanup_bytes: u64,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SnapshotPruneReport {
+    pub deleted_count: usize,
+    pub freed_bytes: u64,
+    pub kept_pinned_count: usize,
+    #[serde(default)]
+    pub target_paths: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -508,6 +533,7 @@ fn read_snapshot_list(
                 continue;
             }
         };
+        let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         readable += 1;
         let entry_count = snap.previous_states.len();
         let entries: Vec<_> = snap
@@ -533,6 +559,8 @@ fn read_snapshot_list(
             reason: snap.reason,
             source_profile_name: snap.source_profile_name,
             entry_count,
+            pinned: snap.pinned,
+            size_bytes,
             entries,
         });
     }
@@ -548,6 +576,251 @@ fn read_snapshot_list(
             .then_with(|| b.id.cmp(&a.id))
     });
     Ok((metas, unreadable))
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = month as u64;
+    let d = day as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe as i64 - 719468
+}
+
+/// Checks that a path (if it exists) is not a Windows reparse point (junction / symlink).
+pub fn ensure_not_reparse_point(path: &Path) -> Result<(), String> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                return Err(format!("拒绝操作符号链接或目录联接：{}", path.display()));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("无法检查路径 {}：{e}", path.display())),
+    }
+}
+
+/// Parses an ISO-8601 UTC timestamp like `2026-12-29T06:30:00Z` into Unix seconds.
+pub fn parse_utc_iso_epoch(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if s.len() < 19 || !s.is_ascii() {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || (bytes[10] != b'T' && bytes[10] != b' ')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let year: i64 = s.get(0..4)?.parse().ok()?;
+    let month: u32 = s.get(5..7)?.parse().ok()?;
+    let day: u32 = s.get(8..10)?.parse().ok()?;
+    let hour: u64 = s.get(11..13)?.parse().ok()?;
+    let min: u64 = s.get(14..16)?.parse().ok()?;
+    let sec: u64 = s.get(17..19)?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 59 {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    if days < 0 {
+        return None;
+    }
+    Some((days as u64) * 86_400 + hour * 3600 + min * 60 + sec)
+}
+
+pub fn snapshot_storage_stats(snapshot_dir: &Path) -> Result<SnapshotStorageStats, String> {
+    ensure_not_reparse_point(snapshot_dir)?;
+    let entries = match std::fs::read_dir(snapshot_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(SnapshotStorageStats::default()),
+        Err(e) => return Err(format!("无法读取备份目录 {}：{e}", snapshot_dir.display())),
+    };
+    let mut stats = SnapshotStorageStats::default();
+    for entry in entries {
+        let path = entry
+            .map_err(|e| format!("无法读取备份条目：{e}"))?
+            .path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        if ensure_not_reparse_point(&path).is_err() {
+            continue;
+        }
+        let len = std::fs::symlink_metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let is_cleanup = path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("cleanup-backup-"));
+        if is_cleanup {
+            stats.cleanup_count += 1;
+            stats.cleanup_bytes += len;
+        } else {
+            stats.snapshot_count += 1;
+            stats.snapshot_bytes += len;
+            if let Ok(snap) = RestoreSnapshot::load_from_file(&path) {
+                if snap.pinned {
+                    stats.pinned_count += 1;
+                }
+            }
+        }
+        stats.total_bytes += len;
+    }
+    Ok(stats)
+}
+
+pub fn set_snapshot_pinned(path: &Path, pinned: bool) -> Result<bool, String> {
+    ensure_not_reparse_point(path)?;
+    let mut snap = RestoreSnapshot::load_from_file(path)?;
+    if snap.pinned != pinned {
+        snap.pinned = pinned;
+        write_json_atomic(path, &snap)?;
+    }
+    Ok(snap.pinned)
+}
+
+pub fn delete_snapshot_file(path: &Path) -> Result<u64, String> {
+    ensure_not_reparse_point(path)?;
+    let snap = RestoreSnapshot::load_from_file(path)?;
+    if snap.pinned {
+        return Err("该备份已锁定，请先取消锁定后再删除".into());
+    }
+    let size = std::fs::symlink_metadata(path).map(|m| m.len()).unwrap_or(0);
+    std::fs::remove_file(path).map_err(|e| format!("无法删除备份文件：{e}"))?;
+    Ok(size)
+}
+
+pub fn prune_snapshots(
+    snapshot_dir: &Path,
+    max_unpinned_count: Option<usize>,
+    max_age_days: Option<u32>,
+    dry_run: bool,
+) -> Result<SnapshotPruneReport, String> {
+    prune_snapshots_confirmed(snapshot_dir, max_unpinned_count, max_age_days, dry_run, None)
+}
+
+pub fn prune_snapshots_confirmed(
+    snapshot_dir: &Path,
+    max_unpinned_count: Option<usize>,
+    max_age_days: Option<u32>,
+    dry_run: bool,
+    confirmed_paths: Option<&[String]>,
+) -> Result<SnapshotPruneReport, String> {
+    prune_snapshots_at(
+        snapshot_dir,
+        max_unpinned_count,
+        max_age_days,
+        dry_run,
+        confirmed_paths,
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+    )
+}
+
+pub fn prune_snapshots_at(
+    snapshot_dir: &Path,
+    max_unpinned_count: Option<usize>,
+    max_age_days: Option<u32>,
+    dry_run: bool,
+    confirmed_paths: Option<&[String]>,
+    now_epoch_secs: u64,
+) -> Result<SnapshotPruneReport, String> {
+    ensure_not_reparse_point(snapshot_dir)?;
+    let (metas, _) = match read_snapshot_list(snapshot_dir, "", 0) {
+        Ok(res) => res,
+        // When all files are unreadable, do not silently delete anything.
+        Err(_) if max_unpinned_count.is_none() && max_age_days.is_none() => {
+            return Ok(SnapshotPruneReport::default());
+        }
+        Err(e) => return Err(e),
+    };
+    let cutoff = max_age_days.map(|d| now_epoch_secs.saturating_sub((d as u64) * 86_400));
+    let mut kept_pinned_count = 0usize;
+    let mut seen_unpinned = 0usize;
+    let mut candidates: Vec<(PathBuf, u64)> = Vec::new();
+
+    for meta in metas {
+        let p = PathBuf::from(&meta.path);
+        // Never touch symlinks/reparse points or files outside snapshot_dir.
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if p != snapshot_dir.join(name)
+            || name.starts_with("cleanup-backup-")
+            || ensure_not_reparse_point(&p).is_err()
+        {
+            continue;
+        }
+        if meta.pinned {
+            kept_pinned_count += 1;
+            continue;
+        }
+        seen_unpinned += 1;
+        let over_count = max_unpinned_count.is_some_and(|limit| seen_unpinned > limit);
+        let over_age = cutoff.is_some_and(|limit_epoch| {
+            let ts = parse_utc_iso_epoch(&meta.created_at).or_else(|| {
+                std::fs::symlink_metadata(&p)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+            });
+            ts.is_some_and(|epoch| epoch < limit_epoch)
+        });
+
+        if over_count || over_age {
+            candidates.push((p, meta.size_bytes));
+        }
+    }
+
+    let candidate_strings: Vec<String> = candidates
+        .iter()
+        .map(|(p, _)| p.to_string_lossy().to_string())
+        .collect();
+
+    if !dry_run {
+        if let Some(expected) = confirmed_paths {
+            let mut a: Vec<String> = candidate_strings.iter().map(|s| s.to_ascii_lowercase()).collect();
+            let mut b: Vec<String> = expected.iter().map(|s| s.to_ascii_lowercase()).collect();
+            a.sort();
+            b.sort();
+            if a != b {
+                return Err("待清理备份列表已变化，请刷新后再确认".into());
+            }
+        }
+    }
+
+    let mut report = SnapshotPruneReport {
+        deleted_count: 0,
+        freed_bytes: 0,
+        kept_pinned_count,
+        target_paths: candidate_strings,
+    };
+
+    for (p, size_bytes) in candidates {
+        if !dry_run {
+            ensure_not_reparse_point(&p)?;
+            // Re-verify still unpinned immediately before deleting.
+            let latest = RestoreSnapshot::load_from_file(&p)?;
+            if latest.pinned {
+                report.kept_pinned_count += 1;
+                continue;
+            }
+            std::fs::remove_file(&p)
+                .map_err(|e| format!("无法删除旧备份 {}：{e}", p.display()))?;
+        }
+        report.deleted_count += 1;
+        report.freed_bytes += size_bytes;
+    }
+    Ok(report)
 }
 
 #[derive(Debug, Clone)]
@@ -739,6 +1012,7 @@ pub fn apply_profile(
                 created_at: utc_now_iso(),
                 reason: format!("Pre-apply backup for profile '{}'", profile.name),
                 source_profile_name: profile.name.clone(),
+                pinned: false,
                 previous_states: prev_states,
             };
             let saved = snapshot.save_to_dir(snap_dir)?;
@@ -882,6 +1156,7 @@ mod tests {
             created_at: utc_now_iso(),
             reason: "test".into(),
             source_profile_name: "test".into(),
+            pinned: false,
             previous_states: [".test", ".missing"]
                 .into_iter()
                 .map(|target| {
@@ -964,6 +1239,7 @@ mod tests {
             created_at: "2026-12-29T06:30:00Z".into(),
             reason: "test".into(),
             source_profile_name: "test".into(),
+            pinned: false,
             previous_states: [".a", ".b", ".c", ".docx", "https"]
                 .into_iter()
                 .map(|key| {
@@ -1029,6 +1305,102 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), original);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn pinned_snapshots_are_protected_from_delete_and_prune() {
+        let dir = std::env::temp_dir().join(format!(
+            "latch-prune-test-{}-{}",
+            std::process::id(),
+            utc_now_compact()
+        ));
+        let make = |id: &str, created_at: &str, pinned: bool| RestoreSnapshot {
+            schema_version: SNAPSHOT_SCHEMA_VERSION,
+            id: id.into(),
+            created_at: created_at.into(),
+            reason: "test".into(),
+            source_profile_name: "Work".into(),
+            pinned,
+            previous_states: BTreeMap::from([(
+                ".mp4".into(),
+                SnapshotEntry {
+                    intended_prog_id: None,
+                    prog_id: Some("PotPlayer".into()),
+                    display_name: Some("PotPlayer".into()),
+                },
+            )]),
+        };
+        let p_old_pinned = make("snapshot-1", "2026-01-01T00:00:00Z", false)
+            .save_to_dir(&dir)
+            .unwrap();
+        assert!(set_snapshot_pinned(&p_old_pinned, true).unwrap());
+        assert!(delete_snapshot_file(&p_old_pinned).is_err());
+
+        let p_old = make("snapshot-2", "2026-01-02T00:00:00Z", false)
+            .save_to_dir(&dir)
+            .unwrap();
+        let p_mid = make("snapshot-3", "2026-12-20T00:00:00Z", false)
+            .save_to_dir(&dir)
+            .unwrap();
+        let p_new = make("snapshot-4", "2026-12-29T00:00:00Z", false)
+            .save_to_dir(&dir)
+            .unwrap();
+
+        let stats = snapshot_storage_stats(&dir).unwrap();
+        assert_eq!(stats.snapshot_count, 4);
+        assert_eq!(stats.pinned_count, 1);
+        assert!(stats.total_bytes > 0);
+
+        let now = parse_utc_iso_epoch("2026-12-30T00:00:00Z").unwrap();
+        // Multibyte corrupted timestamp must return None instead of panicking.
+        assert_eq!(parse_utc_iso_epoch("2026-12-30T00:00:秒Z"), None);
+
+        let dry = prune_snapshots_at(&dir, Some(2), None, true, None, now).unwrap();
+        assert_eq!(dry.deleted_count, 1);
+        assert_eq!(dry.kept_pinned_count, 1);
+        assert_eq!(dry.target_paths.len(), 1);
+        assert!(p_old.exists());
+
+        // Stale confirmation set must be rejected without deleting anything.
+        assert!(prune_snapshots_at(
+            &dir,
+            Some(2),
+            None,
+            false,
+            Some(&["stale.json".into()]),
+            now
+        )
+        .is_err());
+        assert!(p_old.exists());
+
+        let applied = prune_snapshots_at(
+            &dir,
+            Some(2),
+            None,
+            false,
+            Some(&dry.target_paths),
+            now,
+        )
+        .unwrap();
+        assert_eq!(applied.deleted_count, 1);
+        assert_eq!(applied.kept_pinned_count, 1);
+        assert!(p_old_pinned.exists());
+        assert!(!p_old.exists());
+        assert!(p_mid.exists());
+        assert!(p_new.exists());
+
+        // Age-based pruning (5 days) deletes p_mid (10 days old), keeps p_new (1 day old) and p_old_pinned.
+        let by_age = prune_snapshots_at(&dir, None, Some(5), false, None, now).unwrap();
+        assert_eq!(by_age.deleted_count, 1);
+        assert!(p_old_pinned.exists());
+        assert!(!p_mid.exists());
+        assert!(p_new.exists());
+
+        // Unpin then delete succeeds.
+        assert!(!set_snapshot_pinned(&p_old_pinned, false).unwrap());
+        assert!(delete_snapshot_file(&p_old_pinned).unwrap() > 0);
+        assert!(delete_snapshot_file(&p_new).unwrap() > 0);
         std::fs::remove_dir(dir).unwrap();
     }
 }
