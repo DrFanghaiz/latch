@@ -4,6 +4,30 @@ All notable changes to **Latch** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0](https://github.com/DrFanghaiz/latch/releases/tag/v0.10.0) - 2026-12-31
+
+本版合并了原计划在 v0.9.1 中完成的刷新与进度修复。
+
+### 安装前备份与变更记录
+
+- 在左上角配置菜单点「安装软件前备份」，无需启用配置。安装后到「历史 → 历史备份」点「查看变化…」，按需勾选要改回的格式。
+- 对比时隐藏与备份一致的项。同名应用的打开方式不同时显示应用标识，便于区分。
+- 同一配置下，一分钟内多种格式改用同一应用时，变更日志会合并显示。展开后可选择「按配置改回」或「保留当前」。批量改回时会逐项核对，跳过确认后又被修改的格式。
+
+### 自动改回与暂停保护
+
+- 自动改回前会备份。想临时使用刚选的应用，可撤销自动改回并暂停该格式的保护 15 分钟。想长期使用，可同时更新配置。需要 Windows 确认时，先在系统设置中选择，再回到 Latch 将当前应用存入配置。
+- 同一格式一分钟内已尝试自动改回三次，再次触发时会暂缓重试并提示查看记录或调整保护。
+
+### 刷新与未完成的更改
+
+- 启动时可先查看上次的常用格式，核对后再操作。切回窗口时增量更新，按 F5 仍可完整刷新。
+- 「全部后缀」按可见范围加载图标，保留搜索和键盘导航。玻璃光效合并同一帧内的鼠标移动。
+- 修复切换分类或搜索导致确认进度重置的问题。重新打开 Latch 后可继续上次处理，已完成的格式会从待办中移除。
+- 批量更换时选择同时保存到配置，中途退出后仍可继续完成保存。点过「不再提醒」的任务，从托盘重新打开时也不会再出现。
+
+[与 v0.9.0 比较](https://github.com/DrFanghaiz/latch/compare/v0.9.0...v0.10.0) · [使用指南](https://github.com/DrFanghaiz/latch/blob/v0.10.0/README.md)
+
 ## [0.9.0](https://github.com/DrFanghaiz/latch/releases/tag/v0.9.0) - 2026-12-31
 
 ### 新版工作区
