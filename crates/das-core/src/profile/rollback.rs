@@ -12,6 +12,13 @@ pub enum ComparisonStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SnapshotRulePreview {
+    #[serde(flatten)]
+    pub change: SnapshotRuleChange,
+    pub can_restore: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotComparison {
     pub target: String,
     pub prog_id: Option<String>,
@@ -20,6 +27,8 @@ pub struct SnapshotComparison {
     pub current_name: Option<String>,
     pub status: ComparisonStatus,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_change: Option<SnapshotRulePreview>,
 }
 
 fn same(a: Option<&str>, b: Option<&str>) -> bool {
@@ -68,6 +77,10 @@ pub fn preview_snapshot(path: &Path) -> Result<Vec<SnapshotComparison>, String> 
             current_prog_id: current,
             status,
             error,
+            profile_change: entry.profile_change.map(|change| SnapshotRulePreview {
+                change,
+                can_restore: false,
+            }),
         });
     }
     Ok(rows)
@@ -100,6 +113,7 @@ fn selected_entries(
         let status = comparison_status(&entry, current.as_deref());
         if !same(row.prog_id.as_deref(), entry.prog_id.as_deref())
             || !same(row.current_prog_id.as_deref(), current.as_deref())
+            || row.profile_change.as_ref().map(|p| &p.change) != entry.profile_change.as_ref()
             || status != row.status
             || !matches!(
                 status,
@@ -111,6 +125,7 @@ fn selected_entries(
         reverse.insert(
             target.clone(),
             SnapshotEntry {
+                profile_change: None,
                 display_name: current.as_deref().map(resolve_prog_id_display_name),
                 prog_id: current,
                 intended_prog_id: entry.prog_id.clone(),
@@ -223,6 +238,7 @@ mod tests {
             current_prog_id: Some("Test.New".into()),
             status: ComparisonStatus::Ready,
             error: None,
+            profile_change: None,
         }
     }
 
@@ -254,6 +270,31 @@ mod tests {
         assert_eq!(snap.previous_states.keys().collect::<Vec<_>>(), [".two"]);
         assert_eq!(reverse.len(), 1);
         assert_eq!(reverse[".two"].prog_id.as_deref(), Some("Test.New"));
+    }
+
+    #[test]
+    fn rollback_rejects_rule_changes_that_differ_from_the_backup() {
+        let mut snap = backup();
+        let change = SnapshotRuleChange {
+            profile_id: "work".into(),
+            profile_name: "Work".into(),
+            before: None,
+            after: Some(AssociationRule {
+                prog_id: "Test.New".into(),
+                display_name: "Test".into(),
+                executable_hint: None,
+                guard_mode: GuardMode::Notify,
+                notes: None,
+            }),
+        };
+        snap.previous_states.get_mut(".two").unwrap().profile_change = Some(change.clone());
+        let query = |_: &str| Ok(Some("Test.New".to_string()));
+        assert!(selected_entries(&mut snap.clone(), &[choice()], query).is_err());
+        let mut row = choice();
+        row.profile_change = Some(SnapshotRulePreview { change, can_restore: true });
+        selected_entries(&mut snap.clone(), &[row.clone()], query).unwrap();
+        row.profile_change.as_mut().unwrap().change.profile_id = "other".into();
+        assert!(selected_entries(&mut snap, &[row], query).is_err());
     }
 
     #[test]

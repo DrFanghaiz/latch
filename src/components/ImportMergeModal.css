@@ -1,0 +1,153 @@
+.das-modal.wide:has(.lt-import-tools) {
+  display: flex;
+  flex-direction: column;
+  width: 640px;
+  max-height: min(100%, 620px);
+}
+
+.das-modal-body:has(.lt-import-tools) {
+  min-height: 0;
+}
+
+.lt-import-note {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.lt-import-note > span {
+  display: block;
+  margin-top: 3px;
+  color: var(--text-primary);
+}
+
+.lt-import-tools,
+.lt-import-actions,
+.lt-import-head > div {
+  display: flex;
+  align-items: center;
+}
+
+.lt-import-tools {
+  flex-shrink: 0;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.lt-import-actions {
+  gap: 2px;
+}
+
+.lt-import-list {
+  --columns: 16px 72px minmax(0, 1fr) 16px minmax(0, 1fr);
+  max-height: 395px;
+  min-height: 0;
+  scroll-padding-top: 38px;
+  overscroll-behavior: contain;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
+.lt-import-head,
+.lt-import-list .lt-preview-row {
+  flex-shrink: 0;
+  display: grid;
+  grid-template-columns: var(--columns);
+  gap: 10px;
+  align-items: center;
+  padding: 9px 12px;
+}
+
+.lt-import-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-canvas);
+  border-bottom: 1px solid var(--border-hairline);
+  font-size: 12px;
+}
+
+.lt-import-list:not(.lt-import-copy) .lt-import-head > span:first-child {
+  grid-column: span 2;
+  padding-left: 26px;
+}
+
+.lt-import-head > div {
+  min-width: 0;
+  gap: 8px;
+}
+
+.lt-import-head > div span {
+  flex-shrink: 0;
+}
+
+.lt-import-head strong,
+.lt-import-rule > * {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.lt-import-head strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.lt-import-list .lt-preview-ext {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+}
+
+.lt-import-rule {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lt-import-rule small,
+.lt-import-list svg {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.lt-import-new {
+  color: var(--text-secondary);
+}
+
+.lt-import-list .lt-preview-row:has(:checked) .lt-import-rule:last-child > span {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.lt-import-list .lt-preview-row:has(:checked) .lt-import-new {
+  color: var(--accent-text);
+}
+
+.lt-import-list input {
+  width: 14px;
+  height: 14px;
+}
+
+.lt-import-list .lt-preview-row:focus-within {
+  background: var(--bg-hover);
+}
+
+.lt-import-copy {
+  --columns: 98px minmax(0, 1fr) 100px;
+}
+
+.lt-import-copy .lt-preview-row {
+  cursor: default;
+}
+
+.lt-import-copy :is(.lt-preview-row, .lt-import-head) > :last-child {
+  text-align: right;
+}
+
+.lt-import-empty {
+  padding: 24px 12px;
+  text-align: center;
+}

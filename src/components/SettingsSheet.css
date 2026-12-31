@@ -1,0 +1,102 @@
+.das-sheet.lt-settings .das-sheet-body {
+  gap: 0;
+  padding-block: 2px 4px;
+}
+
+.lt-settings .das-setting-row {
+  padding: 15px 0;
+}
+
+.lt-settings .das-setting-text {
+  gap: 4px;
+}
+
+.lt-settings .das-setting-title {
+  font-size: 13.5px;
+}
+
+.lt-settings .das-setting-sub {
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.lt-settings .das-seg {
+  align-self: center;
+}
+
+.lt-settings .das-seg-item {
+  width: 76px;
+  justify-content: center;
+  padding-inline: 6px;
+}
+
+.lt-settings-tools,
+.lt-settings-folder-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lt-settings-tools {
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.lt-settings-directory {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  padding-block: 14px 16px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.lt-settings-folder-head {
+  min-height: 28px;
+  flex-wrap: wrap;
+}
+
+.lt-settings .lt-path-well {
+  font-size: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.lt-settings-version {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.lt-settings .lt-update-panel {
+  border-top: 0;
+  border-bottom: 1px solid var(--border-hairline);
+  background: transparent;
+  padding: 14px 0;
+}
+
+.lt-settings .lt-update-notes {
+  padding: 0;
+  border: 0;
+  line-height: 1.55;
+}
+
+.lt-settings .lt-update-progress-row {
+  overflow-wrap: anywhere;
+}
+
+.lt-settings .lt-env-grid {
+  background: transparent;
+  border-top: 0;
+  grid-template-columns: 1.25fr 1fr 1fr;
+}
+
+.lt-settings .lt-env-cell {
+  padding: 14px 0;
+  border-right: 0;
+}
+
+.lt-settings .lt-env-val {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

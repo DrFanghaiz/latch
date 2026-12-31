@@ -1,7 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  FileUp,
+  BookmarkPlus,
+  Check,
+  FileX2,
+  MousePointerClick,
   ClipboardCheck,
+  FileUp,
   History,
   Layers,
   RefreshCw,
@@ -14,23 +18,12 @@ import { useI18n } from "./i18n";
 import { applyIssueSummary } from "./utils/applyFeedback";
 import { localizeUpdateError } from "./utils/updateError";
 import {
-  allRecommendedTargets,
-  buildPresetProfile,
-  PRESET_LIST,
-  PRESET_TEMPLATES,
-  recommendForPreset,
-  type PresetKey,
-} from "./recommended";
-import {
   type AppSettings,
-  type AssocCategory,
   type AssocProfile,
   type AssociationRule,
   type AssocSummary,
-  type CategoryAppOption,
   type DiffItem,
   type DiffReport,
-  type GuardMode,
   type ProfileMissingAppsIssue,
   type SnapshotRetentionMode,
   type SyncConflictIssue,
@@ -39,10 +32,13 @@ import {
   type UpdateProgressEvent,
   type UpdateTaskStatus,
 } from "./types";
-import { Button, Modal, SegmentedControl, Switch, Toaster, toast } from "./components/ui";
+import { Button, Modal, SegmentedControl, Toaster, toast } from "./components/ui";
+import { ChangeProvider, ChangeReview, useChangeHistory } from "./components/ChangeHistory";
 import { ProfilePopover } from "./components/ProfilePopover";
+import { GlassOptics } from "./components/GlassOptics";
 import { InterceptionStage } from "./components/InterceptionStage";
-import { LatchLedger, filterAssociations, type LatchFilter } from "./components/LatchLedger";
+import { LatchLedger, type LedgerView } from "./components/LatchLedger";
+import { FormatNavigator, filterAssociations, matchesSearch, type Category, type LatchFilter } from "./components/FormatNavigator";
 import type { AppGroupRef } from "./components/AppActionsSheet";
 
 const LatchInspector = lazy(() =>
@@ -60,6 +56,12 @@ const CleanupSheet = lazy(() =>
 const ApplyPreviewModal = lazy(() =>
   import("./components/ApplyPreviewModal").then((m) => ({ default: m.ApplyPreviewModal }))
 );
+const PresetModal = lazy(() =>
+  import("./components/PresetModal").then((m) => ({ default: m.PresetModal }))
+);
+const CaptureProfileModal = lazy(() =>
+  import("./components/CaptureProfileModal").then((m) => ({ default: m.CaptureProfileModal }))
+);
 const DefaultCheckModal = lazy(() =>
   import("./components/DefaultCheckModal").then((m) => ({ default: m.DefaultCheckModal }))
 );
@@ -68,6 +70,9 @@ const MissingAppsModal = lazy(() =>
 );
 const CategoryBatchSheet = lazy(() =>
   import("./components/CategoryBatchSheet").then((m) => ({ default: m.CategoryBatchSheet }))
+);
+const ProfileSheet = lazy(() =>
+  import("./components/ProfileSheet").then((m) => ({ default: m.ProfileSheet }))
 );
 const RecordsSheet = lazy(() =>
   import("./components/RecordsSheet").then((m) => ({ default: m.RecordsSheet }))
@@ -90,6 +95,7 @@ function useEverOpened(active: boolean): boolean {
   return mounted;
 }
 
+export type GlassMode = "system" | "glass" | "solid";
 export type ThemeMode = "system" | "light" | "dark";
 const THEME_STORAGE_KEY = "latch-theme-mode";
 
@@ -104,8 +110,20 @@ function readStoredTheme(): ThemeMode {
 }
 
 export default function App() {
-  const { tr, categoryLabel, localeMode, isEn } = useI18n();
+  const { tr, categoryLabel, localeMode } = useI18n();
   const [themeMode, setThemeMode] = useState<ThemeMode>(readStoredTheme);
+  const [glass, setGlass] = useState<GlassMode>(() => {
+    try {
+      const mode = localStorage.getItem("latch-glass");
+      if (mode === "system" || mode === "glass" || mode === "solid") return mode;
+    } catch (err) {
+      console.warn("无法读取透明效果设置", err);
+    }
+    return "glass";
+  });
+  useEffect(() => {
+    document.documentElement.dataset.glass = glass;
+  }, [glass]);
   const [env, setEnv] = useState<SystemEnv | null>(null);
   const [settings, setSettings] = useState<AppSettings>({
     active_profile_id: null,
@@ -137,15 +155,18 @@ export default function App() {
 
   const [associations, setAssociations] = useState<AssocSummary[]>([]);
   const [includeAllUser, setIncludeAllUser] = useState(false);
-  const [loadingAssoc, setLoadingAssoc] = useState(false);
+  const [loadingAssoc, setLoadingAssoc] = useState(true);
+  const [scanError, setScanError] = useState("");
+  const [refreshState, setRefreshState] = useState<"idle" | "pending" | "done">("idle");
   const [icons, setIcons] = useState<Record<string, string>>({});
 
   const [profiles, setProfiles] = useState<AssocProfile[]>([]);
   const [activeDiff, setActiveDiff] = useState<DiffReport | null>(null);
-  const [profileLoadFailed, setProfileLoadFailed] = useState(false);
+  const [profileStatus, setProfileStatus] = useState<"loading" | "ready" | "failed">("loading");
 
   // Canvas filters & selection
-  const [selectedCat, setSelectedCat] = useState<AssocCategory | "all">("all");
+  const [selectedCat, setSelectedCat] = useState<Category>("all");
+  const [ledgerView, setLedgerView] = useState<LedgerView>("category");
   const [latchFilter, setLatchFilter] = useState<LatchFilter>("all");
   const [search, setSearch] = useState("");
   const [inspectorTarget, setInspectorTarget] = useState<string | null>(null);
@@ -156,7 +177,8 @@ export default function App() {
   const [missingScope, setMissingScope] = useState<string[] | null>(null);
   const [checkOpen, setCheckOpen] = useState(false);
   const [checkSaving, setCheckSaving] = useState(false);
-  const [undoLatest, setUndoLatest] = useState(false);
+  const history = useChangeHistory();
+  const { recent, setReview, noteRules, noteDefaults } = history;
   const [missingWizardOpen, setMissingWizardOpen] = useState(false);
   const [healthMissingTarget, setHealthMissingTarget] = useState<{
     profile: AssocProfile;
@@ -186,20 +208,10 @@ export default function App() {
   const [importBusy, setImportBusy] = useState(false);
 
   // Profile modals (Capture, Built-in Preset Preview, Rename, Delete)
-  const [captureOpen, setCaptureOpen] = useState(false);
-  const [captureMode, setCaptureMode] = useState<"update" | "new">("new");
-  const [captureScope, setCaptureScope] = useState<"all" | "category">("all");
-  const [captureSetActive, setCaptureSetActive] = useState(true);
-  const [captureName, setCaptureName] = useState("");
-  const [captureDesc, setCaptureDesc] = useState("");
-  const [capturing, setCapturing] = useState(false);
+  const [captureTargets, setCaptureTargets] = useState<string[] | null>(null);
 
   const [presetOpen, setPresetOpen] = useState(false);
-  const [presetKey, setPresetKey] = useState<PresetKey>("office");
-  const [presetPool, setPresetPool] = useState<CategoryAppOption[] | null>(null);
-  const [presetExcluded, setPresetExcluded] = useState<string[]>([]);
-  const [presetBusy, setPresetBusy] = useState(false);
-
+  const [profileOpen, setProfileOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [editName, setEditName] = useState("");
   const [editDesc, setEditDesc] = useState("");
@@ -208,7 +220,7 @@ export default function App() {
   const [deleteOpen, setDeleteOpen] = useState(false);
 
   const searchRef = useRef<HTMLInputElement>(null);
-  const workspaceRef = useRef<HTMLDivElement>(null);
+  const workspaceRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     try {
@@ -236,30 +248,6 @@ export default function App() {
     ).catch((err) => toast.error(tr(`无法保存提醒偏好，${err}`, `Could not save alert preferences. ${err}`)));
   }, [themeMode, localeMode, tr]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || document.querySelector('[role="dialog"], [role="menu"]')) return;
-      if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "z" &&
-          !(e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest("input,textarea,select")))) {
-        e.preventDefault();
-        setUndoLatest(true);
-        setRecordsOpen(true);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        searchRef.current?.focus();
-      } else if (
-        e.key === "/" &&
-        document.activeElement?.tagName !== "INPUT" &&
-        document.activeElement?.tagName !== "TEXTAREA"
-      ) {
-        e.preventDefault();
-        searchRef.current?.focus();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
-
   const includeAllUserRef = useRef(includeAllUser);
   includeAllUserRef.current = includeAllUser;
 
@@ -274,6 +262,7 @@ export default function App() {
     try {
       const { associations: list, comparison } = await api.scanWorkspace(allUser);
       if (scanPending.current || allUser !== includeAllUserRef.current) return;
+      setScanError("");
       setAssociations(list);
       const missingSpecs = Array.from(
         new Set(
@@ -306,15 +295,14 @@ export default function App() {
       }
       return comparison;
     } catch (err) {
-      if (!scanPending.current) {
-        toast.error(tr(`无法读取默认应用，${err}`, `Could not read default apps. ${err}`));
+      if (!scanPending.current && allUser === includeAllUserRef.current) {
+        setScanError(String(err));
+        workspaceRef.current?.scrollTo(0, 0);
       }
     } finally {
       if (!scanPending.current) setLoadingAssoc(false);
     }
-  }, [tr]);
-  const scanWorkspaceRef = useRef(scanWorkspace);
-  scanWorkspaceRef.current = scanWorkspace;
+  }, []);
 
   const loadProfilesAndDiff = useCallback((scan = false) => {
     if (scan) scanPending.current = true;
@@ -328,14 +316,15 @@ export default function App() {
       let diff: DiffReport | null = null;
       do {
         profilePendingRef.current = false;
+        const withScan = scanPending.current;
+        scanPending.current = false;
+        const scanResult = withScan ? scanWorkspace(includeAllUserRef.current) : undefined;
         try {
-          const withScan = scanPending.current;
-          scanPending.current = false;
           const [profs, curSettings, snooze, comparison] = await Promise.all([
             api.listProfiles(),
             api.getAppSettings(),
             api.getWatchdogSnoozeRemaining(),
-            withScan ? scanWorkspace(includeAllUserRef.current) : undefined,
+            scanResult,
           ]);
           if (profilePendingRef.current) continue;
           const id = curSettings.active_profile_id;
@@ -353,9 +342,10 @@ export default function App() {
             healthFixSeqRef.current += 1;
             setBatchOpen(false);
             setSelectedApp(null);
+            setProfileOpen(false);
             setRenameOpen(false);
             setDeleteOpen(false);
-            setCaptureOpen(false);
+            setCaptureTargets(null);
             setLatchFilter("all");
           }
           setSettings(curSettings);
@@ -381,12 +371,14 @@ export default function App() {
           // Publish edited rules and their comparison together, including same-ID refreshes.
           if (!switching) setProfiles(profs);
           setActiveDiff(diff);
-          setProfileLoadFailed(false);
+          setProfileStatus("ready");
         } catch (err) {
+          // A failed profile read must not let an older scan finish after the next one.
+          await scanResult;
           if (profilePendingRef.current) continue;
           diff = null;
           setActiveDiff(null);
-          setProfileLoadFailed(true);
+          setProfileStatus("failed");
           setApplyPreview(null);
           setMissingWizardOpen(false);
           setHealthMissingTarget(null);
@@ -402,10 +394,51 @@ export default function App() {
     return profileInFlightRef.current;
   }, [tr, scanWorkspace]);
 
-  const syncFromSystem = useCallback(() => {
+  const syncFromSystem = useCallback(async () => {
     setStateVersion((v) => v + 1);
-    void loadProfilesAndDiff(true);
+    await loadProfilesAndDiff(true);
   }, [loadProfilesAndDiff]);
+
+  const refreshManually = useCallback(async () => {
+    if (refreshState === "pending") return;
+    setRefreshState("pending");
+    await syncFromSystem();
+    setRefreshState("done");
+  }, [syncFromSystem, refreshState]);
+
+  useEffect(() => {
+    if (refreshState !== "done") return;
+    const timer = window.setTimeout(() => setRefreshState("idle"), 1500);
+    return () => window.clearTimeout(timer);
+  }, [refreshState]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.altKey || e.shiftKey) return;
+      const key = e.key.toLowerCase();
+      const modifier = e.ctrlKey || e.metaKey;
+      const refresh = key === "f5" || (modifier && key === "r");
+      if (refresh) e.preventDefault();
+      const editing = e.target instanceof HTMLElement &&
+        (e.target.isContentEditable || e.target.closest("input,textarea,select"));
+      const undo = e.ctrlKey && key === "z" && !editing;
+      if (document.querySelector('[role="menu"], .das-popover, .das-modal:not([inert])')) return;
+      const sheet = document.querySelector(".das-sheet.open");
+      if (sheet && !(undo && recent.length && sheet.matches(".lt-inspector, .lt-records, .lt-profile-sheet"))) return;
+      if (refresh) {
+        if (!e.repeat) void refreshManually();
+      } else if (undo) {
+        e.preventDefault();
+        if (recent.length) setReview(recent[0]);
+        else setRecordsOpen(true);
+      } else if ((modifier && key === "k") || (key === "/" && !editing && !modifier)) {
+        e.preventDefault();
+        searchRef.current?.select();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [refreshManually, recent, setReview]);
 
   useEffect(() => {
     api.getSystemEnv().then(setEnv).catch((err) => toast.error(tr(`无法读取系统信息，${err}`, `Could not read system information. ${err}`)));
@@ -414,6 +447,9 @@ export default function App() {
   useEffect(() => {
     void loadProfilesAndDiff(true);
   }, [includeAllUser, loadProfilesAndDiff]);
+
+  const reloadRef = useRef(loadProfilesAndDiff);
+  reloadRef.current = loadProfilesAndDiff;
 
   // Main-window update progress listener + live task hydration (persists even if SettingsSheet closes).
   // Register the event listener BEFORE querying `getUpdateStatus` so no terminal event is missed
@@ -463,7 +499,7 @@ export default function App() {
       iconResetGenRef.current += 1;
       iconsRef.current = {};
       setIcons({});
-      void scanWorkspaceRef.current(includeAllUserRef.current);
+      void reloadRef.current(true);
     }).then((fn) => {
       if (disposed) fn();
       else unlistenIcons = fn;
@@ -766,10 +802,15 @@ export default function App() {
     return m;
   }, [associations]);
 
-  const filteredAssociations = useMemo(
+  const { filtered, counts } = useMemo(
     () => filterAssociations(associations, diffMap, selectedCat, activeDiff ? latchFilter : "all", search),
     [associations, diffMap, selectedCat, activeDiff, latchFilter, search]
   );
+  const searchOutsideScope = search.trim() && (selectedCat !== "all" || latchFilter !== "all")
+    ? associations.filter((a) => matchesSearch(search.trim().toLowerCase(), a, diffMap.get(a.target))).length - filtered.length : 0;
+  const missingOnly = selectedCat === "missing";
+  const missingCount = counts.get("missing") ?? 0;
+  const hasMissing = associations.some((a) => a.executable_missing);
   const hasScope = Boolean(search.trim() || selectedCat !== "all" || (activeDiff && latchFilter !== "all"));
   const scopedAbnormal = useMemo(() => {
     if (!hasScope) return abnormalItems;
@@ -777,21 +818,16 @@ export default function App() {
     if (effectiveLatch === "free") return [];
     const q = search.trim().toLowerCase();
     return abnormalItems.filter((item) => {
-      if (selectedCat !== "all" && item.category !== selectedCat) return false;
-      if (!q) return true;
-      const assoc = assocByTarget.get(item.target);
-      return (
-        item.target.toLowerCase().includes(q) ||
-        item.expected_display_name.toLowerCase().includes(q) ||
-        item.expected_prog_id.toLowerCase().includes(q) ||
-        Boolean(item.actual_display_name?.toLowerCase().includes(q)) ||
-        Boolean(item.actual_prog_id?.toLowerCase().includes(q)) ||
-        Boolean(assoc?.display_name?.toLowerCase().includes(q)) ||
-        Boolean(assoc?.effective_prog_id?.toLowerCase().includes(q)) ||
-        Boolean(assoc?.executable?.toLowerCase().includes(q))
-      );
+      const row = assocByTarget.get(item.target);
+      if (selectedCat === "missing") {
+        // Failed saved apps have no restore action. The list offers replacement by app or format.
+        if (!row?.executable_missing || item.status === "target_missing") return false;
+      } else if (selectedCat !== "all" && item.category !== selectedCat) return false;
+      return matchesSearch(q, row, item);
     });
   }, [abnormalItems, assocByTarget, hasScope, activeDiff, latchFilter, selectedCat, search]);
+  const singleResult = Boolean(search.trim() && filtered.length === 1 && !missingOnly);
+  const directDifference = singleResult && scopedAbnormal.length === 1 && scopedAbnormal[0].target === filtered[0].target;
   const previewItems = useMemo(() => scopedAbnormal.filter((item) =>
     applyPreview?.targets.includes(item.target)), [scopedAbnormal, applyPreview]);
   const missingItems = useMemo(
@@ -805,20 +841,14 @@ export default function App() {
     setLatchFilter("all");
   };
 
-  const validAllTargets = useMemo(
-    () => associations.filter((a) => Boolean(a.effective_prog_id)).map((a) => a.target),
-    [associations]
+  const saveTargets = useMemo(
+    () => filtered.filter((a) => a.effective_prog_id && !a.executable_missing).map((a) => a.target),
+    [filtered]
   );
 
-  const validCategoryTargets = useMemo(
-    () =>
-      selectedCat === "all"
-        ? validAllTargets
-        : associations
-            .filter((a) => a.category === selectedCat && Boolean(a.effective_prog_id))
-            .map((a) => a.target),
-    [associations, selectedCat, validAllTargets]
-  );
+  useEffect(() => {
+    workspaceRef.current?.scrollTo(0, 0);
+  }, [selectedCat, latchFilter, search, includeAllUser, ledgerView]);
 
   // Recovery handlers
   const handleConfirmRestoreSelected = async (targets: string[]) => {
@@ -830,9 +860,10 @@ export default function App() {
       setApplyPreview(null);
       const issues = applyIssueSummary(rep, tr);
       if (issues) {
+        if (rep.applied_count) noteDefaults(rep);
         toast.warning(rep.applied_count ? tr(`已按「${activeProfile.name}」更改 ${rep.applied_count} 项，${issues}`, `Applied “${activeProfile.name}” to ${rep.applied_count} formats. ${issues}`) : issues);
       } else if (rep.applied_count > 0) {
-        toast.success(tr(`已按「${activeProfile.name}」更改 ${rep.applied_count} 项默认应用`, `Applied “${activeProfile.name}” to ${rep.applied_count} formats`));
+        noteDefaults(rep, tr(`已按「${activeProfile.name}」更改 ${rep.applied_count} 项默认应用`, `Applied “${activeProfile.name}” to ${rep.applied_count} formats`));
       } else {
         toast.info(tr("所选格式已与配置一致", "Selected formats already match"));
       }
@@ -855,7 +886,7 @@ export default function App() {
         toast.warning(`${item.target} · ${applyIssueSummary(rep, tr)}`);
         syncFromSystem();
       } else if (rep.applied_count > 0) {
-        toast.success(tr(`${item.target} 已按配置改为 ${item.expected_display_name}`, `${item.target} now uses ${item.expected_display_name} from the profile`));
+        noteDefaults(rep, tr(`${item.target} 已按配置改为 ${item.expected_display_name}`, `${item.target} now uses ${item.expected_display_name} from the profile`));
         syncFromSystem();
       } else if (rep.ucpd_protected_count > 0) {
         syncFromSystem();
@@ -874,10 +905,11 @@ export default function App() {
   };
 
   const handleAcceptActual = async (item: DiffItem) => {
-    if (!activeProfile || !item.actual_prog_id) return;
+    if (!activeProfile || !item.actual_prog_id || item.actual_executable_missing || restoringOne || restoringAll) return;
+    setRestoringOne(item.target);
     try {
       const assoc = associations.find((a) => a.target === item.target);
-      await api.upsertRuleInProfile(activeProfile.id, item.target, {
+      const updated = await api.upsertRuleInProfile(activeProfile.id, item.target, {
         ...activeProfile.rules[item.target],
         prog_id: item.actual_prog_id,
         display_name: item.actual_display_name ?? item.actual_prog_id,
@@ -887,10 +919,12 @@ export default function App() {
         guard_mode: item.guard_mode,
       });
       const name = item.actual_display_name ?? item.actual_prog_id;
-      toast.success(tr(`已将 ${item.target} 当前使用的 ${name} 存入「${activeProfile.name}」`, `Saved ${name} for ${item.target} in “${activeProfile.name}”`));
-      syncFromSystem();
+      noteRules(activeProfile, updated, [item.target], tr(`已将 ${item.target} 的 ${name} 存入「${activeProfile.name}」`, `Saved ${name} for ${item.target} in “${activeProfile.name}”`));
+      await syncFromSystem();
     } catch (err) {
       toast.error(tr(`无法更新配置，${err}`, `Could not update the profile. ${err}`));
+    } finally {
+      setRestoringOne(null);
     }
   };
 
@@ -910,132 +944,50 @@ export default function App() {
     }
   };
 
-  const openCaptureModal = (forceAll = false) => {
-    setCaptureMode(activeProfile ? "update" : "new");
-    setCaptureScope(forceAll || selectedCat === "all" ? "all" : "category");
-    setCaptureSetActive(!activeProfile);
-    setCaptureName(activeProfile ? tr(`${activeProfile.name}（当前）`, `${activeProfile.name} (current)`) : tr("日常配置", "Everyday"));
-    setCaptureDesc("");
-    setCaptureOpen(true);
-  };
+  const openCaptureModal = () => setCaptureTargets(filtered.map((a) => a.target));
+  const listUnavailable = !associations.length && (loadingAssoc || !!scanError);
+  const loadingList = listUnavailable && !scanError;
+  const starting = profileStatus === "loading" && loadingList;
+  const refreshing = loadingAssoc || refreshState === "pending";
+  const refreshed = refreshState === "done" && !refreshing && !scanError && profileStatus === "ready";
+  const showGuide = !profiles.length && !hasScope && profileStatus === "ready" && associations.length > 0;
 
-  const handleCaptureSubmit = async () => {
-    const targets = captureScope === "all" ? validAllTargets : validCategoryTargets;
-    if (targets.length === 0) {
-      toast.warning(tr("所选格式尚未设置默认应用", "The selected formats have no default apps"));
-      return;
-    }
-    if (captureMode === "update" && activeProfile) {
-      setCapturing(true);
-      try {
-        await api.mergeCaptureIntoProfile(activeProfile.id, targets);
-        toast.success(tr(`已用当前打开方式更新「${activeProfile.name}」`, `Updated “${activeProfile.name}” with current defaults`));
-        setCaptureOpen(false);
-        await loadProfilesAndDiff();
-      } catch (err) {
-        toast.error(tr(`无法更新配置，${err}`, `Could not update the profile. ${err}`));
-      } finally {
-        setCapturing(false);
-      }
-      return;
-    }
-
-    if (!captureName.trim()) {
-      toast.warning(tr("请输入配置名称", "Enter a profile name"));
-      return;
-    }
-    setCapturing(true);
-    try {
-      const created = await api.captureProfile(
-        captureName.trim(),
-        captureDesc.trim(),
-        targets,
-        captureSetActive
-      );
-      toast.success(
-        captureSetActive
-          ? tr(`已保存并启用「${created.name}」`, `Saved and activated “${created.name}”`)
-          : tr(`已另存为「${created.name}」`, `Saved as “${created.name}”`)
-      );
-      setCaptureOpen(false);
-      await loadProfilesAndDiff();
-    } catch (err) {
-      toast.error(tr(`无法保存配置，${err}`, `Could not save the profile. ${err}`));
-    } finally {
-      setCapturing(false);
-    }
-  };
-
-  const handleOpenPreset = async () => {
-    setPresetBusy(true);
-    try {
-      const pool = await api.getCategoryCandidates(allRecommendedTargets);
-      setPresetPool(pool);
-      setPresetKey("office");
-      setPresetExcluded([]);
-      setPresetOpen(true);
-    } catch (err) {
-      toast.error(tr(`无法读取本机应用，${err}`, `Could not load installed apps. ${err}`));
-    } finally {
-      setPresetBusy(false);
-    }
-  };
-
-  const presetPreview = useMemo(
-    () => (presetPool ? recommendForPreset(presetPool, presetKey) : []),
-    [presetPool, presetKey]
-  );
-
-  const chosenPresetGroups = presetPreview.filter(
-    ({ app }) => !presetExcluded.includes(app.app_key)
-  );
-  const chosenPresetCount = chosenPresetGroups.reduce((n, g) => n + g.targets.length, 0);
-
-  const handleSavePreset = async (activateImmediately: boolean) => {
-    setPresetBusy(true);
-    try {
-      const tpl = PRESET_TEMPLATES[presetKey];
-      const baseName = isEn ? tpl.nameEn : tpl.name;
-      let name = baseName;
-      for (let i = 2; profiles.some((p) => p.name === name); i++) {
-        name = `${baseName} (${i})`;
-      }
-      const saved = await api.saveProfile(
-        buildPresetProfile(chosenPresetGroups, presetKey, name, isEn)
-      );
-      if (activateImmediately) {
-        await api.setActiveProfile(saved.id);
-      }
-      setPresetOpen(false);
-      await loadProfilesAndDiff();
-      toast.success(
-        activateImmediately
-          ? tr(`已保存并启用「${name}」，默认应用保持不变`, `Activated “${name}”. Defaults are unchanged.`)
-          : tr(`已保存「${name}」，可在左上角启用`, `Saved “${name}”. Activate it in the profile menu.`)
-      );
-    } catch (err) {
-      toast.error(tr(`无法创建配置，${err}`, `Could not create the profile. ${err}`));
-    } finally {
-      setPresetBusy(false);
-    }
-  };
-
-  const handleSaveCheck = async (profile: AssocProfile) => {
+  const handleSaveCheck = async (profile: AssocProfile, activate: boolean, targets: string[]) => {
     setCheckSaving(true);
     try {
-      let name = profile.name;
-      for (let i = 2; profiles.some((p) => p.name === name); i++) name = `${profile.name} (${i})`;
-      const saved = await api.saveProfile({ ...profile, name });
-      await api.setActiveProfile(saved.id);
+      const saved = await api.saveProfile(profile);
       setCheckOpen(false);
+      if (!activate) {
+        toast.success(tr(`已保存「${saved.name}」，未切换配置`, `Saved “${saved.name}” without switching profiles`));
+        await loadProfilesAndDiff();
+        return;
+      }
+      try {
+        await api.setActiveProfile(saved.id);
+      } catch (err) {
+        toast.error(tr(`已保存「${saved.name}」，但未能启用。${err}`, `Saved “${saved.name}”, but activation failed. ${err}`));
+        await loadProfilesAndDiff();
+        return;
+      }
       clearScope();
-      const diff = await loadProfilesAndDiff();
-      if (!diff || activeIdRef.current !== saved.id) return;
-      const targets = diff.items
-        .filter((item) => item.status === "drifted" || item.status === "unset")
-        .map((item) => item.target);
-      toast.success(tr(`已启用「${name}」，默认应用保持不变`, `Activated “${name}”. Defaults are unchanged.`));
-      if (targets.length) setApplyPreview({ targets, label: tr("体检所选格式", "Selected during check") });
+      if (!targets.length) {
+        toast.success(tr(`已启用「${saved.name}」，默认应用保持不变`, `Activated “${saved.name}”. Defaults are unchanged.`));
+        await loadProfilesAndDiff();
+        return;
+      }
+      try {
+        const expected = Object.fromEntries(targets.map((t) => [t, profile.rules[t].prog_id]));
+        const rep = await api.applyProfileById(saved.id, true, targets, expected);
+        const issues = applyIssueSummary(rep, tr);
+        const message = tr(`已启用「${saved.name}」，更改了 ${rep.applied_count} 项默认应用`,
+          `Activated “${saved.name}”. Changed ${rep.applied_count} defaults.`);
+        if (issues) toast.warning(message + " · " + issues);
+        if (rep.applied_count) noteDefaults(rep, issues ? undefined : message);
+        else if (!issues) toast.success(message);
+      } catch (err) {
+        toast.error(tr(`已启用「${saved.name}」，默认应用更改未完成。${err}`, `Activated “${saved.name}”. Could not finish changing defaults. ${err}`));
+      }
+      await syncFromSystem();
     } finally {
       setCheckSaving(false);
     }
@@ -1130,7 +1082,8 @@ export default function App() {
     const wasConflict = Boolean(importConflictFile);
     setImportBusy(true);
     try {
-      await api.mergeProfileRules(target.id, selectedRules);
+      const updated = await api.mergeProfileRules(target.id, selectedRules);
+      if (target.id === activeIdRef.current) noteRules(target, updated, Object.keys(selectedRules));
       clearImportModal();
       const diff = await loadProfilesAndDiff();
       const count = Object.keys(selectedRules).length;
@@ -1171,7 +1124,14 @@ export default function App() {
     try {
       const imported = await api.importProfileFile(importPreviewPath);
       if (activate) {
-        await api.setActiveProfile(imported.id);
+        try {
+          await api.setActiveProfile(imported.id);
+        } catch (err) {
+          clearImportModal();
+          await loadProfilesAndDiff();
+          toast.error(tr(`已导入「${imported.name}」，未能启用。${err}`, `Imported “${imported.name}”, but activation failed. ${err}`));
+          return;
+        }
       }
       clearImportModal();
       const diff = await loadProfilesAndDiff();
@@ -1242,22 +1202,6 @@ export default function App() {
     }
   };
 
-  const handleBatchGuardMode = async (mode: GuardMode) => {
-    if (!activeProfile) return;
-    const labels: Record<GuardMode, string> = {
-      notify: tr("仅提醒", "Notify"),
-      auto_restore: tr("自动按配置改回", "Auto-restore from profile"),
-      record_only: tr("仅记录", "Log only"),
-    };
-    try {
-      await api.batchUpdateGuardMode(activeProfile.id, mode);
-      toast.success(tr(`「${activeProfile.name}」中的所有格式已设为“${labels[mode]}”`, `All rules in “${activeProfile.name}” now use “${labels[mode]}”`));
-      await loadProfilesAndDiff();
-    } catch (err) {
-      toast.error(tr(`无法更新配置，${err}`, `Could not update the profile. ${err}`));
-    }
-  };
-
   const handleDeleteProfile = async () => {
     if (!activeProfile) return;
     try {
@@ -1295,6 +1239,7 @@ export default function App() {
   };
 
   const abnormalCount = abnormalItems.length;
+  const hasMissingRule = abnormalItems.some((item) => item.status === "target_missing");
   const latchedRuleCount = activeProfile ? Object.keys(activeProfile.rules).length : 0;
   const pausedCount = Object.keys(activeDiff?.paused_targets ?? {}).length;
   const snoozeMins = Math.ceil(snoozeSecs / 60);
@@ -1331,43 +1276,34 @@ export default function App() {
     availableUpdate.latest_version !== settings.skipped_update_version
   );
 
-  const captureScopeCount =
-    captureScope === "all" ? validAllTargets.length : validCategoryTargets.length;
-
   return (
+    <ChangeProvider value={history}>
     <div className="lt-shell">
+      <GlassOptics />
       <header className="lt-topbar">
         <div className="lt-topbar-inner">
           <div className="lt-topbar-left">
             <ProfilePopover
+              loading={profileStatus === "loading"}
               profiles={profiles}
               activeProfile={activeProfile}
               statusTone={statusTone}
               onSelectProfile={handleSelectProfile}
-              onOpenCapture={() => openCaptureModal(false)}
-              onOpenPreset={handleOpenPreset}
+              onOpenCapture={openCaptureModal}
+              onOpenPreset={() => setPresetOpen(true)}
               onOpenPortable={() => setPortableOpen(true)}
               onOpenHealth={() => setHealthOpen(true)}
               onImportJson={handleImportJson}
-              onOpenRename={() => {
-                if (!activeProfile) return;
-                setEditName(activeProfile.name);
-                setEditDesc(activeProfile.description ?? "");
-                setRenameOpen(true);
-              }}
-              onBatchGuardMode={handleBatchGuardMode}
-              onExportJson={handleExportJson}
-              onExportXml={handleExportXml}
-              onOpenDelete={() => setDeleteOpen(true)}
+              onManage={() => setProfileOpen(true)}
             />
 
-            <span className="lt-topbar-sep" aria-hidden="true" />
+            {!starting && <span className="lt-topbar-sep" aria-hidden="true" />}
 
-            {profileLoadFailed ? (
+            {starting ? null : profileStatus === "failed" ? (
               <button type="button" className="lt-guard-summary clickable" onClick={syncFromSystem}>
                 {tr("核对失败，重试", "Check failed. Retry")}
               </button>
-            ) : activeProfile && !activeDiff ? (
+            ) : profileStatus === "loading" || (activeProfile && !activeDiff) ? (
               <span className="lt-guard-summary">{tr("正在核对…", "Checking…")}</span>
             ) : !activeProfile ? (
               <span className="lt-guard-summary">{tr("未启用配置", "No active profile")}</span>
@@ -1406,13 +1342,13 @@ export default function App() {
                 className="lt-guard-summary clickable alert"
                 onClick={() => {
                   clearScope();
-                  workspaceRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+                  workspaceRef.current?.scrollTo({ top: 0, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
                 }}
                 title={hasScope ? tr("清除筛选，查看全部差异", "Clear filters to see all differences")
                   : tr("查看与配置不同的默认应用", "Show defaults that differ from the profile")}
               >
                 <span className="das-tabular">{abnormalCount}</span>{" "}
-                {tr("项不一致", abnormalCount === 1 ? "differs" : "differ")}
+                {hasMissingRule ? tr("项待处理", "to review") : tr("项不一致", abnormalCount === 1 ? "differs" : "differ")}
               </button>
             )}
           </div>
@@ -1428,13 +1364,32 @@ export default function App() {
                 className="das-search-input"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder={tr("搜索格式或软件", "Search…")}
+                spellCheck={false}
+                placeholder={tr("搜索格式或应用", "Format or app")}
+                aria-label={tr("搜索格式或应用", "Search formats or apps")}
+                aria-keyshortcuts="Control+k /"
+                title={tr("Ctrl+K 搜索，↓ 选择格式，回车查看", "Ctrl+K to search, ↓ to select, Enter to open")}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
+                  if (e.key === "Escape") setSearch("");
+                  if (e.key !== "ArrowDown" && e.key !== "Enter") return;
+                  e.preventDefault();
+                  const list = workspaceRef.current!;
+                  const keys = list.querySelectorAll<HTMLButtonElement>(".lt-sections .lt-key");
+                  const first = keys[0] ?? list.querySelector<HTMLButtonElement>(".lt-stage-ext, .lt-custom-entry button, .lt-outside");
+                  const q = search.trim().toLowerCase().replace(/:$/, "");
+                  const exact = q && Array.from(keys).find(({ dataset }) =>
+                    dataset.ledgerId === q || dataset.ledgerId === "." + q);
+                  const target = exact || first;
+                  target?.focus();
+                  if (e.key === "Enter" && !e.repeat && q && (exact || keys.length <= 1)) target?.click();
+                }}
               />
               {search ? (
                 <button
                   type="button"
                   className="das-search-clear"
-                  onClick={() => setSearch("")}
+                  onClick={() => { setSearch(""); searchRef.current?.focus(); }}
                   aria-label={tr("清空搜索", "Clear search")}
                 >
                   <X size={12} />
@@ -1448,6 +1403,8 @@ export default function App() {
               size="sm"
               variant="secondary"
               icon={<Layers size={13} />}
+              disabled={listUnavailable || (hasScope && !filtered.length)}
+              title={hasScope ? tr(`只修改当前筛选的 ${filtered.length} 种格式`, `Change ${filtered.length} filtered formats only`) : undefined}
               onClick={() => setBatchOpen(true)}
             >
               {tr("批量修改", "Batch")}
@@ -1461,23 +1418,21 @@ export default function App() {
                 variant="ghost"
                 icon={<History size={14} />}
                 onClick={() => setRecordsOpen(true)}
-                title={tr("历史与变更日志 · Ctrl+Z 核对上次修改", "History · Ctrl+Z to review undo")}
+                title={tr("历史与变更日志 · Ctrl+Z 核对最近操作", "History · Ctrl+Z to review undo")}
               >
                 {tr("历史", "History")}
               </Button>
 
-              {activeProfile && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  icon={<ClipboardCheck size={14} />}
-                  onClick={() => setCheckOpen(true)}
-                  disabled={loadingAssoc}
-                  title={tr("默认应用体检", "Default app check")}
-                >
-                  {tr("体检", "Check")}
-                </Button>
-              )}
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={<ClipboardCheck size={14} />}
+                onClick={() => setCheckOpen(true)}
+                disabled={loadingAssoc || listUnavailable}
+                title={tr("默认应用体检", "Default app check")}
+              >
+                {tr("体检", "Check")}
+              </Button>
 
               <Button
                 size="sm"
@@ -1500,70 +1455,159 @@ export default function App() {
             <Button
               size="sm"
               variant="ghost"
-              icon={<RefreshCw size={14} className={loadingAssoc ? "das-spin" : ""} />}
-              onClick={syncFromSystem}
-              title={tr("重新读取系统设置", "Refresh from system")}
+              icon={refreshed ? <Check size={15} className="lt-refreshed" /> :
+                <RefreshCw size={14} className={refreshing ? "das-spin" : ""} />}
+              onClick={refreshManually}
+              aria-busy={refreshing}
+              aria-keyshortcuts="F5 Control+r"
+              title={tr("重新读取系统设置 · F5", "Refresh from system · F5")}
               aria-label={tr("刷新", "Refresh")}
             />
           </div>
         </div>
       </header>
 
-      <main ref={workspaceRef} className="lt-workspace">
-        <div className="lt-canvas">
-          <InterceptionStage
-            key={JSON.stringify([activeProfile?.id, selectedCat, latchFilter, search.trim().toLowerCase()])}
+      <div className="lt-workspace">
+        <FormatNavigator
+          counts={listUnavailable ? null : counts}
+          selectedCat={selectedCat}
+          onSelectCat={setSelectedCat}
+          hasMissing={hasMissing}
+          hasOther={associations.some((a) => a.category === "other")}
+          latchFilter={activeDiff ? latchFilter : null}
+          onLatchFilterChange={setLatchFilter}
+          includeAllUser={includeAllUser}
+          onToggleIncludeAllUser={(next) => {
+            setIncludeAllUser(next);
+            if (!next && selectedCat === "other") setSelectedCat("all");
+          }}
+        />
+        <main className="lt-canvas" ref={workspaceRef}>
+          <div className="lt-results-head">
+            <h1>
+              {missingOnly ? tr("失效关联", "Missing apps")
+                : search.trim() ? tr("搜索结果", "Search results")
+                : selectedCat !== "all" ? categoryLabel(selectedCat)
+                : activeDiff && latchFilter === "latched" ? tr("已加入配置", "In profile")
+                : activeDiff && latchFilter === "free" ? tr("未加入配置", "Not in profile")
+                : tr("全部格式", "All formats")}
+              {!listUnavailable && <span className="lt-result-count">{filtered.length}</span>}
+            </h1>
+            {hasScope && (
+              <Button size="sm" variant="ghost" icon={<X size={12} />} onClick={clearScope}>
+                {tr("清除筛选", "Clear filters")}
+              </Button>
+            )}
+            <span className="lt-refresh-status" role="status">
+              {refreshState === "pending" && !loadingList ? tr("正在刷新…", "Refreshing…")
+                : refreshed ? tr("已刷新", "Refreshed") : ""}
+            </span>
+            {!missingOnly && <div className="lt-results-actions">
+              {!singleResult && <SegmentedControl<LedgerView>
+                value={ledgerView}
+                onChange={setLedgerView}
+                ariaLabel={tr("分组方式", "Group formats")}
+                options={[
+                  { value: "category", label: tr("按分类", "By category") },
+                  { value: "app", label: tr("按应用", "By app") },
+                ]}
+              />}
+              <Button size="sm" icon={<BookmarkPlus size={14} />} onClick={openCaptureModal}
+                disabled={!saveTargets.length || profileStatus !== "ready"}>
+                {hasScope && saveTargets.length
+                  ? tr(`保存打开方式 (${saveTargets.length})`, `Save defaults (${saveTargets.length})`)
+                  : tr("保存打开方式…", "Save defaults…")}
+              </Button>
+            </div>}
+          </div>
+
+          {scanError && (
+            <div className="lt-read-error" role="alert">
+              <details>
+                <summary>{associations.length
+                  ? tr("刷新失败，仍显示上次的结果", "Refresh failed. Showing previous results.")
+                  : tr("无法读取默认应用", "Could not read default apps")}</summary>
+                <div>{scanError}</div>
+              </details>
+              <Button size="sm" variant="secondary" disabled={refreshing} onClick={refreshManually}>
+                {tr("重试", "Retry")}
+              </Button>
+            </div>
+          )}
+
+          {showGuide && (
+            <section className="lt-guide" aria-label={tr("快速更换默认应用", "Quickly change a default")}>
+              <MousePointerClick size={20} aria-hidden />
+              <div>
+                <strong>{tr("更换默认应用", "Change a default app")}</strong>
+                <span>{tr("选一种格式，或直接拖入文件", "Pick a format or drop a file here")}</span>
+              </div>
+              <div className="lt-quick-formats">
+                {[".docx", ".pdf", ".mp4", ".jpg", ".zip"].filter((t) => assocByTarget.has(t)).map((t) => {
+                  const name = assocByTarget.get(t)?.display_name;
+                  return <button type="button" key={t} className="lt-key"
+                    title={name ? tr(`${t} · 当前使用 ${name}`, `${t} · Currently using ${name}`) : t}
+                    onClick={() => setInspectorTarget(t)}>{t}</button>;
+                })}
+              </div>
+              <Button size="sm" variant="soft" onClick={() => searchRef.current?.focus()} icon={<Search size={13} />}>
+                {tr("查找其他格式", "Find a format")}
+              </Button>
+            </section>
+          )}
+
+          {!hasScope && missingCount > 0 && (
+            <button className="lt-missing-summary" type="button" onClick={() => setSelectedCat("missing")}>
+              <FileX2 size={16} aria-hidden />
+              <span>{tr(`${missingCount} 种格式的默认应用已找不到`, `Default apps missing for ${missingCount} formats`)}</span>
+              <strong>{tr("查看并更换", "Review apps")}</strong>
+            </button>
+          )}
+          {searchOutsideScope > 0 && <button className="lt-outside" type="button" onClick={() => {
+            setSelectedCat("all"); setLatchFilter("all"); searchRef.current?.focus();
+          }}>
+            {tr(`筛选外还有 ${searchOutsideScope} 项匹配，查看全部结果`, `${searchOutsideScope} more matches outside this filter. Show all results`)}
+          </button>}
+
+          {scopedAbnormal.length > 0 && <InterceptionStage
+            key={JSON.stringify([activeProfile?.id, selectedCat, latchFilter, search.trim().toLowerCase(), directDifference])}
             activeProfile={activeProfile}
-            loading={(loadingAssoc && !associations.length) || profileLoadFailed}
             associations={associations}
             icons={icons}
             abnormalItems={abnormalItems}
             scopedItems={scopedAbnormal}
             filtered={hasScope}
+            direct={directDifference}
             pausedTargets={activeDiff?.paused_targets}
-            onClearScope={clearScope}
-            onOpenCheck={() => setCheckOpen(true)}
             restoringAll={restoringAll}
             restoringTarget={restoringOne}
             pending={activeDiff?.pending}
             onRetry={handleConfirmRestoreSelected}
-            validAllCount={validAllTargets.length}
-            presetBusy={presetBusy}
             onSelectTarget={(t) => setInspectorTarget(t)}
             onRestoreAll={(targets, label) => setApplyPreview({ targets, label })}
             onRestoreOne={handleRestoreOne}
             onAcceptActual={handleAcceptActual}
             onOpenMissingWizard={(targets) => { setMissingScope(targets); setMissingWizardOpen(true); }}
-            onOpenPreset={handleOpenPreset}
-            onOpenCaptureAll={() => openCaptureModal(true)}
-          />
+          />}
 
-          <LatchLedger
-            filtered={filteredAssociations}
+          {!directDifference && (!scanError || associations.length > 0) && <LatchLedger
+            filtered={filtered}
+            view={missingOnly ? "app" : ledgerView}
+            missingOnly={missingOnly}
+            hasMissing={hasMissing}
             pausedTargets={activeDiff?.paused_targets}
             associations={associations}
-            loading={loadingAssoc && !associations.length}
+            loading={loadingList}
             icons={icons}
             activeProfile={activeProfile}
             diffMap={diffMap}
-            selectedCat={selectedCat}
-            onSelectCat={setSelectedCat}
-            latchFilter={activeDiff ? latchFilter : "all"}
-            onLatchFilterChange={setLatchFilter}
-            includeAllUser={includeAllUser}
-            onToggleIncludeAllUser={(next) => {
-              setIncludeAllUser(next);
-              if (!next && selectedCat === "other") {
-                setSelectedCat("all");
-              }
-            }}
             search={search}
             selectedTarget={inspectorTarget}
             onSelectTarget={(t) => setInspectorTarget(t)}
-            onSelectApp={(app) => setSelectedApp(app)}
-          />
-        </div>
-      </main>
+            onSelectApp={(app) => setSelectedApp(hasScope ? { ...app, scope: filtered.map((a) => a.target) } : app)}
+          />}
+        </main>
+      </div>
 
       {/* Drag & Drop File Overlay */}
       {dragPaths && (
@@ -1588,6 +1632,7 @@ export default function App() {
           <LatchInspector
             target={inspectorTarget}
             summary={inspectorSummary}
+            background={!settings.watchdog_enabled ? "off" : snoozeSecs > 0 ? "paused" : "active"}
             onPauseChange={loadProfilesAndDiff}
             pausedSeconds={inspectorTarget ? activeDiff?.paused_targets?.[inspectorTarget] ?? 0 : 0}
             diff={inspectorTarget ? diffMap.get(inspectorTarget) ?? null : null}
@@ -1595,6 +1640,7 @@ export default function App() {
             stateVersion={stateVersion}
             restoring={restoringOne !== null && restoringOne === inspectorTarget}
             onRestoreOne={handleRestoreOne}
+            onAcceptActual={handleAcceptActual}
             onClose={() => setInspectorTarget(null)}
             onChanged={syncFromSystem}
             onOpenPortableRegister={(ext) => {
@@ -1656,6 +1702,7 @@ export default function App() {
             onClose={() => setHealthOpen(false)}
             onChanged={syncFromSystem}
             onStorageChanged={() => {
+              history.clear();
               importSeqRef.current += 1;
               healthFixSeqRef.current += 1;
               setHealthMissingTarget(null);
@@ -1690,7 +1737,9 @@ export default function App() {
             open={checkOpen}
             associations={associations}
             busy={checkSaving}
-            onCreate={handleSaveCheck}
+            onSave={handleSaveCheck}
+            activeProfile={activeProfile}
+            profiles={profiles}
             onClose={() => setCheckOpen(false)}
           />
         </Suspense>
@@ -1705,6 +1754,7 @@ export default function App() {
                 ? profiles.find((p) => p.id === healthMissingTarget.profile.id) ?? healthMissingTarget.profile
                 : activeProfile
             }
+            active={!healthMissingTarget || healthMissingTarget.profile.id === activeProfile?.id}
             missingItems={healthMissingTarget?.items ?? missingItems}
             onClose={() => {
               setHealthMissingTarget(null);
@@ -1719,7 +1769,8 @@ export default function App() {
         <Suspense fallback={null}>
           <CategoryBatchSheet
             open={batchOpen}
-            initialCategory={selectedCat === "all" ? "documents" : selectedCat}
+            scopedTargets={hasScope ? filtered.map((a) => a.target) : undefined}
+            initialCategory={selectedCat === "all" || selectedCat === "missing" ? "documents" : selectedCat}
             associations={associations}
             activeProfile={activeProfile}
             stateVersion={stateVersion}
@@ -1736,8 +1787,7 @@ export default function App() {
             guardedProfile={settings.watchdog_enabled && snoozeSecs === 0 ? activeProfile : null}
             retentionMode={settings.snapshot_retention_mode ?? "unlimited"}
             stateVersion={stateVersion}
-            undoLatest={undoLatest}
-            onClose={() => { setRecordsOpen(false); setUndoLatest(false); }}
+            onClose={() => setRecordsOpen(false)}
             onRollbackDone={syncFromSystem}
             onRetentionModeChange={handleRetentionModeChange}
           />
@@ -1771,6 +1821,15 @@ export default function App() {
             hasActiveProfile={Boolean(activeProfile)}
             snoozeSecs={snoozeSecs}
             themeMode={themeMode}
+            glass={glass}
+            onGlassChange={(value) => {
+              setGlass(value);
+              try {
+                localStorage.setItem("latch-glass", value);
+              } catch (err) {
+                toast.error(tr(`无法保存外观设置，${err}`, `Could not save appearance. ${err}`));
+              }
+            }}
             availableUpdate={availableUpdate}
             updateTask={updateTask}
             onClose={() => setSettingsOpen(false)}
@@ -1779,6 +1838,7 @@ export default function App() {
             onSnoozeChange={handleSnoozeChange}
             onCheckCompleted={syncFromSystem}
             onStorageChanged={() => {
+              history.clear();
               importSeqRef.current += 1;
               healthFixSeqRef.current += 1;
               setHealthMissingTarget(null);
@@ -1795,217 +1855,67 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Capture / Update Profile Modal */}
-      <Modal
-        open={captureOpen}
-        onClose={() => setCaptureOpen(false)}
-        title={
-          activeProfile
-            ? tr("将当前打开方式存入配置", "Save current defaults to a profile")
-            : tr("将当前打开方式保存为配置", "Save current defaults as a profile")
-        }
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setCaptureOpen(false)}>
-              {tr("取消", "Cancel")}
-            </Button>
-            <Button
-              variant="primary"
-              loading={capturing}
-              disabled={captureScopeCount === 0}
-              onClick={handleCaptureSubmit}
-            >
-              {captureMode === "update" && activeProfile
-                ? tr(`更新配置 (${captureScopeCount})`, `Update ${captureScopeCount} rules`)
-                : captureSetActive
-                ? tr(`保存并启用 (${captureScopeCount})`, `Save & activate (${captureScopeCount})`)
-                : tr(`另存配置 (${captureScopeCount})`, `Save profile (${captureScopeCount})`)}
-            </Button>
-          </>
-        }
-      >
-        {activeProfile && (
-          <div className="das-field">
-            <span className="das-field-label">{tr("保存方式", "Action")}</span>
-            <SegmentedControl<"update" | "new">
-              value={captureMode}
-              ariaLabel={tr("保存方式", "Action")}
-              onChange={setCaptureMode}
-              options={[
-                { value: "update", label: tr("更新当前配置", "Update active profile") },
-                { value: "new", label: tr("另存为新配置", "Save as new") },
-              ]}
-            />
-          </div>
-        )}
+      {captureTargets !== null && (
+        <Suspense fallback={null}>
+          <CaptureProfileModal
+            associations={associations}
+            initialTargets={captureTargets}
+            activeProfile={activeProfile}
+            icons={icons}
+            onClose={() => setCaptureTargets(null)}
+            onSaved={() => {
+              setCaptureTargets(null);
+              void loadProfilesAndDiff();
+            }}
+          />
+        </Suspense>
+      )}
 
-        <div className="das-field">
-          <span className="das-field-label">{tr("保存范围", "Scope")}</span>
-          {selectedCat === "all" ? (
-            <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
-              {tr("已读取的 ", "All ")}
-              <strong className="das-tabular">{validAllTargets.length}</strong>{" "}
-              {tr("项默认应用", "detected defaults")}
-            </div>
-          ) : (
-            <SegmentedControl<"all" | "category">
-              value={captureScope}
-              ariaLabel={tr("保存范围", "Scope")}
-              onChange={setCaptureScope}
-              options={[
-                { value: "all", label: tr("全部格式", "All scanned formats"), count: validAllTargets.length },
-                {
-                  value: "category",
-                  label: tr(`仅${categoryLabel(selectedCat)}`, `${categoryLabel(selectedCat)} only`),
-                  count: validCategoryTargets.length,
-                },
-              ]}
-            />
-          )}
-        </div>
+      {presetOpen && (
+        <Suspense fallback={null}>
+          <PresetModal
+            profiles={profiles}
+            onClose={() => setPresetOpen(false)}
+            onSaved={() => {
+              setPresetOpen(false);
+              void loadProfilesAndDiff();
+            }}
+          />
+        </Suspense>
+      )}
 
-        {(search.trim() || latchFilter !== "all") && (
-          <div className="lt-review-note">{tr("搜索和列表筛选不影响保存范围。", "Search and list filters do not limit what gets saved.")}</div>
-        )}
-        {captureMode === "update" && activeProfile ? (
-          <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
-            {tr(
-              `用 Windows 当前的默认应用更新「${activeProfile.name}」，保留已有的保护方式。`,
-              `Update “${activeProfile.name}” from Windows defaults. Existing protection modes stay unchanged.`
-            )}
-          </div>
-        ) : (
-          <>
-            <div className="das-field">
-              <label className="das-field-label" htmlFor="lt-capture-name">
-                {tr("配置名称", "Profile name")}
-              </label>
-              <input
-                id="lt-capture-name"
-                className="das-input"
-                value={captureName}
-                onChange={(e) => setCaptureName(e.target.value)}
-                placeholder={tr("例如：日常办公", "e.g. Daily Office")}
-              />
-            </div>
-            <div className="das-field">
-              <label className="das-field-label" htmlFor="lt-capture-desc">
-                {tr("备注（可选）", "Notes (optional)")}
-              </label>
-              <input
-                id="lt-capture-desc"
-                className="das-input"
-                value={captureDesc}
-                onChange={(e) => setCaptureDesc(e.target.value)}
-                placeholder={tr("简短说明用途", "Short note")}
-              />
-            </div>
-            {activeProfile && (
-              <label className="lt-inline-switch" style={{ justifyContent: "space-between" }}>
-                <span>{tr("保存后立即启用此配置", "Activate after saving")}</span>
-                <Switch
-                  checked={captureSetActive}
-                  onChange={setCaptureSetActive}
-                  ariaLabel={tr("保存后立即启用此配置", "Activate after saving")}
-                />
-              </label>
-            )}
-          </>
-        )}
-      </Modal>
-
-      {/* Multi-Template Built-in Preset Preview Modal */}
-      <Modal
-        open={presetOpen}
-        wide
-        onClose={() => !presetBusy && setPresetOpen(false)}
-        title={tr("选择内置推荐配置", "Built-in Presets")}
-        footer={
-          <>
-            <Button variant="ghost" disabled={presetBusy} onClick={() => setPresetOpen(false)}>
-              {tr("取消", "Cancel")}
-            </Button>
-            <Button
-              variant="secondary"
-              disabled={!chosenPresetCount || presetBusy}
-              onClick={() => handleSavePreset(false)}
-            >
-              {tr("仅保存", "Save only")}
-            </Button>
-            <Button
-              variant="primary"
-              loading={presetBusy}
-              disabled={!chosenPresetCount}
-              onClick={() => handleSavePreset(true)}
-            >
-              {tr(`保存并启用 (${chosenPresetCount})`, `Save & activate (${chosenPresetCount})`)}
-            </Button>
-          </>
-        }
-      >
-        <SegmentedControl<PresetKey>
-          value={presetKey}
-          ariaLabel={tr("推荐模板分类", "Preset template")}
-          onChange={(k) => {
-            setPresetKey(k);
-            setPresetExcluded([]);
-          }}
-          options={PRESET_LIST.map((tpl) => ({
-            value: tpl.key,
-            label:
-              tpl.key === "office"
-                ? tr("日常办公", "Daily Office")
-                : tpl.key === "developer"
-                  ? tr("开发者极简", "Developer")
-                  : tr("影音与阅读", "Media & Reading"),
-          }))}
-        />
-        <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
-          {tr(
-            "保存后，Windows 默认应用保持不变。新配置的保护方式为「仅提醒」。",
-            "Save the checked defaults as notify-only rules. Windows defaults stay unchanged."
-          )}
-        </div>
-        {presetPreview.length === 0 ? (
-          <div className="das-card">
-            <div className="das-empty" style={{ padding: "24px 16px" }}>
-              <div className="das-empty-title">{tr("未匹配到相关软件", "No matching apps found")}</div>
-              <div className="das-empty-desc">
-                {tr("可切换模板，或直接保存当前默认打开方式。", "Try another preset or capture your current defaults.")}
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div className="das-preset-list">
-            {presetPreview.map(({ app, targets }) => {
-              const checked = !presetExcluded.includes(app.app_key);
-              return (
-                <label key={app.app_key} className="das-preset-item">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() =>
-                      setPresetExcluded((keys) =>
-                        checked ? [...keys, app.app_key] : keys.filter((k) => k !== app.app_key)
-                      )
-                    }
-                  />
-                  <div>
-                    <span>{app.display_name}</span>
-                    <small>{targets.join("  ")}</small>
-                  </div>
-                </label>
-              );
-            })}
-          </div>
-        )}
-      </Modal>
+      {profileOpen && activeProfile && (
+        <Suspense fallback={null}>
+          <ProfileSheet
+            key={activeProfile.id}
+            profile={activeProfile}
+            diffMap={diffMap}
+            background={!settings.watchdog_enabled ? "off" : snoozeSecs > 0 ? "paused" : "active"}
+            pausedTargets={activeDiff?.paused_targets}
+            onClose={() => setProfileOpen(false)}
+            onRename={() => {
+              setEditName(activeProfile.name);
+              setEditDesc(activeProfile.description);
+              setRenameOpen(true);
+            }}
+            onDeactivate={() => handleSelectProfile(null)}
+            onDelete={() => setDeleteOpen(true)}
+            onExportJson={handleExportJson}
+            onExportXml={handleExportXml}
+            onSelectTarget={(target) => {
+              setProfileOpen(false);
+              setInspectorTarget(target);
+            }}
+            onChanged={loadProfilesAndDiff}
+          />
+        </Suspense>
+      )}
 
       {/* Rename Profile Modal */}
       <Modal
         open={renameOpen}
         onClose={() => setRenameOpen(false)}
-        title={tr("重命名配置", "Rename Profile")}
+        title={tr("编辑配置", "Edit profile")}
         footer={
           <>
             <Button variant="ghost" onClick={() => setRenameOpen(false)}>
@@ -2065,7 +1975,10 @@ export default function App() {
         </div>
       </Modal>
 
+      <ChangeReview guardedProfile={settings.watchdog_enabled && snoozeSecs === 0 ? activeProfile : null}
+        stateVersion={stateVersion} onChanged={syncFromSystem} />
       <Toaster />
     </div>
+    </ChangeProvider>
   );
 }

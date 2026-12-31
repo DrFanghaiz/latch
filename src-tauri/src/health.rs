@@ -772,6 +772,7 @@ pub(super) async fn list_missing_rules_for_profile(
     tauri::async_runtime::spawn_blocking(move || {
         let (_, profile) = state.load_profile(&profile_id)?;
         let mut items = Vec::new();
+        let mut meta = das_core::assoc::ProgIdMetaCache::default();
         for (target, rule) in &profile.rules {
             if is_prog_id_valid(&rule.prog_id) {
                 continue;
@@ -785,6 +786,7 @@ pub(super) async fn list_missing_rules_for_profile(
                 status: DiffStatus::TargetMissing,
                 expected_prog_id: rule.prog_id.clone(),
                 expected_display_name: rule.display_name.clone(),
+                actual_executable_missing: actual.as_deref().is_some_and(|id| meta.executable_missing(id)),
                 actual_prog_id: actual,
                 actual_display_name,
                 guard_mode: rule.guard_mode,

@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="fold" x1="0" y1="0" x2=".66" y2="1">
+      <stop stop-color="#76e2ff"/>
+      <stop offset=".23" stop-color="#3993fb"/>
+      <stop offset=".46" stop-color="#3253d9"/>
+      <stop offset=".69" stop-color="#658aff"/>
+      <stop offset="1" stop-color="#9adaff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="crest" x2="1" y2=".2">
+      <stop stop-color="#173eae" stop-opacity=".45"/>
+      <stop offset=".41" stop-color="#437fff"/>
+      <stop offset=".81" stop-color="#69dfff"/>
+      <stop offset="1" stop-color="#ebfaff"/>
+    </linearGradient>
+    <linearGradient id="veil" x1="0" y1="1" x2=".9" y2="0">
+      <stop stop-color="#285dff" stop-opacity=".15"/>
+      <stop offset=".38" stop-color="#53cbff" stop-opacity=".72"/>
+      <stop offset=".65" stop-color="#6790fc"/>
+      <stop offset=".92" stop-color="#4a6af0" stop-opacity=".6"/>
+      <stop offset="1" stop-color="#92c6ff" stop-opacity=".1"/>
+    </linearGradient>
+    <linearGradient id="shine" x2="0" y2="1">
+      <stop stop-color="#fff" stop-opacity=".95"/>
+      <stop offset=".46" stop-color="#e7f9ff" stop-opacity=".1"/>
+      <stop offset="1" stop-color="#bdedff" stop-opacity=".9"/>
+    </linearGradient>
+    <radialGradient id="roll" cx=".08" cy=".7" r=".89">
+      <stop stop-color="#2241bd" stop-opacity="0"/>
+      <stop offset=".66" stop-color="#3766d4" stop-opacity=".38"/>
+      <stop offset=".94" stop-color="#70c4ff"/>
+      <stop offset="1" stop-color="#c9f6ff"/>
+    </radialGradient>
+  </defs>
+  <g stroke="url(#shine)" stroke-width="1.6">
+    <path fill="url(#fold)" d="M-60 -40H352C169 43 254 228 -60 330Z"/>
+    <path fill="url(#veil)" d="M-60 39C154 -3 158 173 279 284L425 461C261 412 139 245 -60 294Z"/>
+    <path fill="url(#crest)" d="M-60 106C78 102 232 215 165 427S30 693 88 842H-60Z"/>
+    <path fill="url(#fold)" d="M-60 193C20 275 154 270 237 430S189 714 396 842H-60Z"/>
+    <path fill="url(#roll)" d="M-60 240C211 309 247 459 153 577S73 792 177 850H-60Z"/>
+    <path fill="url(#crest)" opacity=".77" d="M-60 763C63 563 134 635 225 684S361 824 440 845H-60Z"/>
+    <path fill="url(#veil)" d="M575 -40C818 8 768 157 1044 153S1148 72 1270 216V-40Z"/>
+    <path fill="url(#fold)" d="M799 -40C969 10 1030 251 1260 199V-40Z"/>
+    <path fill="url(#crest)" d="M922 -40C1061 127 1199 36 1260 172V-40Z"/>
+    <path fill="url(#veil)" d="M727 850C1010 812 1044 592 1260 485V850Z"/>
+  </g>
+</svg>

@@ -122,32 +122,38 @@ export function checkDefaultApps(associations: AssocSummary[], apps: CategoryApp
     options: CategoryAppOption[];
     suggested?: CategoryAppOption;
     current?: CategoryAppOption;
+    missingName?: string;
     differs: boolean;
   }>();
   const unavailable: string[] = [];
-  for (const { target, category } of associations) {
+  for (const row of associations) {
+    const { target, category } = row;
     const options = apps.filter((app) => app.target_prog_ids[target]);
-    if (!options.length) {
+    if (!options.length && !row.executable_missing) {
       unavailable.push(target);
       continue;
     }
     const suggested = suggestions.get(target);
     // The candidate query includes the live default, even if the main list still shows an old one.
     const current = options.find((app) => app.already_current_targets.includes(target));
+    const missingName = !current && row.executable_missing
+      ? row.display_name || row.effective_prog_id || row.executable || undefined
+      : undefined;
     // Share a picker only if all formats have exactly the same compatible apps.
     const key = JSON.stringify([
-      category, current?.app_key, suggested?.app_key,
+      category, current?.app_key, suggested?.app_key, missingName,
       options.map((app) => app.app_key).sort(),
     ]);
     const group = groups.get(key);
     if (group) group.targets.push(target);
     else groups.set(key, {
-      key, targets: [target], options, current, suggested,
+      key, targets: [target], options, current, suggested, missingName,
       differs: Boolean(suggested && suggested !== current),
     });
   }
   return {
-    groups: Array.from(groups.values()).sort((a, b) => Number(b.differs) - Number(a.differs)),
+    groups: Array.from(groups.values()).sort((a, b) =>
+      Number(!!b.missingName) - Number(!!a.missingName) || Number(b.differs) - Number(a.differs)),
     unavailable,
   };
 }

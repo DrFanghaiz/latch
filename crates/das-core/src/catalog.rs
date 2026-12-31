@@ -1,8 +1,7 @@
 //! Curated association categories, UCPD risk hints, and system-wide user association scanning.
 
 use crate::assoc::{
-    is_protocol, normalize_target, query_current_default, resolve_prog_id_display_name_with_exe,
-    resolve_prog_id_executable, resolve_prog_id_icon_with_exe, AssocQuerySession, ProgIdMetaCache,
+    is_protocol, normalize_target, query_current_default, AssocQuerySession, ProgIdMetaCache,
 };
 use crate::deeplink::{resolve_settings_deeplink, DeepLinkIndex, DeepLinkResult};
 use crate::reg::{RegKey, HKEY_CURRENT_USER};
@@ -131,6 +130,8 @@ pub struct AssocSummary {
     pub effective_prog_id: Option<String>,
     pub display_name: Option<String>,
     pub executable: Option<String>,
+    #[serde(default)]
+    pub executable_missing: bool,
     pub resolved_icon: Option<String>,
     pub deeplink: Option<DeepLinkResult>,
 }
@@ -138,15 +139,11 @@ pub struct AssocSummary {
 pub fn build_summary(target: &str) -> Result<AssocSummary, String> {
     let norm = normalize_target(target);
     let effective_prog_id = query_current_default(&norm)?;
-    let executable = effective_prog_id
-        .as_deref()
-        .and_then(resolve_prog_id_executable);
-    let display_name = effective_prog_id
-        .as_deref()
-        .map(|pid| resolve_prog_id_display_name_with_exe(pid, Some(executable.as_deref())));
-    let resolved_icon = effective_prog_id
-        .as_deref()
-        .and_then(|pid| resolve_prog_id_icon_with_exe(pid, Some(executable.as_deref())).1);
+    let mut meta_cache = ProgIdMetaCache::default();
+    let pid = effective_prog_id.as_deref();
+    let executable = pid.and_then(|id| meta_cache.executable(id));
+    let display_name = pid.map(|id| meta_cache.display_name(id));
+    let resolved_icon = pid.and_then(|id| meta_cache.icon(id).1);
     let deeplink = effective_prog_id
         .as_deref()
         .map(|pid| resolve_settings_deeplink(pid, Some(&norm)));
@@ -156,6 +153,7 @@ pub fn build_summary(target: &str) -> Result<AssocSummary, String> {
         is_protocol: is_protocol(&norm),
         likely_ucpd_protected: is_likely_ucpd_protected(&norm),
         target: norm,
+        executable_missing: effective_prog_id.as_deref().is_some_and(|id| meta_cache.executable_missing(id)),
         effective_prog_id,
         display_name,
         executable,
@@ -190,6 +188,7 @@ fn build_summary_with_ctx(
         is_protocol: is_protocol(&norm),
         likely_ucpd_protected: is_likely_ucpd_protected(&norm),
         target: norm,
+        executable_missing: effective_prog_id.as_deref().is_some_and(|id| meta_cache.executable_missing(id)),
         effective_prog_id,
         display_name,
         executable,
@@ -333,7 +332,7 @@ mod tests {
         for target in [".pdf", ".docx", ".txt", ".png", ".mp4", ".zip", "https", ".md"] {
             if let Ok(Some(pid)) = query_current_default(target) {
                 let standalone = resolve_settings_deeplink(&pid, Some(target));
-                let exe = resolve_prog_id_executable(&pid);
+                let exe = crate::assoc::resolve_prog_id_executable(&pid);
                 let indexed = idx.resolve_with_exe(&pid, Some(target), Some(exe.as_deref()));
                 assert_eq!(
                     indexed.uri, standalone.uri,

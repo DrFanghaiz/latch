@@ -1,11 +1,40 @@
 import { ExternalLink, RotateCcw } from "lucide-react";
+import { useChanges } from "./ChangeHistory";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import type { AssocProfile, AssocSummary, BatchApplyReport, CategoryAppOption } from "../types";
 import { applyIssueSummary, failedToApply, pendingSettingsItems } from "../utils/applyFeedback";
-import { Button, toast } from "./ui";
+import { Button, Switch, toast } from "./ui";
 
 export type BatchSettingsReport = Pick<BatchApplyReport, "profile_name" | "items"> & { app: CategoryAppOption };
+
+export function BatchProfileSync({ profile, app, targets, checked, busy, onChange }: {
+  profile: AssocProfile | null;
+  app: CategoryAppOption | null;
+  targets: string[];
+  checked: boolean;
+  busy: boolean;
+  onChange: (enabled: boolean) => void;
+}) {
+  const { tr } = useI18n();
+  if (!profile) return <span />;
+  const label = tr(`同时保存到「${profile.name}」`, `Also save to “${profile.name}”`);
+  const added = checked ? targets.filter((t) => !profile.rules[t]) : [];
+  const mayRevert = !checked && app && targets.some((t) => profile.rules[t]?.guard_mode === "auto_restore"
+    && profile.rules[t].prog_id.toLowerCase() !== app.target_prog_ids[t].toLowerCase());
+  return <div className="lt-category-sync">
+    <label className="lt-inline-switch">
+      <Switch checked={checked} disabled={busy} onChange={onChange} ariaLabel={label} />
+      <span title={label}>{label}</span>
+    </label>
+    {added.length > 0 && <span className="lt-count-quiet" title={added.join(", ")}>
+      {tr(`将新增 ${added.length} 项`, `New rules (${added.length})`)} · {added.join(" ")}
+    </span>}
+    {mayRevert && <span className="lt-count-quiet">
+      {tr("配置中的「自动改回」可能撤销本次更改", "Auto-restore may undo these changes.")}
+    </span>}
+  </div>;
+}
 
 interface BatchSettingsPanelProps {
   report: BatchSettingsReport;
@@ -20,6 +49,7 @@ interface BatchSettingsPanelProps {
 export function BatchSettingsPanel({
   report, associations, syncTo, onChanged, busy, setApplying, onReport,
 }: BatchSettingsPanelProps) {
+  const { noteRules, noteDefaults } = useChanges();
   const { tr } = useI18n();
   const items = pendingSettingsItems(report, associations);
   const current = new Map(associations.map((a) => [a.target, a.effective_prog_id]));
@@ -43,8 +73,10 @@ export function BatchSettingsPanel({
       const remaining = unresolved.filter((item) => !retryable.includes(item));
       onReport({ ...report, items: [...remaining, ...result.items] });
       const issues = applyIssueSummary(result, tr);
-      if (issues) toast.warning(issues);
-      else toast.success(tr(`已确认重试的格式都使用 ${report.app.display_name}`, `Retried formats now use ${report.app.display_name}`));
+      if (issues) {
+        if (result.applied_count) noteDefaults(result);
+        toast.warning(issues);
+      } else noteDefaults(result, tr(`已确认重试的格式都使用 ${report.app.display_name}`, `Retried formats now use ${report.app.display_name}`));
       onChanged();
     } catch (e) {
       toast.error(tr(`重试失败，${e}`, `Retry failed. ${e}`));
@@ -58,7 +90,7 @@ export function BatchSettingsPanel({
       const { app } = report;
       const rule = syncTo.rules[target];
       try {
-        await api.upsertRuleInProfile(syncTo.id, target, {
+        const updated = await api.upsertRuleInProfile(syncTo.id, target, {
           ...rule,
           prog_id: progId,
           display_name: app.display_name,
@@ -67,7 +99,7 @@ export function BatchSettingsPanel({
             : null,
           guard_mode: rule?.guard_mode ?? "notify",
         });
-        toast.info(tr(`已更新 ${target} 的配置，请在 Windows 设置中选择 ${app.display_name}`, `Profile updated for ${target}. Choose ${app.display_name} in Windows Settings.`));
+        noteRules(syncTo, updated, [target], tr(`已更新 ${target} 的配置，请在 Windows 设置中选择 ${app.display_name}`, `Profile updated for ${target}. Choose ${app.display_name} in Windows Settings.`));
         onChanged();
       } catch (err) {
         toast.error(tr(`配置未同步：${String(err)}`, `Profile sync failed: ${String(err)}`));

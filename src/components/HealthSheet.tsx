@@ -539,7 +539,9 @@ export function HealthSheet({
                             <span className="das-app-sub">
                               {tr(
                                 `${item.missing.length} 项格式指定的软件在本机未找到`,
-                                `${item.missing.length} formats point to apps not found on this PC`
+                                item.missing.length === 1
+                                  ? "1 format uses an app missing from this PC"
+                                  : `${item.missing.length} formats use apps missing from this PC`
                               )}
                             </span>
                             <div className="lt-snap-chips">

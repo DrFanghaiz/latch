@@ -7,7 +7,7 @@ import { applyIssueSummary, failedToApply, pendingSettingsItems } from "../utils
 import { Button, Modal, toast } from "./ui";
 
 export type HistorySource =
-  | { kind: "snapshot"; path: string; time: string; targets?: string[] }
+  | { kind: "snapshot"; path: string; time?: string; targets?: string[] }
   | { kind: "cleanup"; path: string; time?: string };
 
 interface Props {
@@ -25,7 +25,8 @@ const enabled = (row: Row) => "status" in row
   : !row.blocked_reason;
 function conflictsWithGuard(row: Row, profile?: AssocProfile | null) {
   if (!("status" in row) || !enabled(row)) return false;
-  const rule = profile?.rules[row.target];
+  const edit = row.profile_change;
+  const rule = edit?.can_restore && edit.profile_id === profile?.id ? edit.before : profile?.rules[row.target];
   return rule?.guard_mode === "auto_restore" && rule.prog_id.toLowerCase() !== row.prog_id?.toLowerCase();
 }
 
@@ -65,6 +66,7 @@ export function HistoryRestoreModal({ source, guardedProfile, stateVersion, onCl
         if ("status" in row) {
           return "status" in old && old.current_prog_id === row.current_prog_id
             && old.prog_id === row.prog_id && old.status === row.status
+            && JSON.stringify(old.profile_change) === JSON.stringify(row.profile_change)
             && conflictsWithGuard(old, prior?.profile) === conflictsWithGuard(row, guardedProfile);
         }
         return !("status" in old) && old.missing_path === row.missing_path;
@@ -88,6 +90,7 @@ export function HistoryRestoreModal({ source, guardedProfile, stateVersion, onCl
   const failed = new Map(outstanding.filter(failedToApply).map((it) => [it.target, it]));
   const checked = rows.filter((r) => enabled(r) && selected.has(keyOf(r)));
   const defaults = rows.filter((r) => suggested(r) && !links.has(keyOf(r)));
+  const hasLinkedRules = rows.some((r) => "status" in r && enabled(r) && r.profile_change?.can_restore);
   const hasGuardConflict = rows.some((r) => conflictsWithGuard(r, guardedProfile));
   const hasCaution = rows.some((r) => enabled(r) && !suggested(r));
   const toggle = (id: string) => {
@@ -122,10 +125,10 @@ export function HistoryRestoreModal({ source, guardedProfile, stateVersion, onCl
         complete = !issues && !remaining.length;
         if (!complete) {
           setAttempted([...remaining, ...result.items]);
-          if (issues && !result.items.length) setFeedback(issues);
+          if (issues && (!result.items.length || result.profile_sync_error)) setFeedback(issues);
         } else {
           toast.success(result.applied_count
-            ? tr(`已按 ${source.time} 的备份还原 ${result.applied_count} 项默认应用`, `Restored ${result.applied_count} defaults from the ${source.time} backup`)
+            ? tr(`已还原 ${result.applied_count} 项默认应用`, `Restored ${result.applied_count} defaults`)
             : tr("当前与备份一致", "Already matches this backup"));
         }
       }
@@ -161,7 +164,8 @@ export function HistoryRestoreModal({ source, guardedProfile, stateVersion, onCl
       open wide onClose={() => !busy && onClose()}
       title={cleanup
         ? source.time ? tr(`撤销 ${source.time} 的清理`, `Undo cleanup from ${source.time}`) : tr("撤销本次清理", "Undo last cleanup")
-        : tr(`从 ${source.time} 的备份还原`, `Restore from the ${source.time} backup`)}
+        : source.time ? tr(`从 ${source.time} 的备份还原`, `Restore from the ${source.time} backup`)
+        : tr("撤销默认应用更改", "Undo default app changes")}
       footer={
         <>
           <Button variant="ghost" size="sm" disabled={busy || loading} icon={<RefreshCw size={13} className={loading ? "das-spin" : ""} />}
@@ -180,8 +184,8 @@ export function HistoryRestoreModal({ source, guardedProfile, stateVersion, onCl
       <div className="lt-review-bar">
         <span>{cleanup
           ? tr("只放回「打开方式」记录，不会重新安装应用。", "Restores Open with entries without reinstalling apps.")
-          : scope ? tr(`仅还原 ${scope.join("、")} 的默认应用。不会更改配置。`, `Restore only ${scope.join(", ")}. Your profile stays unchanged.`)
-          : tr("当前默认应用 → 备份中的应用。不会更改配置。", "Current app → Backed-up app. Your profile stays unchanged.")}</span>
+          : hasLinkedRules ? tr("当前 → 修改前。下方标出的配置也会一起还原。", "Current → Previous. Marked profile edits will also be undone.")
+          : tr("当前 → 修改前。仅更改 Windows 默认应用。", "Current → Previous. Only Windows defaults will change.")}</span>
         {(checked.length > 0 || defaults.length > 0) && !error && (
           <Button size="sm" variant="ghost" disabled={disabled}
             onClick={() => setSelected(checked.length ? new Set() : new Set(defaults.map(keyOf)))}>
@@ -221,6 +225,13 @@ export function HistoryRestoreModal({ source, guardedProfile, stateVersion, onCl
                           title={failure && "Err" in failure ? failure.Err : row.error ?? (row.status === "changed"
                             ? tr("当前应用与备份后要设置的应用不同，请确认是否覆盖", "The current app differs from the one the original action was meant to set. Check before replacing it.")
                             : undefined)}>{note}</span>}
+                        {active && row.profile_change && <span className="lt-review-profile">
+                          {row.profile_change.can_restore
+                            ? row.profile_change.before
+                              ? tr(`「${row.profile_change.profile_name}」也改回 ${row.profile_change.before.display_name}`, `Also restore ${row.profile_change.before.display_name} in “${row.profile_change.profile_name}”`)
+                              : tr(`同时从「${row.profile_change.profile_name}」移除这条新规则`, `Also remove the new rule from “${row.profile_change.profile_name}”`)
+                            : tr("配置已切换或规则已变化，保留现有配置", "Profile or rule changed. Keeping the current rule.")}
+                        </span>}
                       </>
                     ) : (
                       <>

@@ -1,15 +1,12 @@
 import { Fragment, useEffect, useState } from "react";
 import {
   ArrowRight,
-  BookmarkPlus,
   ChevronDown,
   ChevronUp,
   ExternalLink,
   Pause,
   RotateCcw,
   Shield,
-  Sparkles,
-  Stethoscope,
   Wrench,
   X,
 } from "lucide-react";
@@ -24,54 +21,42 @@ const canRestore = (item: DiffItem) => item.status === "drifted" || item.status 
 
 interface InterceptionStageProps {
   activeProfile: AssocProfile | null;
-  loading: boolean;
   associations: AssocSummary[];
   icons: Record<string, string>;
   abnormalItems: DiffItem[];
   scopedItems: DiffItem[];
   filtered: boolean;
+  direct: boolean;
   pausedTargets?: Record<string, number>;
   restoringAll: boolean;
   restoringTarget: string | null;
   pending?: Record<string, RestoreIssue>;
   onRetry: (targets: string[]) => void;
-  validAllCount: number;
-  presetBusy: boolean;
   onSelectTarget: (target: string) => void;
-  onClearScope: () => void;
   onRestoreAll: (targets: string[], scopeLabel?: string) => void;
   onRestoreOne: (item: DiffItem) => void;
   onAcceptActual: (item: DiffItem) => void;
   onOpenMissingWizard: (targets: string[]) => void;
-  onOpenCheck: () => void;
-  onOpenPreset: () => void;
-  onOpenCaptureAll: () => void;
 }
 
 export function InterceptionStage({
   activeProfile,
-  loading,
   associations,
   icons,
   abnormalItems,
   scopedItems,
   filtered,
+  direct,
   pausedTargets = {},
   restoringAll,
   restoringTarget,
   pending = {},
   onRetry,
-  validAllCount,
-  presetBusy,
   onSelectTarget,
-  onClearScope,
   onRestoreAll,
   onRestoreOne,
   onAcceptActual,
   onOpenMissingWizard,
-  onOpenCheck,
-  onOpenPreset,
-  onOpenCaptureAll,
 }: InterceptionStageProps) {
   const { tr } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
@@ -106,12 +91,35 @@ export function InterceptionStage({
   };
 
   const byTarget = new Map<string, AssocSummary>();
-  const iconByAppName = new Map<string, string>();
+  const iconByProgId = new Map<string, string>();
   for (const a of associations) {
     byTarget.set(a.target, a);
     const url = a.resolved_icon ? icons[a.resolved_icon] : undefined;
-    if (url && a.display_name) iconByAppName.set(a.display_name, url);
+    if (url && a.effective_prog_id) iconByProgId.set(a.effective_prog_id.toLowerCase(), url);
   }
+
+  const savedIcon = (item: DiffItem) => {
+    if (item.status === "target_missing") return;
+    const progId = item.expected_prog_id.toLowerCase();
+    const exact = iconByProgId.get(progId);
+    if (exact) return exact;
+
+    // One executable can register several ProgIDs. Never infer identity from a display name alone.
+    const rule = activeProfile?.rules[item.target];
+    if (!rule?.executable_hint || rule.prog_id.toLowerCase() !== progId) return;
+    const hint = rule.executable_hint.toLowerCase();
+    let path: string | undefined;
+    let url: string | undefined;
+    for (const a of associations) {
+      if (a.display_name !== item.expected_display_name || !a.executable) continue;
+      const exe = a.executable.toLowerCase();
+      if (exe !== hint && exe.split(/[\\/]/).pop() !== hint) continue;
+      if (path && path !== exe) return;
+      path = exe;
+      if (a.resolved_icon) url ??= icons[a.resolved_icon];
+    }
+    return url;
+  };
 
   const groups = new Map<string, DiffItem[]>();
   for (const item of visibleItems) {
@@ -131,71 +139,15 @@ export function InterceptionStage({
 
   return (
     <>
-      {!activeProfile && !loading && associations.length > 0 && (
-        <section className="lt-guide" aria-label={tr("快速上手", "Quick start")}>
-          <div className="lt-guide-head">
-            <div className="lt-guide-heading">
-              <span className="lt-guide-title">{tr("保存你常用的打开方式", "Save your preferred defaults")}</span>
-            </div>
-            <div className="lt-strip-ops">
-              <Button
-                size="sm"
-                variant="secondary"
-                icon={<Stethoscope size={13} />}
-                onClick={onOpenCheck}
-              >
-                {tr("默认应用体检", "Check defaults")}
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                loading={presetBusy}
-                icon={<Sparkles size={13} />}
-                onClick={onOpenPreset}
-              >
-                {tr("推荐配置", "Presets")}
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                icon={<BookmarkPlus size={13} />}
-                onClick={onOpenCaptureAll}
-              >
-                {tr(`保存当前打开方式 (${validAllCount})`, `Save defaults (${validAllCount})`)}
-              </Button>
-            </div>
-          </div>
-
-          <div className="lt-guide-grid">
-            <div className="lt-guide-col">
-              <span className="lt-step-num">1</span>
-              <div className="lt-guide-col-text">
-                <span className="lt-guide-col-title">{tr("检查打开方式", "Check apps")}</span>
-                <span className="lt-guide-col-desc">
-                  {tr("点击格式或拖入文件，选好默认应用", "Click a format or drop a file to choose an app")}
-                </span>
-              </div>
-            </div>
-            <div className="lt-guide-col">
-              <span className="lt-step-num">2</span>
-              <div className="lt-guide-col-text">
-                <span className="lt-guide-col-title">{tr("保存为配置", "Save a profile")}</span>
-                <span className="lt-guide-col-desc">
-                  {tr("以后打开方式变了，可按配置改回", "Use it to restore your defaults later")}
-                </span>
-              </div>
-            </div>
-          </div>
-        </section>
-      )}
-
       {activeProfile && abnormalItems.length > 0 && (
         <section
           className={`lt-stage ${collapsed || !scopedItems.length ? "collapsed" : ""}`}
           aria-label={tr("与当前配置不一致的默认应用", "Defaults that differ from the active profile")}
         >
           <div className="lt-stage-head">
-            {unfinished.length ? (
+            {direct ? (
+              <div className="lt-stage-title">{tr("当前默认应用 → 配置中的应用", "Current app → Saved app")}</div>
+            ) : unfinished.length ? (
               <SegmentedControl<"pending" | "all">
                 ariaLabel={tr("显示哪些差异", "Filter differences")}
                 value={focusPending ? "pending" : "all"}
@@ -208,33 +160,33 @@ export function InterceptionStage({
             ) : (
               <div className="lt-stage-title">
                 {scopedItems.length > 0 && <span className="lt-status-dot alert" aria-hidden="true" />}
-                {filtered
+                {missing.length > 0
+                  ? tr(scopedItems.length + " 项待处理", scopedItems.length + " to review")
+                  : filtered
                   ? scopedItems.length > 0
                     ? tr(`筛选内 ${scopedItems.length} 项不一致`, scopedItems.length === 1 ? "1 filtered difference" : `${scopedItems.length} filtered differences`)
                     : tr("筛选内没有差异", "No differences in this filter")
                   : tr(`${scopedItems.length} 项与配置不一致`, scopedItems.length === 1 ? "1 differs from profile" : `${scopedItems.length} differ from profile`)}
               </div>
             )}
-            {filtered ? (
-              <Button className="lt-clear-scope" size="sm" variant="ghost" onClick={onClearScope}>
-                {abnormalItems.some((item) => pending[item.target])
-                  ? tr(`清除筛选（共 ${abnormalItems.length} 项差异）`, `Clear filters · ${abnormalItems.length} differences`)
-                  : tr(`清除筛选，查看全部 (${abnormalItems.length})`, `Clear filters · Show all (${abnormalItems.length})`)}
-              </Button>
-            ) : !collapsed && (
+            {!direct && !collapsed && restorable.length > 0 && (
               <span className="lt-stage-sub">{tr("当前默认应用 → 配置中的应用", "Current app → Saved app")}</span>
             )}
             {scopedItems.length > 0 && (
               <div className="lt-stage-actions">
-                <Button
+                {direct ? (
+                  <Button size="sm" onClick={() => onSelectTarget(scopedItems[0].target)}>
+                    {tr("选择其他应用…", "Choose another app…")}
+                  </Button>
+                ) : <Button
                   size="sm"
                   variant="ghost"
                   icon={collapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
                   onClick={() => setCollapsed((v) => !v)}
                 >
                   {collapsed ? tr("展开", "Expand") : tr("收起", "Collapse")}
-                </Button>
-                {missing.length > 0 && !focusPending && (
+                </Button>}
+                {missing.length > 0 && !focusPending && (!direct || scopedItems[0].actual_executable_missing) && (
                   <Button
                     size="sm"
                     variant="secondary"
@@ -244,13 +196,13 @@ export function InterceptionStage({
                     {tr(`替换配置中的应用 (${missing.length})`, `Replace missing (${missing.length})`)}
                   </Button>
                 )}
-                {focusPending && retry.length > 0 && (
+                {focusPending && retry.length > 1 && (
                   <Button size="sm" variant="primary" icon={<RotateCcw size={12} />}
                     loading={restoringAll} disabled={busyRestoring} onClick={() => onRetry(retry)}>
                     {tr(`按配置重试 (${retry.length})`, `Retry failed (${retry.length})`)}
                   </Button>
                 )}
-                {!focusPending && restorable.length > 0 && (
+                {!focusPending && restorable.length > 1 && (
                   <Button
                     size="sm"
                     variant="primary"
@@ -260,7 +212,7 @@ export function InterceptionStage({
                     title={tr(`选择哪些格式要使用「${activeProfile.name}」中的应用`, `Review defaults before applying “${activeProfile.name}”`)}
                     onClick={() => onRestoreAll(restorable, filtered ? tr("当前筛选", "Current filter") : tr("全部差异", "All differences"))}
                   >
-                    {tr(`按配置恢复 (${restorable.length})…`, `Apply profile (${restorable.length})…`)}
+                    {tr(`批量改回 (${restorable.length})…`, `Restore (${restorable.length})…`)}
                   </Button>
                 )}
               </div>
@@ -268,7 +220,7 @@ export function InterceptionStage({
           </div>
 
           {!collapsed && scopedItems.length > 0 && (
-            <div className="lt-stage-list">
+            <div className={visibleItems.length > 5 ? "lt-stage-list scrollable" : "lt-stage-list"}>
               {Array.from(groups, ([key, group]) => {
                 const appName = group[0].actual_display_name ?? group[0].actual_prog_id;
                 const targets = group.filter((item) =>
@@ -279,7 +231,9 @@ export function InterceptionStage({
                     {group.length > 1 && appName && (
                       <div className="lt-stage-group">
                         <span className="lt-stage-group-name" title={appName}>{appName}</span>
-                        <span>{tr(`${group.length} 项不同`, `${group.length} differences`)}</span>
+                        <span>{group.some((i) => i.status === "target_missing")
+                          ? tr(group.length + " 项待处理", group.length + " to review")
+                          : tr(`${group.length} 项不同`, `${group.length} differences`)}</span>
                         {groups.size > 1 && targets.length > 0 && (
                           <Button
                             size="sm"
@@ -303,11 +257,16 @@ export function InterceptionStage({
                       const isUnset = item.status === "unset";
                       const isMissing = item.status === "target_missing";
                       const busy = restoringTarget === item.target;
+                      const savedName = item.expected_display_name.replace(/^Microsoft (Word|Excel|PowerPoint)$/, "$1");
+                      const restoreLabel = isUnset ? tr(`设为 ${savedName}`, `Use ${savedName}`) : tr(`改回 ${savedName}`, `Use ${savedName}`);
                       const actualName = item.actual_display_name ?? item.actual_prog_id ?? tr("未设置", "Not set");
                       const assoc = byTarget.get(item.target);
+                      const currentMissing = item.actual_executable_missing ?? assoc?.executable_missing;
+                      const sameMissing = isMissing && currentMissing &&
+                        item.actual_prog_id?.toLowerCase() === item.expected_prog_id.toLowerCase();
                       const actualIcon = assoc?.effective_prog_id === item.actual_prog_id && assoc.resolved_icon
                         ? icons[assoc.resolved_icon] : undefined;
-                      const expectedIcon = iconByAppName.get(item.expected_display_name);
+                      const expectedIcon = savedIcon(item);
                       const mins = pausedTargets[item.target] > 0 ? Math.ceil(pausedTargets[item.target] / 60) : 0;
                       const paused = mins > 0 ? tr(`保护已暂停，约剩 ${mins} 分钟`, `Protection paused · ${mins}m left`) : "";
 
@@ -324,12 +283,17 @@ export function InterceptionStage({
                             {paused && <Pause size={11} fill="currentColor" aria-hidden="true" />}
                           </button>
 
-                          <div className="lt-stage-flow">
+                          {sameMissing ? (
+                            <div className="lt-stage-owner-wrap">
+                              <span className="lt-stage-side owner" title={actualName}><span>{actualName}</span></span>
+                              <span className="lt-stage-note">{tr("程序文件缺失", "Program file missing")}</span>
+                            </div>
+                          ) : <div className="lt-stage-flow">
                             <span className="lt-stage-side current" title={actualName}>
-                              {item.actual_prog_id && actualIcon && (
-                                <AppIcon dataUrl={actualIcon} alt="" size={18} />
+                              {item.actual_prog_id && (
+                                <AppIcon name={actualName} dataUrl={actualIcon} size={18} />
                               )}
-                              <span>{actualName}</span>
+                              <span>{currentMissing ? tr("程序缺失", "Missing") + " · " + actualName : actualName}</span>
                             </span>
 
                             <span className="lt-stage-arrow" aria-hidden="true">
@@ -341,9 +305,7 @@ export function InterceptionStage({
                                 className="lt-stage-side owner"
                                 title={item.expected_display_name}
                               >
-                                {expectedIcon && (
-                                  <AppIcon dataUrl={expectedIcon} alt="" size={18} />
-                                )}
+                                <AppIcon name={item.expected_display_name} dataUrl={expectedIcon} size={18} />
                                 <span>{item.expected_display_name}</span>
                               </span>
 
@@ -359,7 +321,7 @@ export function InterceptionStage({
                                 </span>
                               )}
                             </div>
-                          </div>
+                          </div>}
 
                           <div className="lt-stage-ops">
                             {requiresSettings ? (
@@ -370,26 +332,28 @@ export function InterceptionStage({
                             ) : (isDrifted || isUnset) && (
                               <Button
                                 size="sm"
-                                variant="soft"
+                                variant={restorable.length === 1 ? "primary" : "soft"}
+                                className="lt-revert-app"
                                 loading={busy}
                                 disabled={busyRestoring}
                                 icon={<RotateCcw size={12} />}
                                 title={tr(`按「${activeProfile.name}」将 ${item.target} 的默认应用改为 ${item.expected_display_name}`, `Set ${item.target} to ${item.expected_display_name} from “${activeProfile.name}”`)}
                                 onClick={() => onRestoreOne(item)}
                               >
-                                {issue?.action === "retry" ? tr("按配置重试", "Retry") : isUnset ? tr("按配置设置", "Use saved app") : tr("按配置改回", "Use saved app")}
+                                <span>{issue?.action === "retry" ? tr("按配置重试", "Retry") : restoreLabel}</span>
                               </Button>
                             )}
 
-                            {isDrifted && item.actual_prog_id && (
+                            {isDrifted && item.actual_prog_id && !currentMissing && (
                               <Button
                                 size="sm"
                                 variant="ghost"
                                 disabled={busyRestoring}
+                                aria-label={tr(`保留 ${actualName} 并更新配置`, `Keep ${actualName} and update the profile`)}
                                 onClick={() => onAcceptActual(item)}
                                 title={tr(`把 ${item.target} 当前使用的 ${actualName} 存入「${activeProfile.name}」，不改 Windows 默认应用`, `Save ${actualName} for ${item.target} in “${activeProfile.name}”. Windows defaults stay unchanged.`)}
                               >
-                                {tr("用当前应用更新配置", "Save current to profile")}
+                                {tr("将当前存入配置", "Save current")}
                               </Button>
                             )}
 
@@ -397,9 +361,9 @@ export function InterceptionStage({
                               <Button
                                 size="sm"
                                 variant="soft"
-                                onClick={() => onOpenMissingWizard(missing)}
+                                onClick={() => currentMissing ? onSelectTarget(item.target) : onOpenMissingWizard(missing)}
                               >
-                                {tr("查看替代应用…", "Review alternatives…")}
+                                {currentMissing ? tr("更换默认应用…", "Change default…") : tr("查看替代应用…", "Review alternatives…")}
                               </Button>
                             )}
 

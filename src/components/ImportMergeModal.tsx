@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Download } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { useI18n } from "../i18n";
 import type { AssocProfile, AssociationRule } from "../types";
 import { Button, Modal, SegmentedControl, Switch } from "./ui";
+import "./ImportMergeModal.css";
 
 interface ImportMergeModalProps {
   open: boolean;
@@ -43,7 +44,7 @@ export function ImportMergeModal({
   const session = useRef<{ incoming: AssocProfile; targetId?: string } | null>(null);
   const guardLabels = {
     notify: tr("仅提醒", "Notify"),
-    auto_restore: tr("自动按配置改回", "Auto-restore"),
+    auto_restore: tr("自动改回", "Auto-restore"),
     record_only: tr("仅记录", "Log only"),
   };
 
@@ -73,8 +74,7 @@ export function ImportMergeModal({
   );
 
   const addedCount = rows.filter((r) => r.status === "added").length;
-  const changedCount = rows.filter((r) => r.status === "changed").length;
-  const sameCount = rows.filter((r) => r.status === "same").length;
+  const sameCount = rows.length - actionableRows.length;
 
   useEffect(() => {
     if (!open || !incoming) {
@@ -102,276 +102,161 @@ export function ImportMergeModal({
     });
   };
 
+  const destination = mode === "merge" ? targetProfile : null;
+  const picked = actionableRows.filter((row) => selected.has(row.target));
+  const replacing = picked.filter((row) => row.status === "changed").length;
+  const allSelected = picked.length === actionableRows.length;
+  const toSave = destination ? picked : rows;
+  const count = toSave.length;
+  const mayRestore = (destination ? targetIsActive : activateNew)
+    && toSave.some((row) => row.incoming.guard_mode === "auto_restore");
+  const activateLabel = tr("保存后启用", "Activate after saving");
+
   const handleConfirm = async () => {
-    if (!incoming) return;
-    if (mode === "merge" && targetProfile) {
-      const picked: Record<string, AssociationRule> = {};
-      for (const row of actionableRows) {
-        if (selected.has(row.target)) {
-          picked[row.target] = row.incoming;
-        }
-      }
-      if (Object.keys(picked).length === 0) return;
-      await onMergeIntoTarget(picked);
+    if (destination) {
+      await onMergeIntoTarget(Object.fromEntries(picked.map((row) => [row.target, row.incoming])));
     } else {
       await onSaveAsNew(activateNew);
     }
   };
 
-  const totalIncoming = rows.length;
-  const selectedCount = actionableRows.filter((row) => selected.has(row.target)).length;
-  const allActionableSelected =
-    actionableRows.length > 0 && selectedCount === actionableRows.length;
+  const ruleCell = (rule: AssociationRule, showId: boolean) => (
+    <span className="lt-import-rule">
+      <span title={rule.display_name || rule.prog_id}>{rule.display_name || rule.prog_id}</span>
+      {showId && <small title={rule.prog_id}>{rule.prog_id}</small>}
+      <small>{guardLabels[rule.guard_mode]}</small>
+    </span>
+  );
 
   return (
     <Modal
       open={open && Boolean(incoming)}
       wide
       onClose={() => !busy && onClose()}
-      title={
-        incoming
-          ? isConflictCopy
-            ? tr(`对比冲突副本「${incoming.name}」`, `Review conflict copy "${incoming.name}"`)
-            : tr(`导入配置「${incoming.name}」`, `Import "${incoming.name}"`)
-          : tr("导入配置", "Import Profile")
-      }
+      title={isConflictCopy ? tr("核对冲突副本", "Review conflict copy") : tr("导入配置", "Import profile")}
       footer={
         <>
-          <Button variant="ghost" disabled={busy} onClick={onClose}>
-            {tr("取消", "Cancel")}
-          </Button>
-          <Button
-            variant="primary"
-            loading={busy}
-            disabled={
-              totalIncoming === 0 || (mode === "merge" && targetProfile !== null && selectedCount === 0)
-            }
-            icon={<Download size={13} />}
-            onClick={handleConfirm}
-          >
-            {mode === "merge" && targetProfile
-              ? tr(`合并所选 (${selectedCount})`, `Merge selected (${selectedCount})`)
-              : activateNew
-                ? tr(`另存并启用 (${totalIncoming})`, `Save & activate (${totalIncoming})`)
-                : tr(`另存为新配置 (${totalIncoming})`, `Save as profile (${totalIncoming})`)}
+          <span className="lt-import-note das-tabular" role="status">
+            {destination
+              ? tr(
+                  `新增 ${picked.length - replacing} · 替换 ${replacing}${sameCount ? ` · 已一致 ${sameCount}` : ""}`,
+                  `${picked.length - replacing} new · ${replacing} to replace${sameCount ? ` · ${sameCount} unchanged` : ""}`
+                )
+              : tr("另存全部规则，已有配置不变", "Save all rules in a separate profile")}
+            {mayRestore && <span>{tr("「自动改回」规则可能更改默认应用。", "Auto-restore rules may change your defaults.")}</span>}
+          </span>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>{tr("取消", "Cancel")}</Button>
+          <Button variant="primary" loading={busy} disabled={!count} onClick={handleConfirm}>
+            {destination
+              ? tr("合并所选", "Merge selected")
+              : activateNew ? tr("保存并启用", "Save & activate") : tr("保存新配置", "Save as new")} ({count})
           </Button>
         </>
       }
     >
       {incoming && (
         <>
-          {targetProfile && (
-            <SegmentedControl<ImportMode>
-              value={mode}
-              ariaLabel={tr("导入方式", "Import mode")}
-              onChange={(next) => !busy && setMode(next)}
-              options={[
-                {
-                  value: "merge",
-                  label: targetIsActive
-                    ? tr("合并到当前配置", "Merge into active profile")
-                    : tr(`合并到「${targetProfile.name}」`, `Merge into “${targetProfile.name}”`),
-                },
-                {
-                  value: "new",
-                  label: tr("另存为新配置", "Save as new"),
-                },
-              ]}
-            />
-          )}
+          <div className="lt-import-tools">
+            {targetProfile && (
+              <SegmentedControl<ImportMode>
+                value={mode}
+                ariaLabel={tr("导入方式", "Import mode")}
+                onChange={(next) => !busy && setMode(next)}
+                options={[
+                  {
+                    value: "merge",
+                    label: targetIsActive
+                      ? tr("合并到当前配置", "Merge into active profile")
+                      : tr("合并到原配置", "Merge into original"),
+                  },
+                  { value: "new", label: tr("另存为新配置", "Save as new") },
+                ]}
+              />
+            )}
+            {destination ? (
+              actionableRows.length > 0 && (
+                <div className="lt-import-actions">
+                  {addedCount > 0 && addedCount < actionableRows.length && (
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() =>
+                      setSelected(new Set(actionableRows.filter((r) => r.status === "added").map((r) => r.target)))
+                    }>
+                      {tr("仅选新增", "New only")}
+                    </Button>
+                  )}
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() =>
+                    setSelected(allSelected ? new Set() : new Set(actionableRows.map((r) => r.target)))
+                  }>
+                    {allSelected ? tr("取消全选", "Clear all") : tr("全选", "Select all")}
+                  </Button>
+                </div>
+              )
+            ) : (
+              <>
+                {!targetProfile && <span>{tr("保存为新配置", "Save as a new profile")}</span>}
+                <label className="lt-inline-switch">
+                  {activateLabel}
+                  <Switch checked={activateNew} disabled={busy} onChange={setActivateNew} ariaLabel={activateLabel} />
+                </label>
+              </>
+            )}
+          </div>
 
-          {mode === "merge" && targetProfile ? (
-            <>
-              <div className="lt-metric-strip">
-                <div className="lt-metric-cell">
-                  <span className="lt-metric-label">{tr("可新增", "New")}</span>
-                  <span className="lt-metric-val-row">
-                    <span className="lt-metric-num accent das-tabular">{addedCount}</span>
-                    <span className="lt-metric-unit">{tr("项", "")}</span>
-                  </span>
+          {destination ? (
+            <div className="lt-preview-list lt-import-list" key="merge">
+              <div className="lt-import-head">
+                <span>{tr("格式", "Format")}</span>
+                <div>
+                  <span>{targetIsActive ? tr("当前配置", "Active profile") : tr("原配置", "Original")}</span>
+                  <strong title={destination.name}>{destination.name}</strong>
                 </div>
-                <div className="lt-metric-cell">
-                  <span className="lt-metric-label">{tr("有差异", "Different")}</span>
-                  <span className="lt-metric-val-row">
-                    <span className="lt-metric-num alert das-tabular">{changedCount}</span>
-                    <span className="lt-metric-unit">{tr("项", "")}</span>
-                  </span>
-                </div>
-                <div className="lt-metric-cell">
-                  <span className="lt-metric-label">{tr("已一致", "Unchanged")}</span>
-                  <span className="lt-metric-val-row">
-                    <span className="lt-metric-num das-tabular">{sameCount}</span>
-                    <span className="lt-metric-unit">{tr("项", "")}</span>
-                  </span>
+                <span aria-hidden />
+                <div>
+                  <span>{isConflictCopy ? tr("冲突副本", "Conflict copy") : tr("导入文件", "Import")}</span>
+                  <strong title={incoming.name}>{incoming.name}</strong>
                 </div>
               </div>
-
-              {actionableRows.length === 0 ? (
-                <div className="das-card">
-                  <div className="das-empty" style={{ padding: "24px 16px" }}>
-                    <div className="das-empty-title">
-                      {tr(`所有规则已与「${targetProfile.name}」一致`, `All rules already match “${targetProfile.name}”`)}
-                    </div>
-                    <div className="das-empty-desc">
-                      {tr("无需合并，或可切换为「另存为新配置」。", "Nothing to merge, or switch to Save as new.")}
-                    </div>
-                  </div>
+              {actionableRows.length === 0 && (
+                <div className="lt-import-empty">
+                  {rows.length
+                    ? tr("文件中的规则都已一致，无需合并。", "All imported rules already match.")
+                    : tr("文件中没有可导入的规则。", "No rules to import.")}
                 </div>
-              ) : (
-                <>
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 8,
-                    }}
-                  >
-                    <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                      {tr(`用文件中的应用和保护方式更新「${targetProfile.name}」`, `Update “${targetProfile.name}” with imported apps and protection modes`)}
-                    </span>
-                    <div style={{ display: "inline-flex", gap: 4 }}>
-                      {addedCount > 0 && changedCount > 0 && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={busy}
-                          onClick={() =>
-                            setSelected(
-                              new Set(
-                                actionableRows
-                                  .filter((r) => r.status === "added")
-                                  .map((r) => r.target)
-                              )
-                            )
-                          }
-                        >
-                          {tr(`仅选新增 (${addedCount})`, `New only (${addedCount})`)}
-                        </Button>
-                      )}
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={busy}
-                        onClick={() =>
-                          setSelected(
-                            allActionableSelected
-                              ? new Set()
-                              : new Set(actionableRows.map((r) => r.target))
-                          )
-                        }
-                      >
-                        {allActionableSelected
-                          ? tr("取消全选", "Clear all")
-                          : tr(`全选 (${actionableRows.length})`, `Select all (${actionableRows.length})`)}
-                      </Button>
-                    </div>
-                  </div>
-
-                  <div className="lt-preview-list">
-                    {actionableRows.map((row) => {
-                      const checked = selected.has(row.target);
-                      const changedApp = row.existing &&
-                        row.existing.prog_id.toLowerCase() !== row.incoming.prog_id.toLowerCase();
-                      return (
-                        <label key={row.target} className="lt-preview-row">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            disabled={busy}
-                            onChange={() => toggle(row.target)}
-                          />
-                          <span
-                            className="lt-preview-ext"
-                            style={{
-                              color:
-                                row.status === "changed"
-                                  ? "var(--danger)"
-                                  : "var(--accent-text)",
-                            }}
-                          >
-                            {row.target}
-                          </span>
-                          <span style={{ display: "grid", minWidth: 0, gap: 4 }}>
-                            {changedApp && row.existing ? (
-                              <span className="lt-preview-diff">
-                                <span className="lt-preview-old" title={row.existing.display_name}>
-                                  {row.existing.display_name}
-                                </span>
-                                <ArrowRight size={12} color="var(--text-muted)" />
-                                <span className="lt-preview-new" title={row.incoming.display_name}>
-                                  {row.incoming.display_name}
-                                </span>
-                              </span>
-                            ) : (
-                              <span className="lt-preview-new" title={row.incoming.display_name}>
-                                {row.incoming.display_name}
-                              </span>
-                            )}
-                            {row.existing && row.existing.guard_mode !== row.incoming.guard_mode && (
-                              <span className="lt-preview-diff">
-                                <span className="lt-preview-old">{guardLabels[row.existing.guard_mode]}</span>
-                                <ArrowRight size={12} color="var(--text-muted)" />
-                                <span className="lt-preview-new">{guardLabels[row.incoming.guard_mode]}</span>
-                              </span>
-                            )}
-                            {!row.existing && (
-                              <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                                {guardLabels[row.incoming.guard_mode]}
-                              </span>
-                            )}
-                          </span>
-                          <span
-                            className={`das-pill ${row.status === "changed" ? "danger" : "accent"}`}
-                          >
-                            {row.status === "changed"
-                              ? tr("覆盖", "Replace")
-                              : tr("新增", "New")}
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </>
               )}
-            </>
+              {actionableRows.map(({ target, existing, incoming: rule }) => {
+                const showId = Boolean(existing && existing.display_name === rule.display_name &&
+                  existing.prog_id.toLowerCase() !== rule.prog_id.toLowerCase());
+                return (
+                  <label key={target} className="lt-preview-row">
+                    <input type="checkbox" checked={selected.has(target)} disabled={busy} onChange={() => toggle(target)} />
+                    <span className="lt-preview-ext" title={target}>{target}</span>
+                    {existing ? ruleCell(existing, showId) : <span className="lt-import-new">{tr("新增", "New")}</span>}
+                    <ArrowRight size={13} aria-hidden />
+                    {ruleCell(rule, showId)}
+                  </label>
+                );
+              })}
+            </div>
           ) : (
-            <>
-              <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
-                {tr(
-                  `将文件中的全部 ${totalIncoming} 条规则另存为新配置，保留原有配置。`,
-                  `Save all ${totalIncoming} rules from this file as a new profile. Existing profiles stay unchanged.`
-                )}
+            <div className="lt-preview-list lt-import-list lt-import-copy" key="new">
+              <div className="lt-import-head">
+                <span>{tr("格式", "Format")}</span>
+                <div>
+                  <span>{tr("新配置", "New profile")}</span>
+                  <strong title={incoming.name}>{incoming.name}</strong>
+                </div>
+                <span>{tr("保护方式", "Protection")}</span>
               </div>
-
-              <div className="lt-preview-list">
-                {rows.map((row) => (
-                  <div
-                    key={row.target}
-                    className="lt-preview-row"
-                    style={{ gridTemplateColumns: "68px minmax(0, 1fr) auto", cursor: "default" }}
-                  >
-                    <span className="lt-missing-ext">{row.target}</span>
-                    <span className="lt-preview-new" title={row.incoming.display_name}>
-                      {row.incoming.display_name}
-                    </span>
-                    <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                      {guardLabels[row.incoming.guard_mode]}
-                    </span>
-                  </div>
-                ))}
-              </div>
-
-              <label className="lt-inline-switch" style={{ justifyContent: "space-between" }}>
-                <span>{tr("导入后立即启用此配置", "Activate immediately after import")}</span>
-                <Switch
-                  checked={activateNew}
-                  disabled={busy}
-                  onChange={setActivateNew}
-                  ariaLabel={tr("导入后立即启用此配置", "Activate immediately after import")}
-                />
-              </label>
-            </>
+              {rows.length === 0 && (
+                <div className="lt-import-empty">{tr("文件中没有可导入的规则。", "No rules to import.")}</div>
+              )}
+              {rows.map(({ target, incoming: rule }) => (
+                <div key={target} className="lt-preview-row">
+                  <span className="lt-preview-ext" title={target}>{target}</span>
+                  <span className="lt-preview-new" title={rule.display_name || rule.prog_id}>{rule.display_name || rule.prog_id}</span>
+                  <span>{guardLabels[rule.guard_mode]}</span>
+                </div>
+              ))}
+            </div>
           )}
         </>
       )}

@@ -1,5 +1,13 @@
 .das-modal.wide:has(.lt-check-list, .lt-check-message) {
   width: 648px;
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
+}
+
+.das-modal-body:has(.lt-check-list, .lt-check-message) {
+  min-height: 0;
+  gap: 10px;
 }
 
 .lt-check-bar,
@@ -12,13 +20,21 @@
 
 .lt-check-bar {
   display: flex;
+  flex-shrink: 0;
   min-height: 27px;
   justify-content: space-between;
+}
+
+.lt-check-bar strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
 }
 
 .lt-check-list {
   max-height: min(354px, calc(100vh - 270px));
   overflow-y: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   scroll-padding-top: 36px;
@@ -33,6 +49,34 @@
 
 .lt-check-row:last-child {
   border-bottom: none;
+}
+
+.lt-check-list.review .lt-check-row {
+  grid-template-columns: 134px minmax(0, 1fr) 13px minmax(0, 1fr);
+  padding-block: 9px;
+}
+
+.lt-check-list.review .lt-check-types {
+  column-gap: 10px;
+}
+
+.lt-check-proposed {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.lt-check-impact {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  max-height: 124px;
+  overflow-y: auto;
+}
+
+.lt-check-impact [role="alert"] {
+  color: var(--text-primary);
+  font-weight: 500;
 }
 
 .lt-check-row:not(.lt-check-head):hover {
@@ -74,10 +118,16 @@
   color: var(--accent-text);
 }
 
-.lt-check-current {
+.lt-check-current,
+.lt-check-proposed {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.lt-check-current .das-app-sub {
+  display: block;
+  margin-top: 2px;
 }
 
 .lt-check-app {

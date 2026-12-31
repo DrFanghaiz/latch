@@ -152,6 +152,27 @@ impl IconRegistry {
         bytes
     }
 
+    fn icon_response(&self, id: u64) -> Response<Vec<u8>> {
+        let response = Response::builder().header(header::CACHE_CONTROL, "no-store");
+        match self.resolve_png(id) {
+            Some(png) => response
+                .header(header::CONTENT_TYPE, "image/png")
+                .body(png)
+                .unwrap(),
+            None => {
+                // Windows may retain an icon location after the app was removed.
+                // AppIcon renders its generic glyph when a known entry has no image.
+                let known = self.inner.lock().unwrap().id_to_spec.contains_key(&id);
+                let status = if known {
+                    StatusCode::NO_CONTENT
+                } else {
+                    StatusCode::NOT_FOUND
+                };
+                response.status(status).body(Vec::new()).unwrap()
+            }
+        }
+    }
+
     /// Releases cached PNG buffers and invalidates in-flight cache fills while retaining the tiny
     /// ID <-> spec lookup tables so already-rendered URLs remain valid if the window resumes.
     pub(super) fn clear_png_cache(&self) {
@@ -193,20 +214,7 @@ pub(super) fn handle_icon_protocol(
     };
 
     tauri::async_runtime::spawn_blocking(move || {
-        let resp = match state.icons.resolve_png(id) {
-            Some(png) => Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, "image/png")
-                .header(header::CACHE_CONTROL, "no-store")
-                .body(png)
-                .unwrap(),
-            None => Response::builder()
-                .status(StatusCode::NOT_FOUND)
-                .header(header::CACHE_CONTROL, "no-store")
-                .body(Vec::new())
-                .unwrap(),
-        };
-        responder.respond(resp);
+        responder.respond(state.icons.icon_response(id));
     });
 }
 
@@ -286,6 +294,23 @@ mod tests {
         let (urls_partial, ev_partial) = partial.register_specs(&oversized);
         assert!(!ev_partial);
         assert_eq!(urls_partial.len(), MAX_REGISTERED_SPECS - 4);
+    }
+
+    #[test]
+    fn missing_icon_resource_is_distinct_from_an_unknown_id() {
+        let registry = IconRegistry::default();
+        let path = std::env::temp_dir().join("latch-missing-icon-fixture.exe");
+        assert!(!path.exists());
+        let (urls, _) = registry.register_specs(&[path.to_string_lossy().into_owned()]);
+        let url = urls.values().next().unwrap();
+        let id = registry
+            .parse_request_id(url.strip_prefix("http://latch-icon.localhost").unwrap())
+            .unwrap();
+        let missing = registry.icon_response(id);
+        assert_eq!(missing.status(), StatusCode::NO_CONTENT);
+        assert!(missing.body().is_empty());
+        assert_eq!(missing.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(registry.icon_response(id + 1).status(), StatusCode::NOT_FOUND);
     }
 
     #[test]

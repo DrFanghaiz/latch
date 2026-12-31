@@ -91,7 +91,7 @@ impl Default for GuardMode {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssociationRule {
     pub prog_id: String,
     pub display_name: String,
@@ -159,6 +159,9 @@ impl AssocProfile {
             }
             let current = session.query_current_default(&target)?;
             if let Some(prog_id) = current {
+                if meta_cache.executable_missing(&prog_id) {
+                    continue;
+                }
                 let executable_hint = meta_cache.executable(&prog_id).map(|p| {
                     Path::new(&p)
                         .file_name()
@@ -229,6 +232,8 @@ pub struct DiffItem {
     pub expected_display_name: String,
     pub actual_prog_id: Option<String>,
     pub actual_display_name: Option<String>,
+    #[serde(default)]
+    pub actual_executable_missing: bool,
     pub guard_mode: GuardMode,
     pub deeplink: DeepLinkResult,
     pub fallback_suggestions: Vec<String>,
@@ -269,12 +274,13 @@ pub fn diff_profile_from_scan(
 
     for (target, rule) in &profile.rules {
         let row = scanned.get(target.as_str());
-        let (actual_prog_id, actual_display_name) = if let Some(row) = row {
-            (row.effective_prog_id.clone(), row.display_name.clone())
+        let (actual_prog_id, actual_display_name, actual_executable_missing) = if let Some(row) = row {
+            (row.effective_prog_id.clone(), row.display_name.clone(), row.executable_missing)
         } else {
             let id = session.query_current_default(target)?;
+            let missing = id.as_deref().is_some_and(|pid| meta_cache.executable_missing(pid));
             let name = id.as_deref().map(|pid| meta_cache.display_name(pid));
-            (id, name)
+            (id, name, missing)
         };
 
         let is_match = actual_prog_id
@@ -284,8 +290,14 @@ pub fn diff_profile_from_scan(
 
         let mut fallback_suggestions = Vec::new();
         let status = if is_match {
-            matched_count += 1;
-            DiffStatus::Matched
+            // The registration can outlive the app. Defer replacement enumeration to the picker.
+            if actual_executable_missing {
+                missing_target_count += 1;
+                DiffStatus::TargetMissing
+            } else {
+                matched_count += 1;
+                DiffStatus::Matched
+            }
         } else if !meta_cache.is_valid(&rule.prog_id) {
             missing_target_count += 1;
             // Cross-machine hint: search local candidates matching executable_hint filename
@@ -298,7 +310,7 @@ pub fn diff_profile_from_scan(
                     deeplink_index.get_or_insert_with(DeepLinkIndex::build),
                     &mut meta_cache,
                 ) {
-                    for c in cands {
+                    for c in cands.into_iter().filter(|c| c.is_valid) {
                         if let Some(exe) = &c.executable {
                             let file_name = Path::new(exe)
                                 .file_name()
@@ -345,6 +357,7 @@ pub fn diff_profile_from_scan(
             expected_display_name: rule.display_name.clone(),
             actual_prog_id,
             actual_display_name,
+            actual_executable_missing,
             guard_mode: rule.guard_mode,
             deeplink,
             fallback_suggestions,
@@ -362,8 +375,18 @@ pub fn diff_profile_from_scan(
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotRuleChange {
+    pub profile_id: String,
+    pub profile_name: String,
+    pub before: Option<AssociationRule>,
+    pub after: Option<AssociationRule>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_change: Option<SnapshotRuleChange>,
     /// Intended result of the original change. Legacy backups only know the previous state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intended_prog_id: Option<String>,
@@ -859,6 +882,8 @@ pub struct BatchApplyReport {
     pub profile_name: String,
     pub dry_run: bool,
     pub snapshot_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_sync_error: Option<String>,
     pub applied_count: usize,
     pub skipped_matched_count: usize,
     pub ucpd_protected_count: usize,
@@ -868,6 +893,19 @@ pub struct BatchApplyReport {
 }
 
 impl BatchApplyReport {
+    /// Only these writes can also change the user's saved rules.
+    pub fn verified_changes(&self) -> impl Iterator<Item = &BatchApplyItem> {
+        self.items.iter().filter(|item| {
+            !self.dry_run && matches!(
+                item.outcome,
+                Ok(ApplyOutcome::Applied {
+                    verified_match: true,
+                    ..
+                })
+            )
+        })
+    }
+
     /// Use the same success criteria for a restore, a rollback and an app/category change.
     pub(crate) fn finish(
         profile_name: String,
@@ -895,6 +933,7 @@ impl BatchApplyReport {
             profile_name,
             dry_run,
             snapshot_path: None,
+            profile_sync_error: None,
             applied_count: 0,
             skipped_matched_count: 0,
             ucpd_protected_count: 0,
@@ -1000,6 +1039,7 @@ pub fn apply_profile(
                 prev_states.insert(
                     (*target).clone(),
                     SnapshotEntry {
+                        profile_change: None,
                         prog_id: prev.clone(),
                         display_name: disp,
                         intended_prog_id: Some(rule.prog_id.clone()),
@@ -1110,6 +1150,27 @@ mod tests {
         assert_eq!(diff_profile(&profile).unwrap().matched_count, 0);
     }
 
+    #[test]
+    fn equal_identifiers_do_not_mask_a_missing_default_program() {
+        let mut profile = AssocProfile::new("scan", "Test");
+        let mut row = crate::catalog::build_summary(".latch_scan_missing").unwrap();
+        row.effective_prog_id = Some("Latch.Missing".into());
+        row.executable_missing = true;
+        profile.rules.insert(row.target.clone(), AssociationRule {
+            prog_id: "Latch.Missing".into(),
+            display_name: "Missing".into(),
+            executable_hint: None,
+            guard_mode: GuardMode::AutoRestore,
+            notes: None,
+        });
+        let report = diff_profile_from_scan(&profile, &[row]).unwrap();
+        assert_eq!(report.matched_count, 0);
+        assert_eq!(report.missing_target_count, 1);
+        assert_eq!(report.drifted_count, 0);
+        assert!(report.items[0].actual_executable_missing);
+        assert_eq!(report.items[0].status, DiffStatus::TargetMissing);
+    }
+
     fn item(target: &str, outcome: ApplyOutcome) -> BatchApplyItem {
         BatchApplyItem {
             target: target.into(),
@@ -1163,6 +1224,7 @@ mod tests {
                     (
                         target.to_owned(),
                         SnapshotEntry {
+                            profile_change: None,
                             intended_prog_id: Some("Test.New".into()),
                             prog_id: Some("Test.Old".into()),
                             display_name: None,
@@ -1246,6 +1308,7 @@ mod tests {
                     (
                         key.into(),
                         SnapshotEntry {
+                            profile_change: None,
                             intended_prog_id: None,
                             prog_id: None,
                             display_name: None,
@@ -1325,6 +1388,7 @@ mod tests {
             previous_states: BTreeMap::from([(
                 ".mp4".into(),
                 SnapshotEntry {
+                    profile_change: None,
                     intended_prog_id: None,
                     prog_id: Some("PotPlayer".into()),
                     display_name: Some("PotPlayer".into()),

@@ -23,6 +23,7 @@ interface ToastEntry {
   kind: ToastKind;
   message: string;
   leaving?: boolean;
+  undo?: () => void;
 }
 
 type ToastListener = (items: ToastEntry[]) => void;
@@ -45,14 +46,19 @@ function dismissToast(id: number) {
   }, 170);
 }
 
-function pushToast(kind: ToastKind, message: string, duration = 3200) {
+function pushToast(kind: ToastKind, message: string, duration = 3200, undo?: () => void) {
   const id = toastSeq++;
-  toastList = [...toastList.slice(-2), { id, kind, message }];
+  toastList = [...toastList.filter((t) => !undo || !t.undo).slice(-2), { id, kind, message, undo }];
   emitToasts();
   window.setTimeout(() => dismissToast(id), duration);
 }
 
 export const toast = {
+  changed: (msg: string, undo: () => void) => pushToast("success", msg, 6500, undo),
+  clearUndo: () => {
+    toastList = toastList.filter((t) => !t.undo);
+    emitToasts();
+  },
   success: (msg: string) => pushToast("success", msg, 2800),
   error: (msg: string) => pushToast("error", msg, 4200),
   warning: (msg: string) => pushToast("warning", msg, 3800),
@@ -60,6 +66,7 @@ export const toast = {
 };
 
 export function Toaster() {
+  const { tr } = useI18n();
   const [items, setItems] = useState<ToastEntry[]>(toastList);
 
   useEffect(() => {
@@ -92,6 +99,9 @@ export function Toaster() {
             <Info size={15} color="var(--accent-text)" style={{ flexShrink: 0 }} />
           )}
           <span>{item.message}</span>
+          {item.undo && <button type="button" className="lt-undo-link" onClick={item.undo}>
+            {tr("撤销…", "Undo…")}
+          </button>}
         </div>
       ))}
     </div>,
@@ -179,6 +189,24 @@ interface SegmentedControlProps<T extends string> {
   ariaLabel?: string;
 }
 
+function navigateTabs(event: React.KeyboardEvent<HTMLDivElement>) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
+  const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+  const index = tabs.indexOf(event.target as HTMLButtonElement);
+  if (index < 0) return;
+  let next;
+  switch (event.key) {
+    case "ArrowLeft": next = (index + tabs.length - 1) % tabs.length; break;
+    case "ArrowRight": next = (index + 1) % tabs.length; break;
+    case "Home": next = 0; break;
+    case "End": next = tabs.length - 1; break;
+    default: return;
+  }
+  event.preventDefault();
+  tabs[next].focus();
+  if (next !== index) tabs[next].click();
+}
+
 export function SegmentedControl<T extends string>({
   value,
   options,
@@ -188,6 +216,7 @@ export function SegmentedControl<T extends string>({
   const wrapRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [thumb, setThumb] = useState<{ left: number; width: number } | null>(null);
+  const drag = useRef<{ pointer: number; start: number; offset: number } | null>(null);
 
   const measure = () => {
     const wrap = wrapRef.current;
@@ -212,7 +241,37 @@ export function SegmentedControl<T extends string>({
   }, [value]);
 
   return (
-    <div ref={wrapRef} className="das-seg" role="tablist" aria-label={ariaLabel}>
+    <div ref={wrapRef} className="das-seg" role="tablist" aria-label={ariaLabel} onKeyDown={navigateTabs}
+      onPointerDown={(e) => {
+        if (!e.isPrimary || e.button !== 0 || !thumb || !itemRefs.current[value]?.contains(e.target as Node)) return;
+        const x = e.clientX - e.currentTarget.getBoundingClientRect().left;
+        drag.current = { pointer: e.pointerId, start: x, offset: x - thumb.left };
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }}
+      onPointerMove={(e) => {
+        const grip = drag.current;
+        if (!grip || grip.pointer !== e.pointerId || !thumb) return;
+        const track = e.currentTarget;
+        const x = e.clientX - track.getBoundingClientRect().left;
+        if (!track.dataset.dragging && Math.abs(x - grip.start) < 4) return;
+        track.dataset.dragging = "true";
+        setThumb({ width: thumb.width, left: Math.max(2, Math.min(x - grip.offset, track.clientWidth - thumb.width - 2)) });
+      }}
+      onPointerUp={(e) => {
+        if (drag.current?.pointer !== e.pointerId || !e.currentTarget.dataset.dragging) return;
+        const target = document.elementFromPoint(e.clientX, e.clientY)?.closest("button");
+        const next = options.find((opt) => itemRefs.current[opt.value] === target);
+        if (next && next.value !== value) {
+          itemRefs.current[next.value]?.focus({ preventScroll: true });
+          onChange(next.value);
+        }
+      }}
+      onLostPointerCapture={(e) => {
+        if (drag.current?.pointer !== e.pointerId) return;
+        drag.current = null;
+        delete e.currentTarget.dataset.dragging;
+        measure();
+      }}>
       {thumb && (
         <div
           className="das-seg-thumb"
@@ -232,6 +291,7 @@ export function SegmentedControl<T extends string>({
             }}
             type="button"
             role="tab"
+            tabIndex={active ? 0 : -1}
             aria-selected={active}
             className={`das-seg-item ${active ? "active" : ""}`}
             onClick={() => onChange(opt.value)}
@@ -260,15 +320,76 @@ export function SegmentedControl<T extends string>({
    Right Inspector Sheet (Portal + symmetric slide + Esc close)
    ========================================================================== */
 
-function useDialogEscape(open: boolean, onClose: () => void) {
+// Mount immediately. Only keep a closing panel around while it fades out.
+function usePanelPresence(open: boolean) {
+  const [retained, setRetained] = useState(open);
+  useLayoutEffect(() => {
+    if (open || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setRetained(open);
+      return;
+    }
+    if (!retained) return;
+    const timer = window.setTimeout(() => setRetained(false), 120);
+    return () => window.clearTimeout(timer);
+  }, [open, retained]);
+  return open || retained;
+}
+
+function tabStops(dialog: HTMLElement) {
+  return Array.from(dialog.querySelectorAll<HTMLElement>(
+    "button, input, select, textarea, a[href], [tabindex]"
+  )).filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length);
+}
+
+function useDialog(open: boolean, onClose: () => void, kind: "sheet" | "modal") {
   const dialogRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const dialog = dialogRef.current!;
+    const trigger = document.activeElement;
+    const behind = document.querySelectorAll<HTMLElement>(
+      kind === "modal" ? "#root:not([inert]), .das-sheet:not([inert])" : "#root:not([inert])"
+    );
+    behind.forEach((el) => { el.inert = true; });
+    dialog.inert = false;
+    const initial = kind === "modal" ? dialog.querySelector("button") : dialog;
+    initial?.focus({ preventScroll: true });
+    return () => {
+      // The closing dialog remains mounted during its exit transition.
+      // Keep React's focus restoration from moving focus back inside it.
+      dialog.inert = true;
+      behind.forEach((el) => { el.inert = false; });
+      if (!(trigger instanceof HTMLElement)) return;
+      if (trigger.isConnected) trigger.focus({ preventScroll: true });
+      else if (trigger.dataset.ledgerId) {
+        // A changed app can move the format to another group while the inspector is open.
+        queueMicrotask(() => {
+          if (document.activeElement === document.body || dialog.contains(document.activeElement)) {
+            document.querySelector<HTMLButtonElement>('.lt-sections button[tabindex="0"]')?.focus();
+          }
+        });
+      }
+    };
+  }, [open, kind]);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || document.querySelector(".das-popover")) return;
+      if (e.isComposing || e.defaultPrevented || (e.key !== "Escape" && e.key !== "Tab") ||
+          document.querySelector(".das-popover")) return;
       // A nested review dialog owns Escape even during its opening animation.
       const dialogs = document.querySelectorAll('[role="dialog"]:not([inert])');
       if (dialogRef.current !== dialogs[dialogs.length - 1]) return;
+      if (e.key === "Tab") {
+        const dialog = dialogRef.current!;
+        const stops = tabStops(dialog);
+        const first = stops[0];
+        const last = stops[stops.length - 1];
+        if (e.shiftKey ? e.target === first || e.target === dialog : e.target === last) {
+          e.preventDefault();
+          (e.shiftKey ? last : first)?.focus();
+        }
+        return;
+      }
       // Closing a nested modal can unmount it before the sheet handles this same event.
       e.stopImmediatePropagation();
       onClose();
@@ -279,7 +400,40 @@ function useDialogEscape(open: boolean, onClose: () => void) {
   return dialogRef;
 }
 
+const SheetPanelId = React.createContext("");
+
+export function SheetTabs<T extends string>({
+  value, options, onChange, ariaLabel, actions,
+}: SegmentedControlProps<T> & { actions?: React.ReactNode }) {
+  const panelId = React.useContext(SheetPanelId);
+  return (
+    <div className="das-sheet-nav">
+      <div className="das-sheet-tabs" role="tablist" aria-label={ariaLabel} onKeyDown={navigateTabs}>
+        {options.map(({ value: key, label, count }) => (
+          <button
+            key={key}
+            id={`${panelId}-tab-${key}`}
+            type="button"
+            role="tab"
+            tabIndex={key === value ? 0 : -1}
+            aria-selected={key === value}
+            aria-controls={panelId}
+            onClick={() => onChange(key)}
+          >
+            {label}
+            {count !== undefined && <span className="das-tabular">{count}</span>}
+          </button>
+        ))}
+      </div>
+      {actions}
+    </div>
+  );
+}
+
 interface SheetProps {
+  className?: string;
+  toolbar?: React.ReactNode;
+  sectionKey?: string;
   open: boolean;
   onClose: () => void;
   title: React.ReactNode;
@@ -288,42 +442,45 @@ interface SheetProps {
   children: React.ReactNode;
 }
 
-export function Sheet({ open, onClose, title, footer, wide = false, children }: SheetProps) {
-  const [rendered, setRendered] = useState(open);
-  const [visible, setVisible] = useState(false);
-
-  useEffect(() => {
-    if (open) {
-      setRendered(true);
-      const raf = requestAnimationFrame(() => {
-        requestAnimationFrame(() => setVisible(true));
-      });
-      return () => cancelAnimationFrame(raf);
-    }
-    setVisible(false);
-    const t = window.setTimeout(() => setRendered(false), 210);
-    return () => window.clearTimeout(t);
-  }, [open]);
-
+export function Sheet({
+  open, onClose, title, footer, wide = false, children, className = "", toolbar, sectionKey,
+}: SheetProps) {
+  const panelId = React.useId();
+  const rendered = usePanelPresence(open);
   const { tr } = useI18n();
-  const dialogRef = useDialogEscape(open, onClose);
+  const dialogRef = useDialog(open, onClose, "sheet");
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (sectionKey) bodyRef.current?.scrollTo(0, 0);
+  }, [sectionKey]);
 
   if (!rendered) return null;
 
   return createPortal(
     <>
-      <div className={`das-backdrop ${visible ? "open" : ""}`} onClick={onClose} />
+      <div className={`das-backdrop ${open ? "open" : ""}`} onClick={onClose} />
       <aside
         ref={dialogRef}
-        className={`das-sheet ${wide ? "wide" : ""} ${visible ? "open" : ""}`}
+        className={`das-sheet ${wide ? "wide" : ""} ${open ? "open" : ""} ${className}`}
+        tabIndex={-1}
+        aria-labelledby={`${panelId}-title`}
         role="dialog"
         aria-modal="true"
       >
         <div className="das-sheet-head">
-          <div className="das-sheet-title">{title}</div>
+          <div className="das-sheet-title" id={`${panelId}-title`}>{title}</div>
           <Button variant="ghost" size="sm" icon={<X size={15} />} onClick={onClose} aria-label={tr("关闭", "Close")} />
         </div>
-        <div className="das-sheet-body">{children}</div>
+        {toolbar && <SheetPanelId.Provider value={panelId}>{toolbar}</SheetPanelId.Provider>}
+        <div
+          className="das-sheet-body"
+          id={panelId}
+          ref={bodyRef}
+          role={sectionKey ? "tabpanel" : undefined}
+          aria-labelledby={sectionKey ? `${panelId}-tab-${sectionKey}` : undefined}
+        >
+          {children}
+        </div>
         {footer && <div className="das-sheet-foot">{footer}</div>}
       </aside>
     </>,
@@ -332,7 +489,7 @@ export function Sheet({ open, onClose, title, footer, wide = false, children }: 
 }
 
 /* ==========================================================================
-   Modal (Portal + scale(0.96) entry + Esc close)
+   Modal (Portal + Esc close)
    ========================================================================== */
 
 interface ModalProps {
@@ -345,50 +502,26 @@ interface ModalProps {
 }
 
 export function Modal({ open, onClose, title, wide = false, footer, children }: ModalProps) {
-  const [rendered, setRendered] = useState(open);
-  const [visible, setVisible] = useState(false);
-
-  useEffect(() => {
-    if (open) {
-      setRendered(true);
-      const raf = requestAnimationFrame(() => {
-        requestAnimationFrame(() => setVisible(true));
-      });
-      return () => cancelAnimationFrame(raf);
-    }
-    setVisible(false);
-    const t = window.setTimeout(() => setRendered(false), 190);
-    return () => window.clearTimeout(t);
-  }, [open]);
-
+  const rendered = usePanelPresence(open);
   const { tr } = useI18n();
-  const dialogRef = useDialogEscape(open, onClose);
-  useLayoutEffect(() => {
-    if (!open || !rendered) return;
-    const trigger = document.activeElement;
-    const behind = document.querySelectorAll<HTMLElement>("#root:not([inert]), .das-sheet.open:not([inert])");
-    behind.forEach((el) => { el.inert = true; });
-    dialogRef.current?.querySelector("button")?.focus({ preventScroll: true });
-    return () => {
-      behind.forEach((el) => { el.inert = false; });
-      if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true });
-    };
-  }, [open, rendered, dialogRef]);
+  const titleId = React.useId();
+  const dialogRef = useDialog(open, onClose, "modal");
 
   if (!rendered) return null;
 
   return createPortal(
     <>
-      <div className={`das-backdrop ${visible ? "open" : ""}`} onClick={onClose} />
+      <div className={`das-backdrop ${open ? "open" : ""}`} onClick={onClose} />
       <div className="das-modal-wrap">
         <div
           ref={dialogRef}
-          className={`das-modal ${wide ? "wide" : ""} ${visible ? "open" : ""}`}
+          className={`das-modal ${wide ? "wide" : ""} ${open ? "open" : ""}`}
           role="dialog"
+          aria-labelledby={titleId}
           aria-modal="true"
         >
           <div className="das-modal-head">
-            <span className="das-modal-title">{title}</span>
+            <span id={titleId} className="das-modal-title">{title}</span>
             <Button variant="ghost" size="sm" icon={<X size={15} />} onClick={onClose} aria-label={tr("关闭", "Close")} />
           </div>
           <div className="das-modal-body">{children}</div>
@@ -404,7 +537,7 @@ export function Modal({ open, onClose, title, wide = false, footer, children }: 
    Floating Popover Helper (escapes overflow containers via portal)
    ========================================================================== */
 
-function useAnchoredPosition(
+export function useAnchoredPosition(
   triggerRef: React.RefObject<HTMLElement | null>,
   open: boolean,
   align: "left" | "right" = "left",
@@ -417,7 +550,7 @@ function useAnchoredPosition(
     const trigger = triggerRef.current;
     const update = () => {
       const rect = trigger.getBoundingClientRect();
-      const popWidth = width ?? Math.max(rect.width, 176);
+      const popWidth = Math.min(width ?? Math.max(rect.width, 176), window.innerWidth - 20);
       const left = align === "right" ? rect.right - popWidth : rect.left;
       const below = window.innerHeight - rect.bottom - 16;
       const above = rect.top - 16;
@@ -426,6 +559,7 @@ function useAnchoredPosition(
         ...(up ? { bottom: window.innerHeight - rect.top + 6 } : { top: rect.bottom + 6 }),
         left: Math.max(10, Math.min(left, window.innerWidth - popWidth - 10)),
         minWidth: popWidth,
+        maxWidth: popWidth,
         maxHeight: up ? above : below,
         overflowY: "auto",
         transformOrigin: `${up ? "bottom" : "top"} ${align}`,
@@ -437,6 +571,68 @@ function useAnchoredPosition(
   }, [open, align, width, triggerRef]);
 
   return pos;
+}
+
+function usePopup(
+  triggerRef: React.RefObject<HTMLElement | null>,
+  align: "left" | "right",
+  width?: number
+) {
+  const id = React.useId();
+  const [open, setOpen] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const pos = useAnchoredPosition(triggerRef, open, align, width);
+  const visible = open && pos !== null;
+
+  const trigger = () => {
+    const anchor = triggerRef.current!;
+    return anchor instanceof HTMLButtonElement ? anchor : anchor.querySelector("button")!;
+  };
+  const close = () => {
+    setOpen(false);
+    trigger().focus({ preventScroll: true });
+  };
+
+  // The portal is outside the dialog's tab order. Resume from its trigger, wrapping at either end.
+  const tabOut = (event: React.KeyboardEvent) => {
+    event.preventDefault();
+    const button = trigger();
+    const stops = tabStops(button.closest<HTMLElement>('[role="dialog"]')!);
+    const index = stops.indexOf(button);
+    setOpen(false);
+    stops[(index + (event.shiftKey ? -1 : 1) + stops.length) % stops.length].focus();
+  };
+
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const anchor = triggerRef.current!;
+    const panel = panelRef.current!;
+    // A picker opens on its saved choice. A confirmation opens on Cancel.
+    const initial = panel.querySelector<HTMLButtonElement>('[aria-selected="true"]') ?? panel.querySelector("button");
+    initial?.focus();
+    const onPointer = (e: PointerEvent) => {
+      if (!anchor.contains(e.target as Node) && !panel.contains(e.target as Node)) setOpen(false);
+    };
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Element && e.target.contains(anchor)) close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    };
+    window.addEventListener("pointerdown", onPointer);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [visible, triggerRef]);
+
+  return { id, setOpen, panelRef, pos: open ? pos : null, close, tabOut };
 }
 
 /* ==========================================================================
@@ -466,36 +662,14 @@ export function SelectMenu<T extends string>({
   width,
   align = "left",
 }: SelectMenuProps<T>) {
-  const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const pos = useAnchoredPosition(triggerRef, open, align, width);
+  const { id, setOpen, panelRef, pos, close, tabOut } = usePopup(triggerRef, align, width);
   const current = options.find((o) => o.value === value);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (
-        !triggerRef.current?.contains(e.target as Node) &&
-        !menuRef.current?.contains(e.target as Node)
-      ) {
-        setOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
 
   return (
     <>
       <button
+        id={`${id}-trigger`}
         ref={triggerRef}
         type="button"
         className={`das-select-btn ${size}`}
@@ -504,7 +678,14 @@ export function SelectMenu<T extends string>({
           e.stopPropagation();
           setOpen((v) => !v);
         }}
-        aria-expanded={open}
+        onKeyDown={(e) => {
+          if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+          e.preventDefault();
+          setOpen(true);
+        }}
+        aria-haspopup="listbox"
+        aria-controls={pos ? id : undefined}
+        aria-expanded={!!pos}
       >
         <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {current?.label ?? value}
@@ -514,19 +695,31 @@ export function SelectMenu<T extends string>({
           style={{
             color: "var(--text-muted)",
             flexShrink: 0,
-            transform: open ? "rotate(180deg)" : "none",
+            transform: pos ? "rotate(180deg)" : "none",
             transition: "transform 160ms var(--ease-out)",
           }}
         />
       </button>
 
-      {open &&
-        pos &&
+      {pos &&
         createPortal(
           <div
-            ref={menuRef}
+            id={id}
+            ref={panelRef}
             className="das-popover"
+            role="listbox"
+            aria-labelledby={`${id}-trigger`}
             style={pos}
+            onKeyDown={(e) => {
+              if (e.key === "Tab") return tabOut(e);
+              if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+              e.preventDefault();
+              const items = Array.from(e.currentTarget.querySelectorAll("button"));
+              const index = items.indexOf(document.activeElement as HTMLButtonElement);
+              const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1
+                : (index + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+              items[next].focus();
+            }}
           >
             {options.map((opt) => {
               const selected = opt.value === value;
@@ -534,10 +727,13 @@ export function SelectMenu<T extends string>({
                 <button
                   key={opt.value}
                   type="button"
+                  role="option"
+                  aria-selected={selected}
+                  tabIndex={-1}
                   className={`das-menu-item ${selected ? "selected" : ""}`}
                   onClick={() => {
+                    close();
                     onChange(opt.value);
-                    setOpen(false);
                   }}
                 >
                   <span className="das-menu-left">
@@ -674,64 +870,50 @@ export function ConfirmPopover({
   children,
 }: ConfirmPopoverProps) {
   const { tr } = useI18n();
-  const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLSpanElement>(null);
-  const boxRef = useRef<HTMLDivElement>(null);
-  const pos = useAnchoredPosition(triggerRef, open, "right", 240);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (
-        !triggerRef.current?.contains(e.target as Node) &&
-        !boxRef.current?.contains(e.target as Node)
-      ) {
-        setOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+  const { id, setOpen, panelRef, pos, close, tabOut } = usePopup(triggerRef, "right", 240);
 
   return (
     <>
-      <span
-        ref={triggerRef}
-        style={{ display: "inline-flex" }}
-        onClick={(e) => {
-          e.stopPropagation();
-          setOpen((v) => !v);
-        }}
-      >
-        {children}
+      <span ref={triggerRef} style={{ display: "inline-flex" }}>
+        {React.cloneElement(children, {
+          "aria-haspopup": "dialog",
+          "aria-expanded": !!pos,
+          "aria-controls": pos ? id : undefined,
+          onClick: (e: React.MouseEvent) => {
+            children.props.onClick?.(e);
+            e.stopPropagation();
+            setOpen((v) => !v);
+          },
+        })}
       </span>
 
-      {open &&
-        pos &&
+      {pos &&
         createPortal(
           <div
-            ref={boxRef}
+            id={id}
+            ref={panelRef}
+            role="dialog"
+            aria-labelledby={`${id}-message`}
             className="das-popover das-confirm-box"
             style={pos}
+            onKeyDown={(e) => {
+              if (e.key !== "Tab") return;
+              const buttons = e.currentTarget.querySelectorAll("button");
+              if (e.target === buttons[e.shiftKey ? 0 : buttons.length - 1]) tabOut(e);
+            }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="das-confirm-text">{message}</div>
+            <div id={`${id}-message`} className="das-confirm-text">{message}</div>
             <div className="das-confirm-ops">
-              <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
+              <Button size="sm" variant="ghost" onClick={close}>
                 {tr("取消", "Cancel")}
               </Button>
               <Button
                 size="sm"
                 variant={danger ? "danger" : "primary"}
                 onClick={() => {
-                  setOpen(false);
+                  close();
                   onConfirm();
                 }}
               >

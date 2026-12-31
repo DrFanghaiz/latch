@@ -95,12 +95,13 @@ export function AlertPopupApp() {
 
   const first = payload.items[0];
   const count = payload.items.length;
-  const reviewOnly = payload.items.some((item) => !item.actual_prog_id) || Boolean(actionError);
+  const reviewOnly = payload.items.some((item) => !item.actual_prog_id || item.actual_executable_missing) || Boolean(actionError);
 
   const targetText = first.target;
   const actual = first.actual_display_name ?? first.actual_prog_id;
   const suffixText = count > 1
     ? tr(`等 ${count} 项不同`, `+ ${count - 1} more`)
+    : first.actual_executable_missing ? tr("找不到程序", "App missing")
     : actual ? tr(`现用 ${actual}`, `uses ${actual}`) : tr("未设置", "not set");
   const ownerSummary = count > 1
     ? tr(`配置 · ${payload.profile_name}`, `vs ${payload.profile_name}`)

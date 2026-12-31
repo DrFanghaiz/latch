@@ -803,6 +803,7 @@ pub struct ProgIdMetaCache {
     display_names: HashMap<String, String>,
     icons: HashMap<String, (Option<String>, Option<String>)>,
     validity: HashMap<String, bool>,
+    missing_files: HashMap<String, bool>,
 }
 
 impl ProgIdMetaCache {
@@ -814,6 +815,26 @@ impl ProgIdMetaCache {
         let val = resolve_prog_id_executable(prog_id);
         self.executables.insert(key, val.clone());
         val
+    }
+
+    /// A missing local program is stronger evidence than an unresolved Shell handler.
+    /// Check shared executables once per scan, never across refreshes.
+    pub fn executable_missing(&mut self, prog_id: &str) -> bool {
+        if prog_id.get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case("AppX")) {
+            return false;
+        }
+        let Some(exe) = self.executable(prog_id) else {
+            return false;
+        };
+        let missing = *self.missing_files.entry(exe).or_insert_with_key(|path| {
+            !path.split(['\\', '/']).any(|part| part.eq_ignore_ascii_case("WindowsApps"))
+                && crate::cleanup::is_confirmed_missing_local_exe(path)
+        });
+        // A delegated handler can open a file without using the fallback command.
+        missing && matches!(
+            query_string(HKEY_CLASSES_ROOT, &format!(r"{prog_id}\shell\open\command"), "DelegateExecute"),
+            Err(crate::reg::RegError::NotFound)
+        )
     }
 
     pub fn display_name(&mut self, prog_id: &str) -> String {
@@ -1175,6 +1196,29 @@ pub fn enumerate_handlers(extension: &str, recommended_only: bool) -> Result<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_program_requires_a_confirmed_local_path_and_is_rechecked_next_scan() {
+        let dir = std::env::temp_dir().join(format!("latch-program-{}", std::process::id()));
+        let file = dir.join("missing.exe");
+        let check = |id: &str, exe: &Path| {
+            let mut cache = ProgIdMetaCache::default();
+            cache.executables.insert(id.to_ascii_lowercase(), Some(exe.to_string_lossy().into_owned()));
+            cache.executable_missing(id)
+        };
+        let id = "Latch.Example.MissingExe";
+        assert!(!check("appxExample", &file));
+        assert!(!check(id, &dir.join("WindowsApps").join("app.exe")));
+        assert!(!check(id, Path::new(r"\\server\share\gone.exe")));
+        assert!(!check(id, Path::new("unknown.exe")));
+        assert!(!check(id, Path::new(r"%APP_DIR%\unknown.exe")));
+        std::fs::create_dir(&dir).unwrap();
+        assert!(check(id, &file));
+        std::fs::write(&file, []).unwrap();
+        assert!(!check(id, &file));
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn test_executable_path_ends_at_argument_boundary() {

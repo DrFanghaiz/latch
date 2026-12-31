@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import "./styles/theme.css";
+import "./styles/glass.css";
 import App from "./App";
 import { AlertPopupApp } from "./components/AlertPopupApp";
 import { I18nProvider } from "./i18n";

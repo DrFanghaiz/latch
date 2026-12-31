@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ArrowRight, Check } from "lucide-react";
+import { useChanges } from "./ChangeHistory";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import type { AssocProfile, AssociationRule, DiffItem, ProgIdCandidate } from "../types";
@@ -10,6 +11,7 @@ interface MissingAppsModalProps {
   profile: AssocProfile | null;
   missingItems: DiffItem[];
   onClose: () => void;
+  active: boolean;
   onUpdated: () => void;
 }
 
@@ -21,8 +23,10 @@ export function MissingAppsModal({
   profile,
   missingItems,
   onClose,
+  active,
   onUpdated,
 }: MissingAppsModalProps) {
+  const { noteRules } = useChanges();
   const { tr } = useI18n();
   const [loading, setLoading] = useState(false);
   const [candidatesByTarget, setCandidatesByTarget] = useState<Record<string, ProgIdCandidate[]>>({});
@@ -65,10 +69,11 @@ export function MissingAppsModal({
       setCandidatesByTarget(map);
       setChoices((prev) => {
         const next: Record<string, string> = {};
-        for (const [target, list] of Object.entries(map)) {
+        for (const { target, actual_executable_missing } of missingItems) {
+          const list = map[target];
           const choice = prev?.[target];
           if (!prev) {
-            const preferred = list.find((c) => c.is_current) ?? list[0];
+            const preferred = list.find((c) => c.is_current) ?? (actual_executable_missing ? undefined : list[0]);
             next[target] = preferred?.prog_id ?? SKIP_VALUE;
           } else if (choice && (choice === REMOVE_VALUE || list.some((c) => c.prog_id === choice))) {
             next[target] = choice;
@@ -120,13 +125,15 @@ export function MissingAppsModal({
           guard_mode: item.guard_mode,
         };
       }
-      await api.repairMissingProfileRules(profile.id, expectedMissingProgIds, updates, removals);
+      const updated = await api.repairMissingProfileRules(profile.id, expectedMissingProgIds, updates, removals);
       const replaced = Object.keys(updates).length;
       const removed = removals.length;
       const parts: string[] = [];
       if (replaced > 0) parts.push(tr(`已更新配置中 ${replaced} 项的应用`, `Updated apps for ${replaced} formats in the profile`));
       if (removed > 0) parts.push(tr(`已移除 ${removed} 项规则`, `Removed ${removed} rules`));
-      toast.success(parts.join(tr("，", ", ")));
+      const message = parts.join(tr("，", ", "));
+      if (active) noteRules(profile, updated, [...Object.keys(updates), ...removals], message);
+      else toast.success(message);
       onUpdated();
       onClose();
     } catch (err) {

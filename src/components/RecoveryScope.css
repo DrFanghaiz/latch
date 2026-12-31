@@ -3,16 +3,11 @@
   row-gap: 6px;
 }
 
-.lt-stage-head .lt-clear-scope {
-  margin-right: auto;
-  color: var(--accent-text);
-}
-
 .lt-stage-actions {
   margin-left: auto;
 }
 
-.lt-stage-list {
+.lt-stage-list.scrollable {
   max-height: clamp(226px, 38vh, 420px);
   overflow-y: auto;
 }

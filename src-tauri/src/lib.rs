@@ -11,7 +11,7 @@ mod updater;
 use das_core::applier::{apply_association_with_options, notify_shell_assoc_changed, ApplyOutcome};
 use das_core::assoc::{
     list_prog_id_candidates, query_current_default, resolve_prog_id_display_name,
-    resolve_prog_id_executable, ProgIdCandidate, RegisteredAppIndex,
+    resolve_prog_id_executable, ProgIdCandidate, ProgIdMetaCache, RegisteredAppIndex,
 };
 use das_core::batch::{apply_target_prog_id_batch, list_category_app_options, CategoryAppOption};
 use das_core::catalog::{
@@ -144,6 +144,8 @@ pub struct AlertDriftItem {
     pub expected_display_name: String,
     pub actual_prog_id: Option<String>,
     pub actual_display_name: Option<String>,
+    #[serde(default)]
+    pub actual_executable_missing: bool,
     pub likely_ucpd_protected: bool,
     pub deeplink_uri: String,
 }
@@ -199,6 +201,8 @@ pub struct SingleApplyResult {
     pub outcome: ApplyOutcome,
     pub snapshot_path: Option<String>,
     pub updated_active_profile: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_sync_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1056,6 +1060,13 @@ fn profile_for_sync(
     Ok(Some((path, profile)))
 }
 
+fn check_rule_app(cache: &mut ProgIdMetaCache, target: &str, prog_id: &str) -> Result<(), String> {
+    if cache.executable_missing(prog_id) {
+        return Err(format!("找不到 {target} 对应的程序文件，请更换应用后重试"));
+    }
+    Ok(())
+}
+
 fn update_default_rule(prof: &mut AssocProfile, target: &str, prog_id: &str, disp: &str) {
     let norm = das_core::assoc::normalize_target(target);
     let hint = exe_hint_for_prog_id(prog_id);
@@ -1490,6 +1501,7 @@ fn run_watchdog_check(
                             expected_prog_id: item.expected_prog_id.clone(),
                             expected_display_name: item.expected_display_name.clone(),
                             actual_prog_id: item.actual_prog_id.clone(),
+                            actual_executable_missing: item.actual_executable_missing,
                             actual_display_name: item.actual_display_name.clone(),
                             likely_ucpd_protected: item.likely_ucpd_protected,
                             deeplink_uri: item.deeplink.uri.clone(),
@@ -1558,6 +1570,7 @@ fn run_watchdog_check(
                                     expected_prog_id: item.expected_prog_id.clone(),
                                     expected_display_name: item.expected_display_name.clone(),
                                     actual_prog_id: item.actual_prog_id.clone(),
+                                    actual_executable_missing: item.actual_executable_missing,
                                     actual_display_name: item.actual_display_name.clone(),
                                     likely_ucpd_protected: true,
                                     deeplink_uri: item.deeplink.uri.clone(),
@@ -1594,6 +1607,7 @@ fn run_watchdog_check(
                     expected_prog_id: item.expected_prog_id.clone(),
                     expected_display_name: item.expected_display_name.clone(),
                     actual_prog_id: item.actual_prog_id.clone(),
+                    actual_executable_missing: item.actual_executable_missing,
                     actual_display_name: item.actual_display_name.clone(),
                     likely_ucpd_protected: item.likely_ucpd_protected,
                     deeplink_uri: item.deeplink.uri.clone(),
@@ -1832,31 +1846,27 @@ async fn apply_category_batch(
             expected_profile_id.as_deref(),
         )?;
         let env = probe_system_env()?;
-        let report =
+        let mut report =
             apply_target_prog_id_batch(&env, &label, &mappings, Some(&state.snapshots_dir()))?;
 
-        let mut sync_result = Ok(());
         if report.applied_count > 0 {
-            let mut profile = profile;
             let mut notified = state.notified_drifts.lock().unwrap();
-            for item in &report.items {
-                if matches!(
-                    item.outcome,
-                    Ok(ApplyOutcome::Applied {
-                        verified_match: true,
-                        ..
-                    })
-                ) {
-                    notified.retain(|(t, _)| t != &item.target);
-                    if let Some((_, prof)) = &mut profile {
-                        let disp = resolve_prog_id_display_name(&item.expected_prog_id);
-                        update_default_rule(prof, &item.target, &item.expected_prog_id, &disp);
-                    }
-                }
+            for item in report.verified_changes() {
+                notified.retain(|(t, _)| t != &item.target);
             }
             drop(notified);
-            if let Some((path, mut prof)) = profile {
-                sync_result = prof.save_to_file(&path);
+            if let Some(profile) = profile {
+                report.profile_sync_error = history::save_synced_profile(
+                    profile,
+                    report.snapshot_path.as_deref(),
+                    |prof| {
+                        for item in report.verified_changes() {
+                            let disp = resolve_prog_id_display_name(&item.expected_prog_id);
+                            update_default_rule(prof, &item.target, &item.expected_prog_id, &disp);
+                        }
+                    },
+                )
+                .err();
             }
         }
         if report.snapshot_path.is_some() {
@@ -1867,8 +1877,8 @@ async fn apply_category_batch(
         if report.applied_count > 0 || report.failed_count > 0 {
             let _ = app.emit("latch://state-changed", ());
         }
-        if let Err(e) = sync_result {
-            send_system_toast(&app, "默认应用已更改，但配置未同步", &e);
+        if let Some(e) = &report.profile_sync_error {
+            send_system_toast(&app, "默认应用已更改，但配置未同步", e);
         } else if also_update_active_profile && report.applied_count > 0 {
             sync_tray_menu(&app, &state);
         }
@@ -1917,6 +1927,7 @@ async fn apply_single(
             .is_some_and(|p| p.eq_ignore_ascii_case(&prog_id))
         {
             let entry = SnapshotEntry {
+                profile_change: None,
                 intended_prog_id: Some(prog_id.clone()),
                 display_name: prev.as_deref().map(resolve_prog_id_display_name),
                 prog_id: prev,
@@ -1943,6 +1954,7 @@ async fn apply_single(
             history::auto_prune_if_configured(&state);
         }
         let mut updated_active_profile = false;
+        let mut profile_sync_error = None;
         if matches!(
             outcome,
             ApplyOutcome::Applied {
@@ -1951,13 +1963,15 @@ async fn apply_single(
             }
         ) {
             let disp = resolve_prog_id_display_name(&prog_id);
-            let sync_result = if let Some((path, mut prof)) = profile {
-                update_default_rule(&mut prof, &norm, &prog_id, &disp);
-                prof.save_to_file(&path)
-                    .map(|()| updated_active_profile = true)
-            } else {
-                Ok(())
-            };
+            if let Some(profile) = profile {
+                profile_sync_error = history::save_synced_profile(
+                    profile,
+                    snapshot_path.as_deref(),
+                    |prof| update_default_rule(prof, &norm, &prog_id, &disp),
+                )
+                .err();
+                updated_active_profile = profile_sync_error.is_none();
+            }
             state
                 .notified_drifts
                 .lock()
@@ -1971,8 +1985,8 @@ async fn apply_single(
                 format!("手动将 {norm} 切换为 {disp} ({prog_id})"),
             );
             let _ = app.emit("latch://state-changed", ());
-            if let Err(e) = sync_result {
-                send_system_toast(&app, "默认应用已更改，但配置未同步", &e);
+            if let Some(e) = &profile_sync_error {
+                send_system_toast(&app, "默认应用已更改，但配置未同步", e);
             } else if updated_active_profile {
                 sync_tray_menu(&app, &state);
             }
@@ -1982,6 +1996,7 @@ async fn apply_single(
             outcome,
             snapshot_path,
             updated_active_profile,
+            profile_sync_error,
         })
     })
     .await
@@ -2004,7 +2019,8 @@ async fn capture_profile(
 ) -> Result<AssocProfile, String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let target_list = if targets.is_empty() {
+        let use_all = targets.is_empty();
+        let target_list = if use_all {
             AssocCategory::all_curated()
                 .iter()
                 .flat_map(|c| c.preset_targets().iter().copied())
@@ -2015,7 +2031,14 @@ async fn capture_profile(
         };
         let mut profile = AssocProfile::capture_from_system(name, &target_list, GuardMode::Notify)?;
         if profile.rules.is_empty() {
-            return Err("所选格式当前都没有默认应用，未创建空配置".into());
+            return Err("没有可保存的默认应用，请先设置或更换应用".into());
+        }
+        if !use_all
+            && target_list
+                .iter()
+                .any(|t| !profile.rules.contains_key(&das_core::assoc::normalize_target(t)))
+        {
+            return Err("部分默认应用已不可用，未创建配置，请刷新后重试".into());
         }
         profile.description = description;
         let write = state.profile_writes.lock().unwrap();
@@ -2048,7 +2071,8 @@ async fn merge_capture_into_profile(
     tauri::async_runtime::spawn_blocking(move || {
         let write = state.profile_writes.lock().unwrap();
         let (path, mut profile) = state.load_profile(&profile_id)?;
-        let target_list = if targets.is_empty() {
+        let use_all = targets.is_empty();
+        let target_list = if use_all {
             AssocCategory::all_curated()
                 .iter()
                 .flat_map(|c| c.preset_targets().iter().copied())
@@ -2059,7 +2083,10 @@ async fn merge_capture_into_profile(
         };
         let updated = profile.merge_from_system(&target_list, GuardMode::Notify)?;
         if updated == 0 {
-            return Err("所选格式当前都没有默认应用，未修改配置".into());
+            return Err("没有可保存的默认应用，原配置未更改".into());
+        }
+        if !use_all && updated < target_list.len() {
+            return Err("部分默认应用已不可用，原配置未更改，请刷新后重试".into());
         }
         profile.save_to_file(&path)?;
         drop(write);
@@ -2137,6 +2164,7 @@ async fn set_targets_guard_mode(
     tauri::async_runtime::spawn_blocking(move || {
         let write = state.profile_writes.lock().unwrap();
         let (path, mut profile) = state.load_profile(&profile_id)?;
+        let mut cache = ProgIdMetaCache::default();
         for raw_target in &targets {
             let norm = das_core::assoc::normalize_target(raw_target);
             if norm.is_empty() {
@@ -2150,20 +2178,21 @@ async fn set_targets_guard_mode(
                     if let Some(rule) = profile.rules.get_mut(&norm) {
                         rule.guard_mode = mode;
                     } else {
-                        if let Some(pid) = query_current_default(&norm)? {
-                            let disp = resolve_prog_id_display_name(&pid);
-                            let hint = exe_hint_for_prog_id(&pid);
-                            profile.rules.insert(
-                                norm,
-                                AssociationRule {
-                                    prog_id: pid,
-                                    display_name: disp,
-                                    executable_hint: hint,
-                                    guard_mode: mode,
-                                    notes: None,
-                                },
-                            );
-                        }
+                        let pid = query_current_default(&norm)?
+                            .ok_or_else(|| format!("{norm} 尚未设置默认应用，请先选择应用"))?;
+                        check_rule_app(&mut cache, &norm, &pid)?;
+                        let disp = cache.display_name(&pid);
+                        let hint = exe_hint_for_prog_id(&pid);
+                        profile.rules.insert(
+                            norm,
+                            AssociationRule {
+                                prog_id: pid,
+                                display_name: disp,
+                                executable_hint: hint,
+                                guard_mode: mode,
+                                notes: None,
+                            },
+                        );
                     }
                 }
             }
@@ -2203,9 +2232,15 @@ fn upsert_rule_in_profile(
 ) -> Result<AssocProfile, String> {
     let write = state.profile_writes.lock().unwrap();
     let (path, mut profile) = state.load_profile(&profile_id)?;
-    profile
+    let norm = das_core::assoc::normalize_target(&target);
+    let same_app = profile
         .rules
-        .insert(das_core::assoc::normalize_target(&target), rule);
+        .get(&norm)
+        .is_some_and(|old| old.prog_id.eq_ignore_ascii_case(&rule.prog_id));
+    if !same_app {
+        check_rule_app(&mut ProgIdMetaCache::default(), &norm, &rule.prog_id)?;
+    }
+    profile.rules.insert(norm, rule);
     profile.save_to_file(&path)?;
     drop(write);
     state
@@ -2743,11 +2778,13 @@ fn alert_keep_current(
     let write = state.profile_writes.lock().unwrap();
     let (path, mut profile) = state.load_profile(&displayed.profile_id)?;
     validate_alert(&state, &displayed, &profile)?;
+    let mut cache = ProgIdMetaCache::default();
     for item in &displayed.items {
         let pid = item
             .actual_prog_id
             .as_deref()
             .ok_or("有格式尚未设置默认应用，请打开 Latch 逐项核对")?;
+        check_rule_app(&mut cache, &item.target, pid)?;
         let name = item.actual_display_name.as_deref().unwrap_or(pid);
         update_default_rule(&mut profile, &item.target, pid, name);
     }
@@ -2804,6 +2841,7 @@ async fn preview_alert_popup(app: AppHandle, state: tauri::State<'_, Arc<AppStat
                     expected_prog_id: "PotPlayerMini64.mp4".into(),
                     expected_display_name: "PotPlayer".into(),
                     actual_prog_id: Some("QQMusic.mp4".into()),
+                    actual_executable_missing: false,
                     actual_display_name: Some("QQ 音乐".into()),
                     likely_ucpd_protected: false,
                     deeplink_uri: "ms-settings:defaultapps".into(),
@@ -2813,6 +2851,7 @@ async fn preview_alert_popup(app: AppHandle, state: tauri::State<'_, Arc<AppStat
                     expected_prog_id: "Photos".into(),
                     expected_display_name: "照片查看器".into(),
                     actual_prog_id: Some("WPS.PIC.png".into()),
+                    actual_executable_missing: false,
                     actual_display_name: Some("WPS 图片".into()),
                     likely_ucpd_protected: false,
                     deeplink_uri: "ms-settings:defaultapps".into(),
@@ -2952,6 +2991,7 @@ pub fn run() {
             history::snapshot_entries,
             history::preview_snapshot_file,
             history::rollback_snapshot_file,
+            history::undo_profile_rules,
             history::list_cleanup_history,
             history::preview_cleanup_backup,
             history::undo_cleanup_backup,
@@ -3252,6 +3292,7 @@ mod tests {
             expected_prog_id: expected.into(),
             expected_display_name: "Sample".into(),
             actual_prog_id: query_current_default(target).unwrap(),
+            actual_executable_missing: false,
             actual_display_name: None,
             likely_ucpd_protected: false,
             deeplink_uri: "ms-settings:defaultapps".into(),
@@ -3286,6 +3327,7 @@ mod tests {
             profile_name: "Office".into(),
             dry_run: false,
             snapshot_path: None,
+            profile_sync_error: None,
             applied_count: 2,
             skipped_matched_count: 0,
             ucpd_protected_count: 1,

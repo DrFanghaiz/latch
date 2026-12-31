@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Check, Layers, Shield } from "lucide-react";
+import { useChanges } from "./ChangeHistory";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import { applyIssueSummary } from "../utils/applyFeedback";
-import { BatchSettingsPanel, type BatchSettingsReport } from "./BatchSettingsPanel";
+import { BatchProfileSync, BatchSettingsPanel, type BatchSettingsReport } from "./BatchSettingsPanel";
 import type {
   AssocCategory,
   AssocProfile,
@@ -12,15 +13,16 @@ import type {
   GuardMode,
 } from "../types";
 import { AppIcon } from "./AppIcon";
-import { Button, SegmentedControl, Sheet, Switch, toast } from "./ui";
+import { Button, ConfirmPopover, SegmentedControl, Sheet, toast } from "./ui";
 
 export interface AppGroupRef {
   key: string;
   displayName: string;
   executable: string | null;
   resolvedIcon: string | null;
-  category: AssocCategory;
+  category: AssocCategory | "all";
   currentTargets: string[];
+  scope?: string[];
 }
 
 interface AppActionsSheetProps {
@@ -62,11 +64,13 @@ export function AppActionsSheet({
   onChanged,
   onSelectTarget,
 }: AppActionsSheetProps) {
+  const { noteRules, noteDefaults } = useChanges();
   const { tr, isEn, categoryLabel } = useI18n();
-  const hasActiveProfile = Boolean(activeProfile);
 
-  const [tab, setTab] = useState<SheetTab>("replace");
+  const [requestedTab, setTab] = useState<SheetTab>("replace");
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [categoryOptions, setCategoryOptions] = useState<CategoryAppOption[]>([]);
   const [extraIcons, setExtraIcons] = useState<Record<string, string>>({});
   const [iconResetTick, setIconResetTick] = useState(0);
@@ -92,27 +96,30 @@ export function AppActionsSheet({
   const [selectedReplacementKey, setSelectedReplacementKey] = useState<string | null>(null);
   const [takeoverChecked, setTakeoverChecked] = useState<Set<string>>(new Set());
 
-  const [syncProfile, setSyncProfile] = useState(true);
+  const [syncProfile, setSyncProfile] = useState(false);
   const [applying, setApplying] = useState(false);
   const [guardBusy, setGuardBusy] = useState(false);
   const [ucpdReport, setUcpdReport] = useState<BatchSettingsReport | null>(null);
   const initialized = useRef(false);
 
   // A filtered group can shrink after a system change, but must not gain unseen formats.
-  const currentTargets = useMemo(() => {
+  const currentRows = useMemo(() => {
     if (!app) return [];
     const originallyShown = new Set(app.currentTargets);
-    return associations
-      .filter((a) =>
-        originallyShown.has(a.target) &&
-        (a.executable?.toLowerCase() ?? a.display_name ?? a.effective_prog_id) === app.key
-      )
-      .map((a) => a.target);
+    return associations.filter((a) =>
+      originallyShown.has(a.target) &&
+      (a.executable?.toLowerCase() ?? a.display_name ?? a.effective_prog_id) === app.key
+    );
   }, [app, associations]);
+  const currentTargets = useMemo(() => currentRows.map((a) => a.target), [currentRows]);
+  const missing = currentRows.some((a) => a.executable_missing);
+  const replaceOnly = missing || app?.category === "all";
+  const tab = replaceOnly ? "replace" : requestedTab;
   const categoryTargets = useMemo(() => {
     if (!app) return [];
-    return associations.filter((a) => a.category === app.category).map((a) => a.target);
-  }, [app, associations]);
+    if (replaceOnly) return currentTargets;
+    return associations.filter((a) => a.category === app.category && (!app.scope || app.scope.includes(a.target))).map((a) => a.target);
+  }, [app, associations, currentTargets, replaceOnly]);
   // Focus updates stateVersion before the scan returns a new associations array.
   // Only enumerate candidates a second time when the scope actually changed.
   const categoryKey = categoryTargets.join("|");
@@ -120,6 +127,7 @@ export function AppActionsSheet({
 
   useEffect(() => {
     initialized.current = false;
+    setSyncProfile(false);
     setUcpdReport(null);
     setCategoryOptions([]);
     setReplaceTargets(new Set());
@@ -132,6 +140,7 @@ export function AppActionsSheet({
     if (!app) return;
     let cancelled = false;
     setLoading(true);
+    setLoadFailed(false);
 
     api
       .getCategoryCandidates(categoryTargets)
@@ -142,13 +151,13 @@ export function AppActionsSheet({
         setCategoryOptions(list);
         setLoading(false);
 
-        const selfOpt = list.find((opt) => sameApp(app, opt));
+        const selfOpt = !replaceOnly && list.find((opt) => sameApp(app, opt));
         const claimable = selfOpt
           ? Object.keys(selfOpt.target_prog_ids).filter(
               (t) => !selfOpt.already_current_targets.includes(t)
             )
           : [];
-        setTakeoverChecked((prev) => new Set(claimable.filter((t) => initial || prev.has(t))));
+        setTakeoverChecked((prev) => new Set(claimable.filter((t) => prev.has(t))));
         setReplaceTargets((prev) => new Set(currentTargets.filter((t) => initial || prev.has(t))));
 
         const otherCandidates = list.filter(
@@ -156,11 +165,10 @@ export function AppActionsSheet({
             !sameApp(app, opt) &&
             currentTargets.some((t) => t in opt.target_prog_ids)
         );
-        setSelectedReplacementKey((prev) =>
-          initial
-            ? otherCandidates[0]?.app_key ?? null
-            : otherCandidates.some((opt) => opt.app_key === prev) ? prev : null
-        );
+        setSelectedReplacementKey((prev) => {
+          if (initial) return null;
+          return otherCandidates.some((opt) => opt.app_key === prev) ? prev : null;
+        });
         if (initial && otherCandidates.length === 0 && claimable.length > 0) {
           setTab("takeover");
         }
@@ -182,6 +190,7 @@ export function AppActionsSheet({
       .catch((err) => {
         if (!cancelled) {
           setCategoryOptions([]);
+          setLoadFailed(true);
           setLoading(false);
           toast.error(tr(`读取可用软件失败：${String(err)}`, `Failed to load apps: ${String(err)}`));
         }
@@ -190,11 +199,11 @@ export function AppActionsSheet({
     return () => {
       cancelled = true;
     };
-  }, [app, categoryKey, currentKey, stateVersion, iconResetTick, tr]);
+  }, [app, categoryKey, currentKey, missing, replaceOnly, stateVersion, iconResetTick, retry, tr]);
 
   const selfOption = useMemo(
-    () => (app ? categoryOptions.find((opt) => sameApp(app, opt)) ?? null : null),
-    [app, categoryOptions]
+    () => (app && !replaceOnly ? categoryOptions.find((opt) => sameApp(app, opt)) ?? null : null),
+    [app, categoryOptions, replaceOnly]
   );
 
   const claimableTargets = useMemo(() => {
@@ -235,13 +244,20 @@ export function AppActionsSheet({
     return states.size === 1 ? Array.from(states)[0] : "mixed";
   }, [currentTargets, activeProfile]);
 
+  // Keep any saved alternative: it may still be used to restore the format.
+  const guardTargets = missing
+    ? currentRows.filter((row) => row.executable_missing && row.effective_prog_id &&
+        activeProfile?.rules[row.target]?.prog_id.toLowerCase() === row.effective_prog_id.toLowerCase()
+      ).map((row) => row.target)
+    : currentTargets;
   const handleBatchAppGuard = async (choice: PolicyChoice) => {
-    if (!app || !activeProfile || guardBusy || applying || loading || !currentTargets.length) return;
+    if (!app || !activeProfile || guardBusy || applying || loading || !guardTargets.length) return;
+    if (missing && choice !== "off") return;
     setGuardBusy(true);
     try {
-      await api.setTargetsGuardMode(
+      const updated = await api.setTargetsGuardMode(
         activeProfile.id,
-        currentTargets,
+        guardTargets,
         choice === "off" ? null : choice
       );
       const label =
@@ -252,10 +268,10 @@ export function AppActionsSheet({
             : choice === "record_only"
               ? tr("已设为仅记录", "Set to Record only")
               : tr("已设为仅提醒", "Set to Notify");
-      toast.success(
+      noteRules(activeProfile, updated, guardTargets,
         tr(
-          `此组 ${currentTargets.length} 种格式${label}`,
-          `${label} for ${currentTargets.length} formats of ${app.displayName}`
+          `此组 ${guardTargets.length} 种格式${label}`,
+          `${label} for ${guardTargets.length} formats of ${app.displayName}`
         )
       );
       onChanged();
@@ -269,10 +285,7 @@ export function AppActionsSheet({
   const handleApply = async () => {
     if (!app || loading || guardBusy || applying) return;
     const replacement = tab === "replace";
-    const destination = replacement ? activeReplacement?.opt : selfOption;
-    const targets = replacement
-      ? activeReplacement?.covered ?? []
-      : claimableTargets.filter((t) => takeoverChecked.has(t));
+    const targets = changing;
     if (!destination || targets.length === 0) return;
 
     setApplying(true);
@@ -287,11 +300,12 @@ export function AppActionsSheet({
       );
       const issues = applyIssueSummary(rep, tr);
       if (issues) {
+        if (rep.applied_count) noteDefaults(rep);
         toast.warning(rep.applied_count ? tr(`已切换 ${rep.applied_count} 项，${issues}`, `Updated ${rep.applied_count}. ${issues}`) : issues);
         setUcpdReport({ ...rep, app: destination });
         onChanged();
       } else if (rep.applied_count > 0) {
-        toast.success(tr(
+        noteDefaults(rep, tr(
           `已将 ${rep.applied_count} 项格式改用 ${destination.display_name}`,
           `Switched ${rep.applied_count} formats to ${destination.display_name}`
         ));
@@ -308,11 +322,16 @@ export function AppActionsSheet({
   };
 
   const allIcons = { ...icons, ...extraIcons };
-  const selectedTakeoverCount = claimableTargets.filter((t) => takeoverChecked.has(t)).length;
+  const unsupported = activeReplacement ? selectedForReplacement.length - activeReplacement.covered.length : 0;
+  const selectedTakeover = claimableTargets.filter((t) => takeoverChecked.has(t));
+  const selectedTakeoverCount = selectedTakeover.length;
+  const changing = tab === "replace" ? activeReplacement?.covered ?? [] : selectedTakeover;
+  const destination = tab === "replace" ? activeReplacement?.opt ?? null : selfOption;
 
   return (
     <Sheet
       open={Boolean(app)}
+      className="lt-app-actions"
       wide
       onClose={() => !applying && !guardBusy && onClose()}
       title={
@@ -321,7 +340,7 @@ export function AppActionsSheet({
             <AppIcon
               size={24}
               dataUrl={app.resolvedIcon ? allIcons[app.resolvedIcon] : undefined}
-              alt={app.displayName}
+              name={app.displayName}
             />
             <div className="das-app-info">
               <span className="das-app-name">{app.displayName}</span>
@@ -336,19 +355,8 @@ export function AppActionsSheet({
       }
       footer={
         <>
-          {hasActiveProfile ? (
-            <label className="lt-inline-switch">
-              <span>{tr("同时更新当前配置", "Also update profile")}</span>
-              <Switch
-                checked={syncProfile}
-                disabled={applying}
-                onChange={setSyncProfile}
-                ariaLabel={tr("同时更新当前配置", "Also update profile")}
-              />
-            </label>
-          ) : (
-            <span />
-          )}
+          <BatchProfileSync profile={activeProfile} app={destination} targets={changing}
+            busy={applying} checked={syncProfile} onChange={setSyncProfile} />
 
           {tab === "replace" ? (
             <Button
@@ -360,11 +368,8 @@ export function AppActionsSheet({
               onClick={handleApply}
             >
               {activeReplacement
-                ? tr(
-                    `改用 ${activeReplacement.opt.display_name} (${activeReplacement.covered.length})`,
-                    `Use ${activeReplacement.opt.display_name} (${activeReplacement.covered.length})`
-                  )
-                : tr("选择替代软件", "Select replacement")}
+                ? tr(`设为默认应用 (${activeReplacement.covered.length})`, `Set as default (${activeReplacement.covered.length})`)
+                : tr("选择替代应用", "Select replacement")}
             </Button>
           ) : (
             <Button
@@ -383,24 +388,46 @@ export function AppActionsSheet({
     >
       {app && (
         <>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-            <SegmentedControl<SheetTab>
-              value={tab}
-              ariaLabel={tr("软件批量操作", "App actions")}
-              onChange={(next) => {
-                if (applying || next === tab) return;
-                setUcpdReport(null);
-                setTab(next);
-              }}
-              options={[
-                { value: "replace", label: tr("改用其他应用", "Switch to another app"), count: currentTargets.length },
-                { value: "takeover", label: tr("用此应用打开更多格式", "Use for more formats"), count: claimableTargets.length },
-              ]}
-            />
-            <span className="das-pill neutral">{categoryLabel(app.category)}</span>
-          </div>
+          {missing && (
+            <div className="lt-review-bar">
+              <span>{tr("找不到程序文件，请改用其他应用。", "Program file missing. Choose another app.")}</span>
+              {guardTargets.length > 0 && (
+                <ConfirmPopover
+                  message={tr(
+                    `从当前配置移除 ${guardTargets.length} 项失效规则？默认应用不变。`,
+                    `Remove ${guardTargets.length} unavailable ${guardTargets.length === 1 ? "app rule" : "app rules"}? Windows defaults stay unchanged.`
+                  )}
+                  confirmLabel={tr("移除", "Remove")}
+                  onConfirm={() => handleBatchAppGuard("off")}
+                >
+                  <Button variant="ghost" size="sm" disabled={guardBusy || applying || loading}>
+                    {tr("移出配置", "Remove from profile")}
+                  </Button>
+                </ConfirmPopover>
+              )}
+            </div>
+          )}
+          {!replaceOnly && (
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+              <SegmentedControl<SheetTab>
+                value={tab}
+                ariaLabel={tr("软件批量操作", "App actions")}
+                onChange={(next) => {
+                  if (applying || next === tab) return;
+                  setUcpdReport(null);
+                  setSyncProfile(false);
+                  setTab(next);
+                }}
+                options={[
+                  { value: "replace", label: tr("改用其他应用", "Switch to another app"), count: currentTargets.length },
+                  { value: "takeover", label: tr("用此应用打开更多格式", "Use for more formats"), count: claimableTargets.length },
+                ]}
+              />
+              <span className="das-pill neutral">{categoryLabel(app.category)}</span>
+            </div>
+          )}
 
-          {ucpdReport && (
+          {ucpdReport && !(missing && sameApp(app, ucpdReport.app)) && (
             <BatchSettingsPanel
               report={ucpdReport}
               busy={loading || applying || guardBusy}
@@ -421,6 +448,11 @@ export function AppActionsSheet({
                 </div>
               ))}
             </div>
+          ) : loadFailed ? (
+            <div className="das-empty" role="alert">
+              {tr("无法读取可选应用", "Could not load apps")}
+              <Button size="sm" onClick={() => setRetry((n) => n + 1)}>{tr("重试", "Retry")}</Button>
+            </div>
           ) : tab === "replace" && currentTargets.length === 0 ? (
             <div className="das-card">
               <div className="das-empty" style={{ padding: "24px 16px" }}>
@@ -432,7 +464,7 @@ export function AppActionsSheet({
               <div>
                 <div className="lt-audit-section-head">
                   <span className="das-section-label" style={{ marginBottom: 0 }}>
-                    {tr("选择要更换默认应用的格式", "Formats to change")}
+                    {tr("要更换的格式", "Formats to change")}
                   </span>
                   <span className="lt-count-quiet">
                     {tr(
@@ -449,6 +481,7 @@ export function AppActionsSheet({
                         <button
                           key={ext}
                           type="button"
+                          aria-pressed={checked}
                           className={`das-ext-chip ${checked ? "checked" : ""}`}
                           disabled={applying}
                           onClick={() =>
@@ -472,10 +505,11 @@ export function AppActionsSheet({
               <div>
                 <div className="lt-audit-section-head">
                   <span className="das-section-label" style={{ marginBottom: 0 }}>
-                    {tr("选择替代软件", "Replacement app")}
+                    {tr("选择替代应用", "Replacement app")}
                   </span>
-                  <span className="lt-count-quiet">
-                    {tr(`${replacementOptions.length} 个可用`, `${replacementOptions.length} available`)}
+                  <span className="lt-count-quiet" role="status">
+                    {unsupported ? tr("其余 " + unsupported + " 项不变", "Leaving " + unsupported + " unchanged")
+                      : tr(replacementOptions.length + " 个可用", replacementOptions.length + " available")}
                   </span>
                 </div>
                 {selectedForReplacement.length === 0 ? (
@@ -490,7 +524,7 @@ export function AppActionsSheet({
                         {tr("可点下方格式单独修改，或先添加便携 .exe。", "Click a format below or register a portable .exe.")}
                       </div>
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
-                        {currentTargets.slice(0, 6).map((ext) => (
+                        {selectedForReplacement.map((ext) => (
                           <Button
                             key={ext}
                             size="sm"
@@ -515,9 +549,10 @@ export function AppActionsSheet({
                           key={opt.app_key}
                           type="button"
                           disabled={applying}
+                          aria-pressed={active}
                           className={`das-cand-item ${active ? "current" : ""}`}
                           onClick={() => {
-                            if (!active) setUcpdReport(null);
+                            if (!active) { setUcpdReport(null); setSyncProfile(false); }
                             setSelectedReplacementKey(opt.app_key);
                           }}
                         >
@@ -525,7 +560,7 @@ export function AppActionsSheet({
                             <AppIcon
                               size={26}
                               dataUrl={opt.resolved_icon ? allIcons[opt.resolved_icon] : undefined}
-                              alt={opt.display_name}
+                              name={opt.display_name}
                             />
                             <div className="das-app-info">
                               <span className="das-app-name">{opt.display_name}</span>
@@ -602,6 +637,7 @@ export function AppActionsSheet({
                         <button
                           key={ext}
                           type="button"
+                          aria-pressed={checked}
                           className={`das-ext-chip ${checked ? "checked" : ""}`}
                           disabled={applying}
                           onClick={() =>
@@ -625,7 +661,7 @@ export function AppActionsSheet({
           )}
 
           {/* Per-App Quick Anti-Tamper Protection Strip */}
-          {activeProfile && currentTargets.length > 0 && (
+          {!missing && activeProfile && currentTargets.length > 0 && (
             <div>
               <div className="lt-audit-section-head">
                 <span className="das-section-label" style={{ marginBottom: 0 }}>

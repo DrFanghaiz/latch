@@ -1,18 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Bell,
-  CheckCircle2,
   Download,
-  FolderSync,
-  HeartPulse,
-  PauseCircle,
-  PlayCircle,
-  Radar,
   RefreshCw,
-  RotateCcw,
-  Settings,
-  Sparkles,
   X,
 } from "lucide-react";
 import { api } from "../api";
@@ -26,10 +17,14 @@ import type {
   UpdateCheckInfo,
   UpdateTaskStatus,
 } from "../types";
-import type { ThemeMode } from "../App";
+import type { GlassMode, ThemeMode } from "../App";
 import { RELEASE_PAGE_URL } from "../utils/releaseCheck";
 import { localizeUpdateError } from "../utils/updateError";
-import { Button, SegmentedControl, Sheet, Switch, toast } from "./ui";
+import { Button, SegmentedControl, Sheet, SheetTabs, Switch, toast } from "./ui";
+import { BrandMark } from "./BrandMark";
+import "./SettingsSheet.css";
+
+type SettingsTab = "general" | "protection" | "storage" | "updates";
 
 interface SettingsSheetProps {
   open: boolean;
@@ -39,6 +34,8 @@ interface SettingsSheetProps {
   hasActiveProfile: boolean;
   snoozeSecs: number;
   themeMode: ThemeMode;
+  glass: GlassMode;
+  onGlassChange: (value: GlassMode) => void;
   availableUpdate: UpdateCheckInfo | null;
   updateTask: UpdateTaskStatus | null;
   onClose: () => void;
@@ -75,6 +72,8 @@ export function SettingsSheet({
   hasActiveProfile,
   snoozeSecs,
   themeMode,
+  glass,
+  onGlassChange,
   availableUpdate,
   updateTask,
   onClose,
@@ -141,11 +140,11 @@ export function SettingsSheet({
   const storageModeLabel = (mode: StorageInfo["mode"]) => {
     switch (mode) {
       case "portable":
-        return { text: tr("便携模式", "Portable"), tone: "accent" as const };
+        return tr("便携模式", "Portable");
       case "custom":
-        return { text: tr("自定义", "Custom"), tone: "accent" as const };
+        return tr("自定义", "Custom");
       default:
-        return { text: tr("默认目录", "Default"), tone: "neutral" as const };
+        return tr("默认目录", "Default");
     }
   };
 
@@ -163,30 +162,15 @@ export function SettingsSheet({
   const manualOnlyText = (info: UpdateCheckInfo): string | null => {
     switch (info.manual_only_code) {
       case "untrusted_url":
-        return tr(
-          "下载链接未指向官方发布地址，请手动前往发布页下载",
-          "Download URL did not match the official release endpoint. Download manually instead."
-        );
+        return tr("无法确认下载来源，请从官方发布页下载", "Unverified download link. Download from the official release page.");
       case "missing_sha256":
-        return tr(
-          "发布包缺少 SHA-256 校验值，请手动前往发布页下载",
-          "Release asset is missing a SHA-256 checksum. Download manually instead."
-        );
+        return tr("缺少 SHA-256 校验值，请手动下载", "No SHA-256 checksum. Download manually.");
       case "dir_not_writable":
-        return tr(
-          "当前免安装版所在目录没有写入权限，请手动下载替换",
-          "The portable app folder is not writable. Download and replace manually."
-        );
+        return tr("无法写入程序目录，请手动下载替换", "The app folder is read-only. Download and replace manually.");
       case "msi_manual_install":
-        return tr(
-          "MSI 安装版请前往发布页手动下载安装包升级，以保证 Windows Installer 完整校验",
-          "MSI installations update manually from the release page so Windows Installer verifies the package safely."
-        );
+        return tr("MSI 版本请手动下载安装", "Download and install the MSI manually.");
       case "missing_asset":
-        return tr(
-          "当前版本未附带匹配的安装文件，请前往发布页手动下载",
-          "No matching installer asset was found for this release. Open the release page instead."
-        );
+        return tr("未找到匹配的安装文件，请在发布页选择", "No matching installer. Choose a download on Releases.");
       default:
         return info.manual_only_reason;
     }
@@ -211,7 +195,7 @@ export function SettingsSheet({
       const res = await api.triggerWatchdogCheckNow();
       onCheckCompleted();
       if (!res.has_active_profile) {
-        toast.warning(tr("请先在左上角启用一套配置", "Activate a profile in the top left first"));
+        toast.warning(tr("请先启用配置", "Activate a profile first"));
       } else if (res.auto_restored_count > 0) {
         const message = tr(
           `已按配置自动改回 ${res.auto_restored_count} 项`,
@@ -332,64 +316,49 @@ export function SettingsSheet({
 
   const snoozeMins = Math.ceil(snoozeSecs / 60);
   const checkOnly = !settings.watchdog_enabled || snoozeSecs > 0;
-  const modeBadge = storage ? storageModeLabel(storage.mode) : null;
   const updateInfo = updateState.status === "available" ? updateState.info : null;
-  const noteLines = updateInfo?.notes ? updateInfo.notes.split("\n").filter((l) => l.trim().length > 0) : [];
-  const hasMoreNotes = noteLines.length > 4;
-  const manualHint = updateInfo ? manualOnlyText(updateInfo) : null;
-  // Strictly bind task progress to the matching release version (never cross-display across versions).
-  const progressMatchesCurrent = Boolean(
-    progress &&
-      updateInfo &&
-      updateTask?.latest_version &&
-      updateTask.latest_version === updateInfo.latest_version
+  // A restored task may belong to a different release. Never pair it with unrelated release notes.
+  const matchesTask = Boolean(updateInfo && updateTask?.latest_version === updateInfo.latest_version);
+  const release = installing && !matchesTask ? null : updateInfo;
+  const showResult = matchesTask && (progress?.stage === "error" || progress?.stage === "cancelled");
+  const visibleProgress = installing || showResult ? progress : null;
+  const noteLines = release?.notes.split("\n").filter((line) => line.trim()) ?? [];
+  const manualHint = release ? manualOnlyText(release) : null;
+  const showUpdate = installing || Boolean(
+    availableUpdate?.has_update && availableUpdate.latest_version !== settings.skipped_update_version
   );
-  const visibleProgress = progressMatchesCurrent ? progress : null;
-  const showStandaloneActiveTask = Boolean(
-    installing &&
-      progress &&
-      (!updateInfo || updateTask?.latest_version !== updateInfo.latest_version)
-  );
-  const canCancelStandalone = Boolean(showStandaloneActiveTask && progress?.stage === "downloading");
-  const canCancelNow = Boolean(installing && progressMatchesCurrent && visibleProgress?.stage === "downloading");
-  const formatProgressError = (code?: string | null, raw?: string | null) =>
-    localizeUpdateError(code, raw, tr);
+  const [tab, setTab] = useState<SettingsTab>("general");
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    // Open directly on an announced release, but never move someone mid-edit.
+    if (open && !wasOpen.current && showUpdate) setTab("updates");
+    wasOpen.current = open;
+  }, [open, showUpdate]);
 
   return (
     <Sheet
       open={open}
+      wide
+      className="lt-settings"
       onClose={onClose}
-      title={
-        <>
-          <Settings size={16} color="var(--text-secondary)" />
-          <span>{tr("设置", "Settings")}</span>
-        </>
-      }
-      footer={
-        <>
-          <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-            Latch v{appVersion}
-          </span>
-          <Button
-            size="sm"
-            variant="secondary"
-            icon={<Radar size={13} />}
-            loading={checking}
-            onClick={handleCheckNow}
-            title={!hasActiveProfile
-              ? tr("请先启用配置", "Activate a profile first")
-              : checkOnly
-              ? tr("仅比较当前默认应用和配置，不做更改", "Compare defaults with your profile without making changes")
-              : tr("会执行当前配置的规则，包括自动改回", "Runs the active rules, including auto-restore")}
-          >
-            {checkOnly ? tr("仅核对默认应用", "Check only") : tr("检查并按规则处理", "Check and apply rules")}
-          </Button>
-        </>
+      title={tr("设置", "Settings")}
+      sectionKey={tab}
+      toolbar={
+        <SheetTabs<SettingsTab>
+          value={tab}
+          ariaLabel={tr("设置分类", "Settings sections")}
+          onChange={setTab}
+          options={[
+            { value: "general", label: tr("常规", "General") },
+            { value: "protection", label: tr("保护与通知", "Protection & alerts") },
+            { value: "storage", label: tr("数据与维护", "Storage & tools") },
+            { value: "updates", label: tr("更新", "Updates") },
+          ]}
+        />
       }
     >
-      <div>
-        <div className="das-section-label">{tr("外观", "Appearance")}</div>
-        <div className="das-card">
+      {tab === "general" && (
+        <>
           <div className="das-setting-row">
             <span className="das-setting-title">{tr("主题", "Theme")}</span>
             <SegmentedControl<ThemeMode>
@@ -403,7 +372,16 @@ export function SettingsSheet({
               ]}
             />
           </div>
-
+          <div className="das-setting-row">
+            <span className="das-setting-title">{tr("界面材质", "Appearance")}</span>
+            <SegmentedControl<GlassMode> value={glass} onChange={onGlassChange}
+              ariaLabel={tr("界面材质", "Appearance")}
+              options={[
+                { value: "system", label: tr("跟随系统", "System") },
+                { value: "glass", label: tr("玻璃", "Glass") },
+                { value: "solid", label: tr("纯色", "Solid") },
+              ]} />
+          </div>
           <div className="das-setting-row">
             <span className="das-setting-title">{tr("语言", "Language")}</span>
             <SegmentedControl<LocaleMode>
@@ -412,26 +390,53 @@ export function SettingsSheet({
               onChange={setLocaleMode}
               options={[
                 { value: "system", label: tr("跟随系统", "System") },
-                { value: "zh", label: "中文" },
-                { value: "en", label: "EN" },
+                { value: "zh", label: "简体中文" },
+                { value: "en", label: "English" },
               ]}
             />
           </div>
-        </div>
-      </div>
+          <div className="das-setting-row">
+            <div className="das-setting-text">
+              <span className="das-setting-title">{tr("登录时启动", "Start at sign-in")}</span>
+              <span className="das-setting-sub">{tr("启动后仅显示托盘图标", "Start in the system tray")}</span>
+            </div>
+            <Switch
+              disabled={saving}
+              checked={settings.autostart_enabled}
+              onChange={(v) => { void patch({ autostart_enabled: v }); }}
+              ariaLabel={tr("登录时启动", "Start at sign-in")}
+            />
+          </div>
+          <div className="das-setting-row">
+            <div className="das-setting-text">
+              <span className="das-setting-title">{tr("关闭窗口后留在托盘", "Close to tray")}</span>
+              <span className="das-setting-sub">
+                {settings.close_to_tray
+                  ? tr("右键点击托盘图标可退出", "Right-click the tray icon to quit")
+                  : tr("关闭窗口即退出 Latch", "Closing the window quits Latch")}
+              </span>
+            </div>
+            <Switch
+              disabled={saving}
+              checked={settings.close_to_tray}
+              onChange={(v) => { void patch({ close_to_tray: v }); }}
+              ariaLabel={tr("关闭窗口后留在托盘", "Close to tray")}
+            />
+          </div>
+        </>
+      )}
 
-      <div>
-        <div className="das-section-label">{tr("保护与通知", "Protection & alerts")}</div>
-        <div className="das-card">
+      {tab === "protection" && (
+        <>
           <div className="das-setting-row">
             <div className="das-setting-text">
               <span className="das-setting-title">{tr("后台保护", "Background protection")}</span>
               <span className="das-setting-sub">
                 {!hasActiveProfile
-                  ? tr("启用配置后才会生效", "Activate a profile to start protection")
+                  ? tr("启用配置后生效", "Applies once a profile is active")
                   : settings.watchdog_enabled
-                  ? tr("按配置记录差异、提醒或自动改回默认应用", "Log, notify or restore defaults according to your profile")
-                  : tr("已关闭，不会自动记录、提醒或改回", "Off. No automatic logging, alerts or changes.")}
+                  ? tr("按配置记录变化、提醒或自动改回", "Log, notify or restore as set in your profile")
+                  : tr("已停止自动记录、提醒和改回", "Automatic logging, alerts and restores are off")}
               </span>
             </div>
             <Switch
@@ -441,7 +446,24 @@ export function SettingsSheet({
               ariaLabel={tr("后台保护", "Background protection")}
             />
           </div>
-
+          {hasActiveProfile && settings.watchdog_enabled && (
+            <div className="das-setting-row">
+              <div className="das-setting-text">
+                <span className="das-setting-title">
+                  {snoozeSecs > 0
+                    ? tr(`保护已暂停，剩余 ${snoozeMins} 分钟`, `Paused · ${snoozeMins} min left`)
+                    : tr("暂停全部保护", "Pause protection")}
+                </span>
+                <span className="das-setting-sub">
+                  {tr("暂停期间不自动记录、提醒或改回", "Pauses automatic logging, alerts and restores")}
+                </span>
+              </div>
+              <Button size="sm" variant={snoozeSecs > 0 ? "soft" : "secondary"}
+                onClick={() => onSnoozeChange(snoozeSecs > 0 ? 0 : 15)}>
+                {snoozeSecs > 0 ? tr("结束暂停", "End pause") : tr("暂停 15 分钟", "Pause 15 min")}
+              </Button>
+            </div>
+          )}
           <div className="das-setting-row">
             <div className="das-setting-text">
               <span className="das-setting-title">{tr("右下角快捷提醒", "Quick alerts")}</span>
@@ -449,14 +471,9 @@ export function SettingsSheet({
                 {tr("关闭后仍可能收到 Windows 通知", "Windows notifications may still appear when off")}
               </span>
             </div>
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-              <Button
-                size="sm"
-                variant="ghost"
-                icon={<Bell size={12} />}
-                onClick={handlePreviewPopup}
-                title={tr("预览提醒，操作不会更改默认应用或配置", "Preview only. Actions do not change defaults or profiles.")}
-              >
+            <div className="lt-settings-tools">
+              <Button size="sm" variant="ghost" icon={<Bell size={13} />} onClick={handlePreviewPopup}
+                title={tr("预览不会更改默认应用或配置", "Preview only. Your defaults and profile stay unchanged.")}>
                 {tr("预览", "Preview")}
               </Button>
               <Switch
@@ -467,226 +484,108 @@ export function SettingsSheet({
               />
             </div>
           </div>
-
-          {hasActiveProfile && settings.watchdog_enabled && (
-            <div className="das-setting-row">
-              <div className="das-setting-text">
-                <span className="das-setting-title">{tr("临时暂停保护", "Pause protection")}</span>
-                <span className="das-setting-sub">
-                  {snoozeSecs > 0
-                    ? tr(`暂停中（约剩 ${snoozeMins} 分钟）`, `Snoozed (${snoozeMins}m left)`)
-                    : tr("暂停期间不自动记录、提醒或改回", "Pause automatic logging, alerts and changes")}
-                </span>
-              </div>
-              {snoozeSecs > 0 ? (
-                <Button
-                  size="sm"
-                  variant="soft"
-                  icon={<PlayCircle size={13} />}
-                  onClick={() => onSnoozeChange(0)}
-                >
-                  {tr("结束暂停", "End pause")}
-                </Button>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  icon={<PauseCircle size={13} />}
-                  onClick={() => onSnoozeChange(15)}
-                >
-                  {tr("暂停 15 分钟", "Pause 15m")}
-                </Button>
-              )}
-            </div>
-          )}
-
           <div className="das-setting-row">
             <div className="das-setting-text">
-              <span className="das-setting-title">{tr("关闭窗口后留在托盘", "Close to tray")}</span>
-              <span className="das-setting-sub">
-                {settings.close_to_tray
-                  ? tr("如需退出，请右键点击托盘图标", "Right-click the tray icon to quit Latch")
-                  : tr("关闭窗口时退出 Latch", "Closing the window quits Latch")}
+              <span className="das-setting-title">{tr("立即检查", "Check now")}</span>
+              <span className="das-setting-sub" id="lt-check-consequence">
+                {!hasActiveProfile
+                  ? tr("请先启用配置", "Activate a profile first")
+                  : checkOnly
+                  ? tr("仅对比当前配置，不更改默认应用", "Compare with the profile without changing defaults")
+                  : tr("「自动改回」规则会更改默认应用", "Auto-restore rules may change your default apps")}
               </span>
             </div>
-            <Switch
-              disabled={saving}
-              checked={settings.close_to_tray}
-              onChange={(v) => { void patch({ close_to_tray: v }); }}
-              ariaLabel={tr("关闭窗口后留在托盘", "Close to tray")}
-            />
+            <Button size="sm" variant="secondary" disabled={!hasActiveProfile} loading={checking}
+              aria-describedby="lt-check-consequence" onClick={handleCheckNow}>
+              {checkOnly ? tr("仅核对默认应用", "Check only") : tr("按规则检查", "Check and apply rules")}
+            </Button>
           </div>
+        </>
+      )}
 
-          <div className="das-setting-row">
-            <div className="das-setting-text">
-              <span className="das-setting-title">{tr("登录时启动", "Start at sign-in")}</span>
-              <span className="das-setting-sub">
-                {tr("启动后显示托盘图标，不打开主窗口", "Start in the system tray without opening a window")}
-              </span>
-            </div>
-            <Switch
-              disabled={saving}
-              checked={settings.autostart_enabled}
-              onChange={(v) => { void patch({ autostart_enabled: v }); }}
-              ariaLabel={tr("登录时启动", "Start at sign-in")}
-            />
-          </div>
-        </div>
-      </div>
-
-      <div>
-        <div className="das-section-label">{tr("数据与维护", "Storage & Maintenance")}</div>
-        <div className="lt-panel-card">
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+      {tab === "storage" && (
+        <>
+          <div className="lt-settings-directory">
+            <div className="lt-settings-folder-head">
               <span className="das-setting-title">{tr("配置目录", "Profile folder")}</span>
-              {modeBadge && (
-                <span className={`das-pill ${modeBadge.tone}`}>{modeBadge.text}</span>
+              {storage && <span className="das-setting-sub">{storageModeLabel(storage.mode)}</span>}
+              {storage && storage.mode !== "portable" && (
+                <div className="lt-settings-tools">
+                  {storage.mode === "custom" && (
+                    <Button size="sm" variant="ghost" disabled={switchingStorage} onClick={handleResetSyncDir}>
+                      {tr("改用默认目录", "Use default folder")}
+                    </Button>
+                  )}
+                  <Button size="sm" variant="secondary" loading={switchingStorage} onClick={handlePickSyncDir}>
+                    {tr("更改目录…", "Change folder…")}
+                  </Button>
+                </div>
               )}
             </div>
-            {storage && storage.mode !== "portable" && (
-              <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                {storage?.mode === "custom" && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={switchingStorage}
-                    icon={<RotateCcw size={12} />}
-                    onClick={handleResetSyncDir}
-                  >
-                    {tr("改用默认目录", "Use default folder")}
-                  </Button>
-                )}
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  loading={switchingStorage}
-                  icon={<FolderSync size={13} />}
-                  onClick={handlePickSyncDir}
-                >
-                  {tr("更改目录", "Change")}
-                </Button>
-              </div>
+            <div className="lt-path-well" title={storage?.active_dir ?? ""}>{storage?.active_dir ?? "—"}</div>
+            {storage && (
+              <span className="das-setting-sub">
+                {storage.mode === "portable"
+                  ? tr("配置保存在程序旁的 data 文件夹", "Profiles are stored in the data folder next to Latch")
+                  : tr(
+                      "沿用新目录的设置，只复制缺少的配置。历史和备份留在原目录。",
+                      "Keeps the new folder’s settings and copies only missing profiles. History and backups stay in the original folder."
+                    )}
+              </span>
             )}
           </div>
-
-          <div className="lt-path-well" title={storage?.active_dir ?? ""}>
-            {storage?.active_dir ?? "—"}
-          </div>
-
-          <span className="das-setting-sub">
-            {storage?.mode === "portable"
-              ? tr("已检测到程序旁 data 文件夹，当前为便携模式", "Portable mode active via local data/ folder")
-              : tr(
-                  "切换时沿用新目录已有设置，只复制缺少的配置。历史和备份留在原目录。",
-                  "Keeps existing settings in the new folder and copies only missing profiles. History and backups stay in the original folder."
-                )}
-          </span>
-        </div>
-
-        <div className="das-card" style={{ marginTop: 10 }}>
           <div className="das-setting-row">
             <div className="das-setting-text">
-              <span className="das-setting-title">{tr("配置健康检查", "Config health check")}</span>
+              <span className="das-setting-title">{tr("配置健康检查", "Profile health")}</span>
               <span className="das-setting-sub">
-                {tr("扫描损坏文件、缺失应用、便携路径和同步冲突", "Scan corrupted files, missing apps, portable paths and sync conflicts")}
+                {tr("查找损坏文件、缺失应用、失效路径和同步冲突", "Find damaged files, missing apps, broken paths and sync conflicts")}
               </span>
             </div>
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<HeartPulse size={12} />}
-              onClick={() => {
-                onClose();
-                onOpenHealth();
-              }}
-            >
+            <Button size="sm" variant="secondary" onClick={() => {
+              onClose();
+              onOpenHealth();
+            }}>
               {tr("检查", "Inspect")}
             </Button>
           </div>
-
           <div className="das-setting-row">
             <div className="das-setting-text">
-              <span className="das-setting-title">{tr("清理失效的打开方式", "Clean up Open with entries")}</span>
+              <span className="das-setting-title">{tr("清理失效的打开方式", "Clean up “Open with”")}</span>
               <span className="das-setting-sub">
-                {tr("先扫描，确认后再备份并清理", "Scan first. Confirm to back up and remove entries.")}
+                {tr("确认后先备份，再清理", "Confirm to back up and remove invalid entries")}
               </span>
             </div>
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<Sparkles size={12} />}
-              onClick={() => {
-                onClose();
-                onOpenCleanup();
-              }}
-            >
+            <Button size="sm" variant="secondary" onClick={() => {
+              onClose();
+              onOpenCleanup();
+            }}>
               {tr("扫描", "Scan")}
             </Button>
           </div>
-        </div>
-      </div>
+        </>
+      )}
 
-      <div>
-        <div className="das-section-label">{tr("关于与更新", "About & Updates")}</div>
-        <div className="das-card">
+      {tab === "updates" && (
+        <>
           <div className="das-setting-row">
-            <div className="das-setting-text">
-              <span className="das-setting-title">{tr("自动检查更新", "Automatic update checks")}</span>
-              <span className="das-setting-sub">
-                {tr(
-                  "默认关闭；开启后在打开或切回主窗口时每 24 小时最多检查一次",
-                  "Off by default. Checks at most once every 24h when opening or focusing Latch."
-                )}
-              </span>
-            </div>
-            <Switch
-              disabled={saving}
-              checked={Boolean(settings.auto_check_updates)}
-              onChange={(v) => { void patch({ auto_check_updates: v }); }}
-              ariaLabel={tr("自动检查更新", "Automatic update checks")}
-            />
-          </div>
-
-          <div className="das-setting-row">
-            <div className="das-setting-text">
-              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <span className="das-setting-title">Latch</span>
-                <span className="das-pill neutral das-mono das-tabular">v{appVersion}</span>
-              </div>
-              <span className="das-setting-sub">
-                {updateState.status === "up_to_date"
-                  ? tr(`已是最新（v${updateState.latest}）`, `Up to date (v${updateState.latest})`)
-                  : updateState.status === "available"
-                    ? tr(`发现新版本 v${updateState.info.latest_version}`, `New version v${updateState.info.latest_version}`)
+            <div className="das-app">
+              <BrandMark size={36} />
+              <div className="das-setting-text">
+                <strong className="lt-settings-version das-tabular">Latch v{appVersion}</strong>
+                <span className="das-setting-sub" role="status">
+                  {updateState.status === "checking"
+                    ? tr("正在检查更新…", "Checking for updates…")
+                    : updateState.status === "up_to_date"
+                    ? tr(`已是最新版本（v${updateState.latest}）`, `Up to date (v${updateState.latest})`)
                     : updateState.status === "error"
-                      ? updateState.message
-                      : tr("仅在开启自动检查或点击时查询 GitHub", "Connects to GitHub only when checking updates")}
-              </span>
-            </div>
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-              {updateState.status === "up_to_date" && (
-                <span
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 4,
-                    fontSize: 12,
-                    color: "var(--ok)",
-                    marginRight: 2,
-                  }}
-                >
-                  <CheckCircle2 size={13} />
-                  <span>{tr("最新", "Latest")}</span>
+                    ? updateState.message
+                    : tr("通过 GitHub 获取更新", "Updates from GitHub")}
                 </span>
-              )}
+              </div>
+            </div>
+            <div className="lt-settings-tools">
               {updateState.status === "error" && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  icon={<ArrowUpRight size={12} />}
-                  onClick={() => handleOpenRelease(RELEASE_PAGE_URL)}
-                >
+                <Button size="sm" variant="ghost" onClick={() => handleOpenRelease(RELEASE_PAGE_URL)}>
                   {tr("打开下载页", "Releases")}
                 </Button>
               )}
@@ -697,220 +596,163 @@ export function SettingsSheet({
                 loading={updateState.status === "checking"}
                 icon={<RefreshCw size={12} />}
                 onClick={handleCheckUpdate}
-                title={`GitHub Releases (${RELEASE_PAGE_URL})`}
+                title={RELEASE_PAGE_URL}
               >
-                {tr("检查更新", "Check")}
+                {tr("检查更新", "Check for updates")}
               </Button>
             </div>
           </div>
 
-          {showStandaloneActiveTask && progress && (
+          {(release || installing) && (
             <div className="lt-update-panel">
               <div className="lt-update-head">
                 <div className="lt-update-meta">
-                  <span className="das-setting-title das-mono das-tabular">
-                    {updateTask?.latest_version ? `v${updateTask.latest_version}` : tr("正在更新", "Updating")}
+                  <span className="das-setting-title das-tabular">
+                    {release
+                      ? tr(`新版本 v${release.latest_version}`, `New version v${release.latest_version}`)
+                      : updateTask?.latest_version
+                      ? tr(`正在更新至 v${updateTask.latest_version}`, `Updating to v${updateTask.latest_version}`)
+                      : tr("正在更新", "Updating")}
                   </span>
-                </div>
-              </div>
-              <div className="lt-update-progress-wrap" aria-live="polite">
-                <div className="lt-update-progress-row">
-                  <span>
-                    {progress.stage === "verifying"
-                      ? tr("正在校验文件完整性 (SHA-256)…", "Verifying SHA-256 checksum…")
-                      : progress.stage === "installing"
-                        ? tr("校验通过，正在启动更新…", "Verified. Starting update…")
-                        : tr(
-                            `正在下载 ${formatBytes(progress.downloaded)} / ${formatBytes(progress.total)}`,
-                            `Downloading ${formatBytes(progress.downloaded)} / ${formatBytes(progress.total)}`
-                          )}
-                  </span>
-                  {progress.stage === "downloading" && (
-                    <span className="das-mono das-tabular">{progress.percent}%</span>
+                  {release && <span className="lt-update-size">{installKindLabel(release.install_kind)}</span>}
+                  {release?.asset && release.asset.size > 0 && (
+                    <span className="das-tabular lt-update-size">{formatBytes(release.asset.size)}</span>
                   )}
                 </div>
-                <div className="lt-update-progress-track">
-                  <div
-                    className="lt-update-progress-fill"
-                    style={{
-                      width: `${progress.stage === "verifying" || progress.stage === "installing" ? 100 : progress.percent}%`,
-                    }}
-                  />
-                </div>
-              </div>
-              <div className="lt-update-actions">
-                {canCancelStandalone ? (
-                  <Button size="sm" variant="secondary" icon={<X size={13} />} onClick={onCancelUpdateInstall}>
-                    {tr("取消下载", "Cancel")}
-                  </Button>
-                ) : (
-                  <Button size="sm" variant="primary" loading disabled>
-                    {progress.stage === "installing"
-                      ? tr("正在启动更新…", "Starting update…")
-                      : tr("正在校验…", "Verifying…")}
-                  </Button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {updateInfo && (
-            <div className="lt-update-panel">
-              <div className="lt-update-head">
-                <div className="lt-update-meta">
-                  <span className="das-setting-title das-mono das-tabular">
-                    v{updateInfo.latest_version}
-                  </span>
-                  <span className="das-pill accent">
-                    {installKindLabel(updateInfo.install_kind)}
-                  </span>
-                  {updateInfo.asset && updateInfo.asset.size > 0 && (
-                    <span className="das-mono das-tabular lt-update-size">
-                      {formatBytes(updateInfo.asset.size)}
-                    </span>
-                  )}
-                </div>
-                {settings.skipped_update_version !== updateInfo.latest_version && !installing && (
+                {release && settings.skipped_update_version !== release.latest_version && !installing && (
                   <button
                     type="button"
                     className="lt-link-toggle"
                     disabled={saving}
-                    onClick={() => handleSkipVersion(updateInfo.latest_version)}
+                    onClick={() => handleSkipVersion(release.latest_version)}
                   >
                     {tr("跳过此版本", "Skip version")}
                   </button>
                 )}
               </div>
-
               {noteLines.length > 0 && (
                 <div className="lt-update-notes">
                   {(showFullNotes ? noteLines : noteLines.slice(0, 4)).map((line, i) => (
                     <div key={i}>{line}</div>
                   ))}
-                  {hasMoreNotes && (
+                  {noteLines.length > 4 && (
                     <button
                       type="button"
                       className="lt-link-toggle"
-                      style={{ marginTop: 4 }}
+                      aria-expanded={showFullNotes}
                       onClick={() => setShowFullNotes((v) => !v)}
                     >
-                      {showFullNotes ? tr("收起更新说明", "Show less") : tr("展开全部更新说明", "Show full notes")}
+                      {showFullNotes ? tr("收起说明", "Show less") : tr("展开更新说明", "Show full notes")}
                     </button>
                   )}
                 </div>
               )}
-
               {manualHint && <div className="lt-review-note">{manualHint}</div>}
-
-              {visibleProgress && (installing || visibleProgress.stage === "error" || visibleProgress.stage === "cancelled") && (
-                <div className="lt-update-progress-wrap" aria-live="polite">
+              {visibleProgress && (
+                <div className="lt-update-progress-wrap" role="status">
                   <div className="lt-update-progress-row">
                     <span>
                       {visibleProgress.stage === "verifying"
-                        ? tr("正在校验文件完整性 (SHA-256)…", "Verifying SHA-256 checksum…")
+                        ? tr("正在校验文件（SHA-256）…", "Verifying SHA-256 checksum…")
                         : visibleProgress.stage === "installing"
-                          ? tr("校验通过，正在启动更新…", "Verified. Starting update…")
-                          : visibleProgress.stage === "cancelled"
-                            ? tr("已取消下载", "Download cancelled")
-                            : visibleProgress.stage === "error"
-                              ? formatProgressError(visibleProgress.error_code, visibleProgress.message)
-                              : tr(
-                                  `正在下载 ${formatBytes(visibleProgress.downloaded)} / ${formatBytes(visibleProgress.total)}`,
-                                  `Downloading ${formatBytes(visibleProgress.downloaded)} / ${formatBytes(visibleProgress.total)}`
-                                )}
+                        ? tr("校验通过，正在启动更新…", "Verified. Starting update…")
+                        : visibleProgress.stage === "cancelled"
+                        ? tr("已取消下载", "Download cancelled")
+                        : visibleProgress.stage === "error"
+                        ? localizeUpdateError(visibleProgress.error_code, visibleProgress.message, tr)
+                        : tr(
+                            `正在下载 ${formatBytes(visibleProgress.downloaded)} / ${formatBytes(visibleProgress.total)}`,
+                            `Downloading ${formatBytes(visibleProgress.downloaded)} / ${formatBytes(visibleProgress.total)}`
+                          )}
                     </span>
                     {visibleProgress.stage === "downloading" && (
-                      <span className="das-mono das-tabular">{visibleProgress.percent}%</span>
+                      <span className="das-tabular">{visibleProgress.percent}%</span>
                     )}
                   </div>
-                  {(visibleProgress.stage === "downloading" || visibleProgress.stage === "verifying" || visibleProgress.stage === "installing") && (
+                  {installing && (
                     <div className="lt-update-progress-track">
-                      <div
-                        className="lt-update-progress-fill"
-                        style={{
-                          width: `${visibleProgress.stage === "verifying" || visibleProgress.stage === "installing" ? 100 : visibleProgress.percent}%`,
-                        }}
-                      />
+                      <div className="lt-update-progress-fill"
+                        style={{ width: `${visibleProgress.stage === "downloading" ? visibleProgress.percent : 100}%` }} />
                     </div>
                   )}
                 </div>
               )}
-
-              <div className="lt-update-actions">
-                {updateInfo.can_auto_install && updateInfo.asset ? (
-                  canCancelNow ? (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      icon={<X size={13} />}
-                      onClick={onCancelUpdateInstall}
-                    >
-                      {tr("取消下载", "Cancel")}
+              {installing ? (
+                visibleProgress?.stage === "downloading" && (
+                  <div className="lt-update-actions">
+                    <Button size="sm" variant="secondary" icon={<X size={13} />} onClick={onCancelUpdateInstall}>
+                      {tr("取消下载", "Cancel download")}
                     </Button>
-                  ) : installing && progressMatchesCurrent ? (
-                    <Button size="sm" variant="primary" loading disabled>
-                      {visibleProgress?.stage === "installing"
-                        ? tr("正在启动更新…", "Starting update…")
-                        : tr("正在校验…", "Verifying…")}
-                    </Button>
-                  ) : (
+                  </div>
+                )
+              ) : release && (
+                <div className="lt-update-actions">
+                  {release.can_auto_install && release.asset && (
                     <Button
                       size="sm"
                       variant="primary"
-                      disabled={installing}
                       icon={<Download size={13} />}
-                      onClick={() => onStartUpdateInstall(updateInfo.latest_version)}
+                      onClick={() => onStartUpdateInstall(release.latest_version)}
                     >
                       {tr("下载并更新", "Download & update")}
                     </Button>
-                  )
-                ) : null}
-                <Button
-                  size="sm"
-                  variant={updateInfo.can_auto_install ? "ghost" : "soft"}
-                  icon={<ArrowUpRight size={13} />}
-                  disabled={installing}
-                  onClick={() => handleOpenRelease(updateInfo.html_url)}
-                >
-                  {updateInfo.can_auto_install
-                    ? tr("手动下载", "Manual download")
-                    : tr("前往下载", "Open release page")}
-                </Button>
-              </div>
+                  )}
+                  <Button
+                    size="sm"
+                    variant={release.can_auto_install ? "ghost" : "soft"}
+                    icon={<ArrowUpRight size={13} />}
+                    onClick={() => handleOpenRelease(release.html_url)}
+                  >
+                    {release.can_auto_install
+                      ? tr("手动下载", "Manual download")
+                      : tr("前往下载", "Open release page")}
+                  </Button>
+                </div>
+              )}
             </div>
           )}
 
+          <div className="das-setting-row">
+            <div className="das-setting-text">
+              <span className="das-setting-title">{tr("自动检查更新", "Automatic update checks")}</span>
+              <span className="das-setting-sub">
+                {tr(
+                  "打开或切回窗口时检查，每 24 小时最多一次",
+                  "Check when Latch opens or regains focus, at most once every 24 hours"
+                )}
+              </span>
+            </div>
+            <Switch
+              disabled={saving}
+              checked={Boolean(settings.auto_check_updates)}
+              onChange={(v) => { void patch({ auto_check_updates: v }); }}
+              ariaLabel={tr("自动检查更新", "Automatic update checks")}
+            />
+          </div>
           <div className="lt-env-grid">
             <div className="lt-env-cell">
               <span className="lt-env-label">{tr("系统", "OS")}</span>
-              <span
-                className="lt-env-val das-mono das-tabular"
-                title={
-                  env
-                    ? `${env.product_name} ${env.display_version} (${env.current_build}${
-                        env.ubr ? `.${env.ubr}` : ""
-                      })`
-                    : ""
-                }
-              >
+              <span className="lt-env-val das-tabular" title={
+                env ? `${env.product_name} ${env.display_version} (${env.current_build}${env.ubr ? `.${env.ubr}` : ""})` : ""
+              }>
                 {compactOsName(env)}
               </span>
             </div>
             <div className="lt-env-cell">
-              <span className="lt-env-label">{tr("文件关联版本", "Association version")}</span>
-              <span className="lt-env-val das-mono">
+              <span className="lt-env-label">{tr("关联校验版本", "Association version")}</span>
+              <span className="lt-env-val das-tabular">
                 {env?.hash_version != null ? `V${env.hash_version}` : "—"}
               </span>
             </div>
             <div className="lt-env-cell">
-              <span className="lt-env-label">{tr("Windows 保护", "Windows protection")}</span>
+              <span className="lt-env-label">{tr("Windows 关联保护", "Default app protection")}</span>
               <span className="lt-env-val">
                 {!env ? "—" : env.ucpd.running ? tr("已启用", "Active") : tr("未启用", "Off")}
               </span>
             </div>
           </div>
-        </div>
-      </div>
+        </>
+      )}
     </Sheet>
   );
 }

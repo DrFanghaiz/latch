@@ -1,0 +1,106 @@
+.lt-portable-note,
+.lt-portable-path,
+.lt-portable-error small {
+  display: block;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.lt-portable-path,
+.lt-portable-error small {
+  margin-top: 3px;
+}
+
+.lt-portable-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.lt-portable-form .das-input {
+  min-width: 0;
+}
+
+.lt-portable-form .das-mono {
+  font-size: 12px;
+}
+
+.lt-portable-browse,
+.lt-portable-action label,
+.lt-portable-error,
+.lt-portable-list > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.lt-portable-browse input {
+  flex: 1;
+}
+
+.lt-portable-action {
+  padding-top: 12px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.lt-portable-action label {
+  margin-bottom: 4px;
+  font-size: 13px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.lt-portable-empty {
+  padding-block: 8px;
+}
+
+.lt-portable-empty strong,
+.lt-portable-list strong,
+.lt-portable-remove strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.lt-portable-empty strong {
+  margin-bottom: 5px;
+}
+
+.lt-portable-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.lt-portable-list > li {
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.lt-portable-list > li + li {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.lt-portable-list > li > div {
+  min-width: 0;
+}
+
+.lt-portable-list .lt-snap-chips {
+  margin-top: 7px;
+}
+
+.lt-portable-list .lt-snap-chip {
+  height: auto;
+  min-height: 22px;
+  overflow-wrap: anywhere;
+}

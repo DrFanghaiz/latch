@@ -42,6 +42,7 @@ export interface AssocSummary {
   is_protocol: boolean;
   likely_ucpd_protected: boolean;
   effective_prog_id: string | null;
+  executable_missing?: boolean;
   display_name: string | null;
   executable: string | null;
   resolved_icon: string | null;
@@ -84,6 +85,11 @@ export interface AssociationRule {
   notes?: string | null;
 }
 
+export type RuleChanges = Record<string, {
+  previous: AssociationRule | null;
+  expected: AssociationRule | null;
+}>;
+
 export interface AssocProfile {
   schema_version: number;
   id: string;
@@ -105,6 +111,7 @@ export interface DiffItem {
   expected_display_name: string;
   actual_prog_id: string | null;
   actual_display_name: string | null;
+  actual_executable_missing?: boolean;
   guard_mode: GuardMode;
   deeplink: DeepLinkResult;
   fallback_suggestions: string[];
@@ -166,6 +173,7 @@ export type ApplyOutcome =
 export interface SingleApplyResult {
   outcome: ApplyOutcome;
   snapshot_path: string | null;
+  profile_sync_error?: string | null;
   updated_active_profile: boolean;
 }
 
@@ -180,6 +188,7 @@ export interface BatchApplyReport {
   profile_name: string;
   dry_run: boolean;
   snapshot_path: string | null;
+  profile_sync_error?: string | null;
   applied_count: number;
   skipped_matched_count: number;
   ucpd_protected_count: number;
@@ -195,6 +204,13 @@ export interface SnapshotEntryPreview {
 }
 
 export interface SnapshotComparison extends SnapshotEntryPreview {
+  profile_change?: {
+    profile_id: string;
+    profile_name: string;
+    before: AssociationRule | null;
+    after: AssociationRule | null;
+    can_restore: boolean;
+  } | null;
   current_prog_id: string | null;
   current_name: string | null;
   status: "ready" | "changed" | "same" | "unknown" | "missing" | "error";
@@ -391,6 +407,7 @@ export interface AlertDriftItem {
   expected_display_name: string;
   actual_prog_id: string | null;
   actual_display_name: string | null;
+  actual_executable_missing?: boolean;
   likely_ucpd_protected: boolean;
   deeplink_uri: string;
 }

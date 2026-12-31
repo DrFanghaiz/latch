@@ -76,7 +76,8 @@ pub fn list_category_app_options(targets: &[String]) -> Result<Vec<CategoryAppOp
         )
         .map_err(|e| format!("无法读取 {norm_target} 的可选软件：{e}"))?;
 
-        for cand in cands {
+        // The single-format picker keeps an invalid current handler for context only.
+        for cand in cands.into_iter().filter(|cand| cand.is_valid) {
             let key = grouping_key_for_candidate(&cand);
             let entry = map.entry(key.clone()).or_insert_with(|| CategoryAppOption {
                 app_key: key,
@@ -192,6 +193,7 @@ pub fn apply_target_prog_id_batch(
                 prev_states.insert(
                     target.clone(),
                     SnapshotEntry {
+                        profile_change: None,
                         intended_prog_id: Some(prog_id.clone()),
                         display_name: prev.as_deref().map(resolve_prog_id_display_name),
                         prog_id: prev.clone(),
@@ -232,13 +234,19 @@ mod tests {
     use crate::deeplink::DeepLinkResult;
 
     #[test]
-    fn batch_candidates_keep_each_current_default_under_its_own_format() {
+    fn batch_candidates_keep_only_valid_current_defaults_under_their_own_format() {
         let targets = [".DOCX", ".pdf", ".mp4", ".latch_nonexistent_ext"].map(String::from);
         let apps = list_category_app_options(&targets).unwrap();
         let session = AssocQuerySession::new().unwrap();
         for target in targets {
             let key = normalize_target(&target);
-            let expected = session.query_current_default(&key).unwrap();
+            let expected = session.query_current_default(&key).unwrap()
+                .filter(|id| is_prog_id_valid(id));
+            for app in &apps {
+                if let Some(id) = app.target_prog_ids.get(&key) {
+                    assert!(is_prog_id_valid(id), "invalid candidate {id} for {key}");
+                }
+            }
             let current: Vec<_> = apps
                 .iter()
                 .filter(|app| app.already_current_targets.contains(&key))

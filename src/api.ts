@@ -24,6 +24,8 @@ import type {
   PendingAlertPayload,
   ProgIdCandidate,
   SingleApplyResult,
+  RuleChanges,
+  SnapshotMeta,
   SnapshotEntryPreview,
   SnapshotPage,
   SnapshotComparison,
@@ -77,6 +79,11 @@ const MOCK_ENV: SystemEnv = {
   ucpd: { installed: true, running: true, start_type: 1, feature_v2: 0 },
 };
 
+interface MockEntry extends SnapshotEntryPreview {
+  intended_prog_id: string;
+  original?: AssocSummary;
+  profile_change?: SnapshotComparison["profile_change"];
+}
 const mockState = {
   settings: {
     active_profile_id: "profile-work-default",
@@ -484,7 +491,7 @@ const mockState = {
         { target: ".pdf", prog_id: "Acrobat.Document.DC", display_name: "Adobe Acrobat DC", intended_prog_id: "MSEdgePDF" },
       ],
     },
-  ],
+  ] as (Omit<SnapshotMeta, "entries"> & { entries: MockEntry[] })[],
   health: {
     checked_profiles: 1,
     checked_portable_apps: 1,
@@ -600,6 +607,44 @@ const mockState = {
   ] as AuditEvent[],
 };
 
+// Use the same scoped backup and profile semantics in the offline preview.
+async function mockApply(label: string, mappings: Record<string, string>, syncId: string | null, source?: AssocProfile): Promise<BatchApplyReport> {
+  const entries: MockEntry[] = [];
+  const items: BatchApplyReport["items"] = [];
+  const profile = mockState.profiles.find((p) => p.id === syncId);
+  const options = await api.getCategoryCandidates(Object.keys(mappings));
+  for (const [target, progId] of Object.entries(mappings)) {
+    const row = mockState.associations.find((a) => a.target === target);
+    if (!row || row.effective_prog_id === progId) continue;
+    const app = options.find((o) => o.target_prog_ids[target] === progId)
+      ?? (await api.getCandidates(target)).find((c) => c.prog_id === progId);
+    const name = source?.rules[target].display_name ?? app?.display_name ?? progId;
+    const entry: MockEntry = { target, prog_id: row.effective_prog_id, display_name: row.display_name,
+      intended_prog_id: progId, original: { ...row } };
+    if (profile) {
+      const before = profile.rules[target] ?? null;
+      const after: AssociationRule = { ...before, prog_id: progId, display_name: name,
+        executable_hint: app?.executable ?? null, guard_mode: before?.guard_mode ?? "notify" };
+      entry.profile_change = structuredClone({ profile_id: profile.id, profile_name: profile.name, before, after, can_restore: true });
+      profile.rules[target] = after;
+    }
+    entries.push(entry);
+    items.push({ target, expected_prog_id: progId, previous_prog_id: row.effective_prog_id, outcome: { Ok: {
+      kind: "applied", assoc: target, target_prog_id: progId, verified_prog_id: progId,
+      verified_match: true, mechanism: "preview", computed_hash: "",
+    } } });
+    Object.assign(row, { effective_prog_id: progId, display_name: name, executable: app?.executable ?? null,
+      resolved_icon: app?.resolved_icon ?? null, executable_missing: false });
+  }
+  const id = crypto.randomUUID();
+  const path = entries.length ? id + ".json" : null;
+  if (path) mockState.snapshots.unshift({ id, path, created_at: new Date().toISOString(), reason: label,
+    source_profile_name: "", entry_count: entries.length, entries });
+  return { profile_name: label, dry_run: false, snapshot_path: path, applied_count: items.length,
+    skipped_matched_count: Object.keys(mappings).length - items.length, failed_count: 0,
+    ucpd_protected_count: 0, missing_target_count: 0, items };
+}
+
 export const api = {
   async getSystemEnv(): Promise<SystemEnv> {
     if (!isTauriRuntime()) return MOCK_ENV;
@@ -650,7 +695,10 @@ export const api = {
     if (!isTauriRuntime()) {
       const cur = mockState.associations.find((a) => a.target === target);
       const extras: ProgIdCandidate[] =
-        target === ".pptx" || target === ".ppt"
+        target === ".docx" || target === ".doc" ? (await this.getCategoryCandidates([target])).map((o) => ({
+          ...o, prog_id: o.target_prog_ids[target], source: "preview", default_icon: null,
+          is_current: o.already_current_targets.includes(target), deeplink: cur?.deeplink ?? { kind: "GenericSettings", uri: "ms-settings:defaultapps" },
+        })) : target === ".pptx" || target === ".ppt"
           ? [
               {
                 prog_id: "PowerPoint.Show.12",
@@ -711,6 +759,7 @@ export const api = {
           default_icon: null,
           resolved_icon: cur?.resolved_icon ?? "mock:potplayer",
           is_current: true,
+          is_valid: !cur?.executable_missing,
           is_uwp: false,
           is_custom: false,
           source: "CurrentDefault",
@@ -805,9 +854,15 @@ export const api = {
           ucpd_targets: [],
         },
       ];
-      // Like the native enumerator, always include the current handler.
+      // A missing current handler can be displayed, but cannot be assigned.
       for (const row of mockState.associations) {
         const pid = row.effective_prog_id;
+        if (row.executable_missing) {
+          for (const option of candidates) {
+            if (option.target_prog_ids[row.target] === pid) delete option.target_prog_ids[row.target];
+          }
+          continue;
+        }
         if (!pid || !targets.includes(row.target) ||
             candidates.some((c) => c.target_prog_ids[row.target]?.toLowerCase() === pid.toLowerCase())) continue;
         let current = candidates.find((c) => row.executable && row.executable === c.executable && !c.target_prog_ids[row.target]);
@@ -844,30 +899,7 @@ export const api = {
     syncProfileId: string | null
   ): Promise<BatchApplyReport> {
     if (!isTauriRuntime()) {
-      let applied = 0;
-      let skipped = 0;
-      for (const [target, progId] of Object.entries(mappings)) {
-        const cur = mockState.associations.find((a) => a.target === target);
-        if (cur) {
-          if (cur.effective_prog_id === progId) {
-            skipped++;
-          } else {
-            cur.effective_prog_id = progId;
-            applied++;
-          }
-        }
-      }
-      return {
-        profile_name: label,
-        dry_run: false,
-        snapshot_path: "mock-batch-snapshot.json",
-        applied_count: applied,
-        skipped_matched_count: skipped,
-        ucpd_protected_count: 0,
-        missing_target_count: 0,
-        failed_count: 0,
-        items: [],
-      };
+      return mockApply(label, mappings, syncProfileId);
     }
     return invoke<BatchApplyReport>("apply_category_batch", {
       label,
@@ -909,22 +941,12 @@ export const api = {
           updated_active_profile: false,
         };
       }
-      if (item) {
-        item.effective_prog_id = progId;
-        item.display_name = progId === "PotPlayerMini64.mp4" ? "PotPlayer 专用播放（64 位版）" : progId;
-      }
+      const report = await mockApply(target, { [target]: progId }, syncProfileId);
+      const change = report.items[0]?.outcome;
       return {
-        outcome: {
-          kind: "applied",
-          assoc: target,
-          target_prog_id: progId,
-          verified_prog_id: progId,
-          verified_match: true,
-          mechanism: "UserChoiceLatest (V1)",
-          computed_hash: "mockHash==",
-        },
-        snapshot_path: "mock-snapshot.json",
-        updated_active_profile: syncProfileId !== null,
+        outcome: change && "Ok" in change ? change.Ok : { kind: "already_matched", assoc: target, target_prog_id: progId },
+        snapshot_path: report.snapshot_path,
+        updated_active_profile: Boolean(change && syncProfileId),
       };
     }
     return invoke<SingleApplyResult>("apply_single", {
@@ -966,7 +988,7 @@ export const api = {
         rules: {},
       };
       for (const a of mockState.associations) {
-        if ((targets.length === 0 || targets.includes(a.target)) && a.effective_prog_id) {
+        if ((targets.length === 0 || targets.includes(a.target)) && a.effective_prog_id && !a.executable_missing) {
           prof.rules[a.target] = {
             prog_id: a.effective_prog_id,
             display_name: a.display_name ?? a.effective_prog_id,
@@ -986,7 +1008,7 @@ export const api = {
     if (!isTauriRuntime()) {
       const p = mockState.profiles.find((x) => x.id === profileId)!;
       for (const a of mockState.associations) {
-        if ((targets.length === 0 || targets.includes(a.target)) && a.effective_prog_id) {
+        if ((targets.length === 0 || targets.includes(a.target)) && a.effective_prog_id && !a.executable_missing) {
           const prev = p.rules[a.target];
           p.rules[a.target] = {
             prog_id: a.effective_prog_id,
@@ -1050,7 +1072,7 @@ export const api = {
           p.rules[t].guard_mode = guardMode;
         } else {
           const cur = mockState.associations.find((a) => a.target === t);
-          if (cur?.effective_prog_id) {
+          if (cur?.effective_prog_id && !cur.executable_missing) {
             p.rules[t] = {
               prog_id: cur.effective_prog_id,
               display_name: cur.display_name ?? cur.effective_prog_id,
@@ -1080,6 +1102,22 @@ export const api = {
       return structuredClone(p);
     }
     return invoke<AssocProfile>("upsert_rule_in_profile", { profileId, target, rule });
+  },
+
+  async undoProfileRules(profileId: string, changes: RuleChanges): Promise<AssocProfile> {
+    if (!isTauriRuntime()) {
+      const p = mockState.profiles.find((x) => x.id === profileId);
+      if (!p || p.id !== mockState.settings.active_profile_id) throw new Error("已切换配置");
+      for (const [t, { expected }] of Object.entries(changes)) {
+        if (JSON.stringify(p.rules[t] ?? null) !== JSON.stringify(expected)) throw new Error(`${t} 的规则已变化`);
+      }
+      for (const [t, { previous }] of Object.entries(changes)) {
+        if (previous) p.rules[t] = structuredClone(previous);
+        else delete p.rules[t];
+      }
+      return structuredClone(p);
+    }
+    return invoke<AssocProfile>("undo_profile_rules", { profileId, changes });
   },
 
   async removeRuleFromProfile(profileId: string, target: string): Promise<AssocProfile> {
@@ -1129,7 +1167,8 @@ export const api = {
           target,
           category: cur?.category ?? "other",
           likely_ucpd_protected: cur?.likely_ucpd_protected ?? false,
-          status: (matched ? "matched" : "drifted") as "matched" | "drifted",
+          status: (!matched ? "drifted" : cur?.executable_missing ? "target_missing" : "matched") as DiffItem["status"],
+          actual_executable_missing: cur?.executable_missing,
           expected_prog_id: rule.prog_id,
           expected_display_name: rule.display_name,
           actual_prog_id: cur?.effective_prog_id ?? null,
@@ -1147,7 +1186,7 @@ export const api = {
         checked_at: new Date().toISOString(),
         matched_count: items.filter((i) => i.status === "matched").length,
         drifted_count: items.filter((i) => i.status === "drifted").length,
-        missing_target_count: 0,
+        missing_target_count: items.filter((i) => i.status === "target_missing").length,
         unset_count: 0,
         items,
       };
@@ -1163,27 +1202,9 @@ export const api = {
   ): Promise<BatchApplyReport> {
     if (!isTauriRuntime()) {
       const prof = mockState.profiles.find((p) => p.id === id) ?? mockState.profiles[0];
-      let applied = 0;
-      for (const [t, r] of Object.entries(prof.rules)) {
-        if (targets && !targets.includes(t)) continue;
-        const cur = mockState.associations.find((a) => a.target === t);
-        if (cur && cur.effective_prog_id !== r.prog_id) {
-          cur.effective_prog_id = r.prog_id;
-          cur.display_name = r.display_name;
-          applied++;
-        }
-      }
-      return {
-        profile_name: prof.name,
-        dry_run: false,
-        snapshot_path: "mock-snapshot.json",
-        applied_count: applied,
-        skipped_matched_count: Object.keys(prof.rules).length - applied,
-        ucpd_protected_count: 0,
-        missing_target_count: 0,
-        failed_count: 0,
-        items: [],
-      };
+      const mappings = Object.entries(prof.rules).filter(([t]) => !targets || targets.includes(t))
+        .map(([t, r]) => [t, r.prog_id]);
+      return mockApply(prof.name, Object.fromEntries(mappings), null, prof);
     }
     return invoke<BatchApplyReport>("apply_profile_by_id", {
       id,
@@ -1653,18 +1674,19 @@ export const api = {
         typeof window !== "undefined" &&
         new URLSearchParams(window.location.search).get("demoUpdate") === "1";
       if (demoUpdate) {
+        const demoVersion = "0.10.0";
         return {
           current_version: packageVersion,
-          latest_version: "0.9.0",
-          tag_name: "v0.9.0",
+          latest_version: demoVersion,
+          tag_name: `v${demoVersion}`,
           has_update: true,
           published_at: "2027-01-15T10:00:00Z",
-          html_url: "https://github.com/DrFanghaiz/latch/releases/tag/v0.9.0",
+          html_url: `https://github.com/DrFanghaiz/latch/releases/tag/v${demoVersion}`,
           notes: "- 示例新版本说明（用于界面预览）\n- 支持 EXE 安装包与免安装版一键校验更新，MSI 引导手动下载",
           install_kind: "nsis",
           asset: {
-            name: "Latch_0.9.0_x64-setup.exe",
-            url: "https://github.com/DrFanghaiz/latch/releases/download/v0.9.0/Latch_0.9.0_x64-setup.exe",
+            name: `Latch_${demoVersion}_x64-setup.exe`,
+            url: `https://github.com/DrFanghaiz/latch/releases/download/v${demoVersion}/Latch_${demoVersion}_x64-setup.exe`,
             sha256: "a".repeat(64),
             size: 2_350_000,
           },
@@ -1798,11 +1820,14 @@ export const api = {
     if (!isTauriRuntime()) {
       const snap = mockState.snapshots.find((s) => s.path === path);
       if (!snap) throw new Error("找不到该还原点");
-      return snap.entries.map(({ intended_prog_id, ...entry }) => {
+      return snap.entries.map(({ intended_prog_id, profile_change: edit, ...entry }) => {
+        const p = mockState.profiles.find((x) => x.id === mockState.settings.active_profile_id);
+        const profile_change = edit ? { ...edit, can_restore: p?.id === edit.profile_id &&
+          JSON.stringify(p.rules[entry.target] ?? null) === JSON.stringify(edit.after) } : undefined;
         const cur = mockState.associations.find((a) => a.target === entry.target);
         const current = cur?.effective_prog_id?.toLowerCase();
         return {
-          ...entry,
+          ...entry, profile_change,
           current_prog_id: cur?.effective_prog_id ?? null,
           current_name: cur?.display_name ?? null,
           status: current === entry.prog_id?.toLowerCase() ? "same"
@@ -1819,15 +1844,21 @@ export const api = {
       const preview = await this.previewSnapshot(path);
       for (const row of selected) {
         const before = preview.find((v) => v.target === row.target);
-        if (!before || before.current_prog_id !== row.current_prog_id || before.prog_id !== row.prog_id) {
+        if (!before || before.current_prog_id !== row.current_prog_id || before.prog_id !== row.prog_id ||
+            JSON.stringify(before.profile_change) !== JSON.stringify(row.profile_change)) {
           throw new Error("打开方式已变化，请重新核对");
         }
       }
       for (const row of selected) {
         const cur = mockState.associations.find((a) => a.target === row.target);
         if (cur) {
-          cur.effective_prog_id = row.prog_id;
-          cur.display_name = row.display_name;
+          const original = mockState.snapshots.find((s) => s.path === path)?.entries.find((e) => e.target === row.target)?.original;
+          if (original) Object.assign(cur, original);
+          else Object.assign(cur, { effective_prog_id: row.prog_id, executable_missing: false, display_name: row.display_name });
+          const edit = row.profile_change;
+          if (edit?.can_restore) await this.undoProfileRules(edit.profile_id, {
+            [row.target]: { expected: edit.after, previous: edit.before },
+          });
         }
       }
       return {

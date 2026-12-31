@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowRight,
   ChevronDown,
   ChevronUp,
-  History,
   Pin,
   PinOff,
   RefreshCw,
@@ -14,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { useChanges } from "./ChangeHistory";
 import { AuditEvidence } from "./AuditEvidence";
 import { HistoryRestoreModal, type HistorySource } from "./HistoryRestoreModal";
 import { useI18n } from "../i18n";
@@ -28,12 +27,11 @@ import type {
   SnapshotRetentionMode,
   SnapshotStorageStats,
 } from "../types";
-import { Button, ConfirmPopover, SegmentedControl, SelectMenu, Sheet, toast } from "./ui";
+import { Button, ConfirmPopover, SelectMenu, Sheet, SheetTabs, toast } from "./ui";
 import "./RecordsSheet.css";
 
 interface RecordsSheetProps {
   open: boolean;
-  undoLatest?: boolean;
   guardedProfile: AssocProfile | null;
   retentionMode: SnapshotRetentionMode;
   stateVersion: number;
@@ -91,21 +89,19 @@ function extractActualApp(ev: AuditEvent): string | null {
 function AuditKind({ kind }: { kind: string }) {
   const { tr } = useI18n();
   const labels: Record<string, string> = {
-    drifted: tr("与配置不一致", "Mismatch"),
-    auto_restored: tr("自动按配置改回", "Auto-restored"),
+    drifted: tr("与配置不同", "Mismatch"),
+    auto_restored: tr("已自动改回", "Auto-restored"),
     batch_restore: tr("按配置更改", "Applied profile"),
     manual_apply: tr("手动切换", "Manual"),
     rollback: tr("从备份还原", "Restored backup"),
     cleanup: tr("清理", "Cleanup"),
     cleanup_undo: tr("撤销清理", "Undo cleanup"),
   };
-  const color = kind === "auto_restored" || kind === "cleanup_undo" ? "accent" : "neutral";
-  return <span className={`das-pill ${color}`}>{labels[kind] ?? kind}</span>;
+  return <span className="lt-audit-kind">{labels[kind] ?? kind}</span>;
 }
 
 export function RecordsSheet({
   open,
-  undoLatest = false,
   guardedProfile,
   retentionMode,
   stateVersion,
@@ -130,8 +126,8 @@ export function RecordsSheet({
   const [detailError, setDetailError] = useState("");
   const [reload, setReload] = useState(0);
   const [loadError, setLoadError] = useState("");
-  const undoPending = useRef(false);
-  const toolbar = useRef<HTMLDivElement>(null);
+  const { recent, setReview, forget } = useChanges();
+  const backupTools = useRef<HTMLDivElement>(null);
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [loading, setLoading] = useState(false);
   const [source, setSource] = useState<HistorySource | null>(null);
@@ -143,12 +139,23 @@ export function RecordsSheet({
 
   const query = format.trim();
   const fmtTime = (iso: string) => formatLocalTime(iso, locale);
+  const snapshotReason = ({ source_profile_name: name, reason }: SnapshotMeta) => {
+    if (reason === `Pre-apply backup for profile '${name}'` || reason === `一键应用配置「${name}」前的自动备份`) {
+      return tr(`应用配置「${name}」前`, `Before applying “${name}”`);
+    }
+    const single = reason.match(/^切换 (.+) 默认打开方式前的自动备份$/);
+    if (single) return tr(`更改 ${single[1]} 默认应用前`, `Before changing the default for ${single[1]}`);
+    const batch = reason.match(/^批量设置「(.+)」前的自动备份$/);
+    if (batch) return tr(`批量设置「${batch[1]}」前`, `Before the batch change to “${batch[1]}”`);
+    const restore = reason.match(/^还原「(.+)」前的自动备份$/);
+    if (restore) return tr(`还原「${restore[1]}」前`, `Before restoring “${restore[1]}”`);
+    return [name, reason].filter(Boolean).join(" · ");
+  };
   const openSnapshot = (snap: SnapshotMeta) => setSource({
     kind: "snapshot", path: snap.path, time: fmtTime(snap.created_at),
     targets: query ? snap.entries.map((entry) => entry.target) : undefined,
   });
   const searchSnapshots = (value: string) => {
-    undoPending.current = false;
     setFormat(value);
     if (value.trim() !== query) {
       setSnapshots(null);
@@ -157,7 +164,6 @@ export function RecordsSheet({
   };
 
   useEffect(() => {
-    undoPending.current = open && undoLatest;
     if (!open) {
       setSource(null);
       setLoadError("");
@@ -174,11 +180,11 @@ export function RecordsSheet({
       setFormat("");
       setPage(0);
     }
-  }, [open, undoLatest]);
+  }, [open]);
 
   useEffect(() => {
     setExpandedPath(null);
-    toolbar.current?.parentElement?.scrollTo(0, 0);
+    backupTools.current?.parentElement?.scrollTo(0, 0);
   }, [tab, query, page, open]);
 
   // Invalidate any stale prune preview immediately whenever retentionMode changes.
@@ -227,12 +233,6 @@ export function RecordsSheet({
           } else {
             setPrunePreview(null);
             setPrunePreviewError(previewRes.err);
-          }
-          if (undoPending.current) {
-            undoPending.current = false;
-            if (!query && !result.page && !result.unreadable && result.items[0]?.entry_count) {
-              openSnapshot(result.items[0]);
-            }
           }
         } else if (tab === "cleanup") {
           const rows = await api.listCleanupHistory();
@@ -291,6 +291,7 @@ export function RecordsSheet({
     setPrunePreview(null);
     try {
       await api.deleteSnapshotBackup(snap.path);
+      for (const change of recent) if (change.kind === "snapshot" && change.path === snap.path) forget(change);
       if (expandedPath === snap.path) setExpandedPath(null);
       toast.success(tr("已删除该历史备份", "Backup deleted"));
       setReload((n) => n + 1);
@@ -438,89 +439,85 @@ export function RecordsSheet({
   };
 
   const retentionOptions: Array<{ value: SnapshotRetentionMode; label: string }> = [
-    { value: "unlimited", label: tr("自动保留：不限制", "Keep: Unlimited") },
-    { value: "keep_50", label: tr("保留最近 50 份", "Keep latest 50") },
+    { value: "unlimited", label: tr("保留全部备份", "Keep all backups") },
     { value: "keep_30", label: tr("保留最近 30 份", "Keep latest 30") },
+    { value: "keep_50", label: tr("保留最近 50 份", "Keep latest 50") },
     { value: "keep_100", label: tr("保留最近 100 份", "Keep latest 100") },
-    { value: "days_30", label: tr("保留 30 天内", "Keep last 30 days") },
+    { value: "days_30", label: tr("保留最近 30 天", "Keep last 30 days") },
   ];
 
   const maxCulpritCount = culpritStats[0]?.count ?? 1;
   const visibleCulprits = showAllCulprits ? culpritStats : culpritStats.slice(0, 4);
   const latest = snapshots && !query && snapshots.page === 0 && snapshots.unreadable === 0
     ? snapshots.items[0] : undefined;
+  const hasStorageInfo = !!(storageStats || storageError || prunePreviewError);
+  const hasPages = snapshots && snapshots.page_count > 1;
 
   return (
     <Sheet
       open={open}
       wide
       onClose={onClose}
-      footer={tab === "snapshots" && !loadError && snapshots && snapshots.page_count > 1 && (
-        <div className="lt-history-pages">
-          <span className="das-tabular">
-            {tr(`共 ${snapshots.total} 份备份`, `${snapshots.total} backups`)}
-          </span>
-          <Button size="sm" disabled={loading || snapshots.page === 0}
-            onClick={() => setPage(snapshots.page - 1)}>{tr("上一页", "Previous")}</Button>
-          <span className="das-tabular" aria-live="polite">{snapshots.page + 1} / {snapshots.page_count}</span>
-          <Button size="sm" disabled={loading || snapshots.page + 1 >= snapshots.page_count}
-            onClick={() => setPage(snapshots.page + 1)}>{tr("下一页", "Next")}</Button>
-        </div>
-      )}
-      title={
-        <>
-          <History size={16} color="var(--text-secondary)" />
-          <span>{tr("历史与日志", "History & Logs")}</span>
-        </>
-      }
-    >
-      <div
-        ref={toolbar}
-        className="lt-record-toolbar"
-      >
-        <SegmentedControl<RecordTab>
+      className="lt-records"
+      sectionKey={tab}
+      title={tr("历史", "History")}
+      toolbar={
+        <SheetTabs<RecordTab>
           value={tab}
           ariaLabel={tr("记录分类", "Record tabs")}
-          onChange={(next) => { undoPending.current = false; setTab(next); }}
+          onChange={setTab}
           options={[
             { value: "snapshots", label: tr("历史备份", "Snapshots"), count: tab === "snapshots" ? snapshots?.total : undefined },
             { value: "cleanup", label: tr("清理备份", "Cleanup"), count: tab === "cleanup" ? cleanups.length : undefined },
             { value: "audit", label: tr("变更日志", "Log"), count: tab === "audit" ? audit.length : undefined },
           ]}
+          actions={
+            <div className="lt-record-actions">
+              {tab === "audit" && audit.length > 0 && (
+                <ConfirmPopover
+                  message={tr("清空全部变更日志？备份会保留。", "Clear all log entries? Backups will be kept.")}
+                  confirmLabel={tr("清空", "Clear")}
+                  onConfirm={handleClearAudit}
+                >
+                  <Button size="sm" variant="ghost" disabled={loading} icon={<Trash2 size={15} />}
+                    aria-label={tr("清空日志", "Clear log")} title={tr("清空日志", "Clear log")} />
+                </ConfirmPopover>
+              )}
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={<RefreshCw size={15} className={loading ? "das-spin" : ""} />}
+                onClick={() => setReload((n) => n + 1)}
+                title={tr("刷新", "Refresh")}
+                aria-label={tr("刷新", "Refresh")}
+              />
+            </div>
+          }
         />
-        <div style={{ display: "flex", gap: 6 }}>
-          {tab === "audit" && audit.length > 0 && (
-            <ConfirmPopover
-              message={tr("清空全部变更日志？备份会保留。", "Clear all log entries? Backups will be kept.")}
-              confirmLabel={tr("清空", "Clear")}
-              onConfirm={handleClearAudit}
-            >
-              <Button size="sm" variant="ghost" disabled={loading} icon={<Trash2 size={13} />}
-                aria-label={tr("清空日志", "Clear log")} title={tr("清空日志", "Clear log")} />
-            </ConfirmPopover>
+      }
+      footer={tab === "snapshots" && !loadError && (hasStorageInfo || hasPages) && (
+        <div className="lt-history-footer">
+          {hasPages && (
+            <div className="lt-history-pages">
+              <span className="das-tabular">
+                {tr(`共 ${snapshots.total} 份备份`, `${snapshots.total} backups`)}
+              </span>
+              <Button size="sm" disabled={loading || snapshots.page === 0}
+                onClick={() => setPage(snapshots.page - 1)}>{tr("上一页", "Previous")}</Button>
+              <span className="das-tabular" aria-live="polite">{snapshots.page + 1} / {snapshots.page_count}</span>
+              <Button size="sm" disabled={loading || snapshots.page + 1 >= snapshots.page_count}
+                onClick={() => setPage(snapshots.page + 1)}>{tr("下一页", "Next")}</Button>
+            </div>
           )}
-          <Button
-            size="sm"
-            variant="secondary"
-            icon={<RefreshCw size={13} className={loading ? "das-spin" : ""} />}
-            onClick={() => setReload((n) => n + 1)}
-            title={tr("刷新", "Refresh")}
-            aria-label={tr("刷新", "Refresh")}
-          />
-        </div>
-      </div>
-
-      {tab === "snapshots" && (
-        <>
-          {(storageStats || storageError || prunePreviewError) && (
+          {hasStorageInfo && (
             <div className="lt-backup-storage-bar">
               <div className="lt-backup-storage-meta das-tabular">
                 {storageStats ? (
                   <>
                     <span>
                       {tr(
-                        `占用 ${formatBytes(storageStats.snapshot_bytes)}`,
-                        `${formatBytes(storageStats.snapshot_bytes)} used`
+                        `备份占用 ${formatBytes(storageStats.snapshot_bytes)}`,
+                        `${formatBytes(storageStats.snapshot_bytes)} in backups`
                       )}
                     </span>
                     {storageStats.pinned_count > 0 && (
@@ -531,7 +528,7 @@ export function RecordsSheet({
                   </>
                 ) : storageError ? (
                   <span title={storageError}>
-                    {tr("无法读取备份占用信息，请刷新重试", "Could not read backup size. Refresh to retry.")}
+                    {tr("无法读取备份大小，请刷新重试", "Could not read backup size. Refresh to retry.")}
                   </span>
                 ) : null}
                 {prunePreviewError && (
@@ -571,68 +568,85 @@ export function RecordsSheet({
                     </ConfirmPopover>
                   )}
               </div>
-            </div>
-          )}
-
-          <div className="lt-backup-tools">
-            <div className="das-search">
-              <Search className="das-search-icon" size={14} />
-              <input
-                className="das-search-input"
-                aria-label={tr("按格式查找备份", "Find backups by format")}
-                placeholder={tr("按格式查找，如 .pdf", "Find a format, e.g. .pdf")}
-                value={format} spellCheck={false}
-                onChange={(e) => searchSnapshots(e.target.value)}
-              />
-              {format && (
-                <button type="button" className="das-search-clear"
-                  aria-label={tr("清空格式", "Clear format")}
-                  onClick={() => searchSnapshots("")}>
-                  <X size={13} />
-                </button>
+              {retentionMode !== "unlimited" && (
+                <small>
+                  {tr("新建备份时自动清理超出范围的旧备份，已锁定的除外。",
+                    "The next backup removes older copies beyond this limit. Pinned copies stay.")}
+                </small>
               )}
             </div>
-            {latest && latest.entry_count > 0 && !loadError && (
-              <Button size="sm" variant="soft" disabled={loading} icon={<Undo2 size={14} />}
-                onClick={() => openSnapshot(latest)}
-                title={tr(`先核对 ${fmtTime(latest.created_at)} 的备份`, `Review the ${fmtTime(latest.created_at)} backup first`)}>
-                {tr("撤销上次修改…", "Undo last change…")}
-              </Button>
+          )}
+        </div>
+      )}
+    >
+      {tab === "snapshots" && !query && page === 0 && recent.length > 0 && (
+        <div className="lt-recent" role="group" aria-label={tr("本次操作", "Recent changes")}>
+          {recent.map((entry, i) => {
+            const rules = entry.kind === "rules";
+            const targets = rules ? Object.keys(entry.changes) : entry.targets;
+            return <button key={i} type="button" onClick={() => setReview(entry)}>
+              <span>{rules ? tr("配置修改", "Profile edit") : tr("默认应用", "Defaults")}</span>
+              <span title={targets.join(" ")}>{targets.join(" ")}</span>
+              <strong>{tr("撤销…", "Undo…")}</strong>
+            </button>;
+          })}
+        </div>
+      )}
+      {tab === "snapshots" && (
+        <div ref={backupTools} className="lt-backup-tools">
+          <div className="das-search">
+            <Search className="das-search-icon" size={14} />
+            <input
+              className="das-search-input"
+              aria-label={tr("按格式查找备份", "Find backups by format")}
+              placeholder={tr("按格式查找，如 .pdf", "Find a format, e.g. .pdf")}
+              value={format} spellCheck={false}
+              onChange={(e) => searchSnapshots(e.target.value)}
+            />
+            {format && (
+              <button type="button" className="das-search-clear"
+                aria-label={tr("清空格式", "Clear format")}
+                onClick={() => searchSnapshots("")}>
+                <X size={13} />
+              </button>
             )}
-            {query && <span>{tr("仅核对所查格式", "Review this format only")}</span>}
           </div>
-        </>
+          {latest && latest.entry_count > 0 && !loadError && (
+            <Button size="sm" variant="soft" disabled={loading} icon={<Undo2 size={14} />}
+              onClick={() => openSnapshot(latest)}
+              title={tr(`先核对 ${fmtTime(latest.created_at)} 的备份`, `Review the ${fmtTime(latest.created_at)} backup first`)}>
+              {tr("核对最新备份…", "Latest backup…")}
+            </Button>
+          )}
+          {query && <span>{tr("仅核对所查格式", "Review this format only")}</span>}
+        </div>
       )}
       {loadError ? (
-        <div className="das-card das-empty" role="alert">
+        <div className="das-empty" role="alert">
           <div className="das-empty-title">{tr("读取失败，请刷新重试", "Could not load records. Refresh to retry.")}</div>
           <div className="das-empty-desc">{loadError}</div>
         </div>
       ) : tab === "cleanup" ? (
-        <div className="das-card">
+        <div className="lt-backup-list">
           {cleanups.length === 0 ? (
             <div className="das-empty">
-              <div className="das-empty-icon"><RotateCcw size={18} /></div>
               <div className="das-empty-title">{loading ? tr("正在读取…", "Loading…") : tr("暂无清理备份", "No cleanup backups")}</div>
-              {!loading && <div className="das-empty-desc">{tr("清理失效打开方式后，可在这里按项撤销。", "Undo removed Open With entries here.")}</div>}
+              {!loading && <div className="das-empty-desc">{tr("清理失效打开方式后，可在这里逐项撤销。", "You can undo each removal from Open With here.")}</div>}
             </div>
           ) : cleanups.map((record) => (
             <div key={record.path} className="lt-sheet-row lt-cleanup-record">
-              <div className="das-app-info">
-                <div className="lt-cleanup-title">
-                  <span>{tr(`清理备份 · ${record.entry_count} 项`, `Backup · ${record.entry_count} entries`)}</span>
-                  <span className="das-mono">{fmtTime(record.created_at)}</span>
-                </div>
-                {record.labels.length > 0 && <span className="das-app-sub">{record.labels.join(" · ")}</span>}
+              <div className="lt-backup-meta das-tabular">
+                <time dateTime={record.created_at}>{fmtTime(record.created_at)}</time>
+                <span>{tr(`${record.entry_count} 项`, `${record.entry_count} entries`)}</span>
+              </div>
+              <div className="lt-backup-body">
+                {record.labels.length > 0 && <span>{record.labels.join(" · ")}</span>}
                 {record.unavailable_reason && <div className="lt-review-note">{record.unavailable_reason}</div>}
               </div>
               <div className="lt-backup-row-actions">
-                {!record.unavailable_reason && <Button size="sm" disabled={loading || busyPath === record.path} icon={<RotateCcw size={12} />}
-                  onClick={() => setSource({ kind: "cleanup", path: record.path, time: fmtTime(record.created_at) })}>
-                  {tr("撤销清理", "Undo cleanup")}
-                </Button>}
                 <ConfirmPopover
-                  message={tr("删除这份清理备份？删除后将无法再撤销该次清理。", "Delete this cleanup backup? You will not be able to undo that cleanup afterward.")}
+                  message={tr(`删除 ${fmtTime(record.created_at)} 的备份？删除后无法撤销这次清理。`,
+                    `Delete the ${fmtTime(record.created_at)} backup? You won't be able to undo this cleanup.`)}
                   confirmLabel={tr("删除", "Delete")}
                   onConfirm={() => handleDeleteCleanup(record)}
                 >
@@ -640,11 +654,15 @@ export function RecordsSheet({
                     size="sm"
                     variant="ghost"
                     disabled={loading || busyPath === record.path}
-                    icon={<Trash2 size={12} />}
+                    icon={<Trash2 size={14} />}
                     aria-label={tr("删除清理备份", "Delete cleanup backup")}
                     title={tr("删除此清理备份", "Delete cleanup backup")}
                   />
                 </ConfirmPopover>
+                {!record.unavailable_reason && <Button size="sm" variant="secondary" disabled={loading || busyPath === record.path} icon={<RotateCcw size={13} />}
+                  onClick={() => setSource({ kind: "cleanup", path: record.path, time: fmtTime(record.created_at) })}>
+                  {tr("撤销清理…", "Undo cleanup…")}
+                </Button>}
               </div>
             </div>
           ))}
@@ -658,43 +676,33 @@ export function RecordsSheet({
             </div>
           )}
           {!snapshots?.items.length ? (
-            <div className="das-card das-empty">
+            <div className="das-empty">
               <div className="das-empty-title">{loading || !snapshots ? tr("正在读取…", "Loading…")
                 : query ? tr("没有这个格式的备份", "No backups for this format")
                 : tr("暂无默认应用备份", "No default app backups")}</div>
               {!loading && snapshots && <div className="das-empty-desc">
                 {query ? tr("输入完整后缀或协议，如 .docx 或 https。", "Enter an extension or protocol such as .docx or https.")
-                  : tr("在 Latch 中更改默认应用后，可在这里找回更改前的打开方式。", "Find previous defaults here after changing them in Latch.")}
+                  : tr("用 Latch 更改默认应用前，会自动备份原来的打开方式。", "Latch backs up your defaults before changing them.")}
               </div>}
             </div>
           ) : (
-            <div className="das-card lt-backup-list" aria-busy={loading}>
+            <div className="lt-backup-list" aria-busy={loading}>
               {snapshots.items.map((snap) => {
                 const expanded = expandedPath === snap.path;
                 const visibleEntries = expanded && detail ? detail : snap.entries;
                 const time = fmtTime(snap.created_at);
-                const reason = snap.reason === `Pre-apply backup for profile '${snap.source_profile_name}'`
-                  ? tr("按此配置更改之前的默认应用", "Defaults before applying this profile") : snap.reason;
                 const rowBusy = busyPath === snap.path;
                 return (
                   <div key={snap.path} className="lt-sheet-row">
-                    <div className="das-app-info">
-                      <div className="lt-backup-title">
-                        <span className="das-app-name" title={snap.source_profile_name}>{snap.source_profile_name}</span>
-                        {snap.pinned && (
-                          <span className="das-pill accent">{tr("已锁定", "Pinned")}</span>
-                        )}
-                      </div>
-                      <div className="lt-backup-meta das-mono das-tabular">
-                        <span>{time}</span>
-                        {typeof snap.size_bytes === "number" && snap.size_bytes > 0 && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>{formatBytes(snap.size_bytes)}</span>
-                          </>
-                        )}
-                      </div>
-                      <span className="das-app-sub" title={reason}>{reason}</span>
+                    <div className="lt-backup-meta das-tabular">
+                      <time dateTime={snap.created_at}>{time}</time>
+                      {typeof snap.size_bytes === "number" && snap.size_bytes > 0 && (
+                        <span>{formatBytes(snap.size_bytes)}</span>
+                      )}
+                      {snap.pinned && <span className="lt-backup-pin">{tr("已锁定", "Pinned")}</span>}
+                    </div>
+                    <div className="lt-backup-body">
+                      <span>{snapshotReason(snap)}</span>
                       <div className="lt-snap-chips">
                         {visibleEntries.map((entry) => {
                           const app = entry.display_name ?? entry.prog_id ?? tr("未设置", "Not set");
@@ -722,13 +730,13 @@ export function RecordsSheet({
                         size="sm"
                         variant="ghost"
                         disabled={loading || rowBusy}
-                        icon={snap.pinned ? <PinOff size={12} /> : <Pin size={12} />}
+                        icon={snap.pinned ? <PinOff size={14} /> : <Pin size={14} />}
                         onClick={() => handleTogglePin(snap)}
                         aria-label={snap.pinned ? tr("取消锁定备份", "Unpin backup") : tr("锁定备份", "Pin backup")}
                         title={
                           snap.pinned
-                            ? tr("取消锁定（允许自动清理或删除）", "Unpin backup")
-                            : tr("锁定备份，防止被自动清理或误删", "Pin backup to protect from cleanup")
+                            ? tr("取消锁定，允许清理或删除", "Unpin to allow cleanup or deletion")
+                            : tr("锁定备份，防止清理或误删", "Pin to prevent cleanup or deletion")
                         }
                       />
                       {snap.pinned ? (
@@ -736,13 +744,13 @@ export function RecordsSheet({
                           size="sm"
                           variant="ghost"
                           disabled
-                          icon={<Trash2 size={12} />}
+                          icon={<Trash2 size={14} />}
                           aria-label={tr("已锁定不可删除", "Pinned backup cannot be deleted")}
                           title={tr("已锁定的备份不可删除，请先取消锁定", "Unpin first before deleting")}
                         />
                       ) : (
                         <ConfirmPopover
-                          message={tr("删除这份历史备份？此操作不可撤销。", "Delete this backup? This cannot be undone.")}
+                          message={tr(`删除 ${time} 的备份？此操作不可撤销。`, `Delete the ${time} backup? This cannot be undone.`)}
                           confirmLabel={tr("删除", "Delete")}
                           onConfirm={() => handleDeleteSnapshot(snap)}
                         >
@@ -750,13 +758,14 @@ export function RecordsSheet({
                             size="sm"
                             variant="ghost"
                             disabled={loading || rowBusy}
-                            icon={<Trash2 size={12} />}
+                            icon={<Trash2 size={14} />}
                             aria-label={tr("删除备份", "Delete backup")}
                             title={tr("删除此备份", "Delete backup")}
                           />
                         </ConfirmPopover>
                       )}
-                      <Button size="sm" variant="secondary" icon={<RotateCcw size={12} />}
+                      <Button size="sm" variant="secondary" icon={<RotateCcw size={13} />}
+                        title={tr(`与 ${time} 的备份对比，再选择要还原的项目`, `Compare with the ${time} backup and choose what to restore`)}
                         disabled={loading || rowBusy || snap.entry_count === 0} onClick={() => openSnapshot(snap)}>
                         {tr("对比并还原…", "Compare & restore…")}
                       </Button>
@@ -768,16 +777,11 @@ export function RecordsSheet({
           )}
         </>
       ) : audit.length === 0 ? (
-        <div className="das-card">
-          <div className="das-empty">
-            <div className="das-empty-icon">
-              <History size={18} />
-            </div>
-            <div className="das-empty-title">{loading ? tr("正在读取…", "Loading…") : tr("暂无变更日志", "No changes logged")}</div>
-            {!loading && <div className="das-empty-desc">
-              {tr("这里会显示检测到的差异和更改默认应用的记录。", "Detected differences and changes to defaults appear here.")}
-            </div>}
-          </div>
+        <div className="das-empty">
+          <div className="das-empty-title">{loading ? tr("正在读取…", "Loading…") : tr("暂无变更日志", "No changes logged")}</div>
+          {!loading && <div className="das-empty-desc">
+            {tr("默认应用更改或与配置不一致时会留下记录。", "Changes and differences from your profile appear here.")}
+          </div>}
         </div>
       ) : (
         <>
@@ -786,184 +790,134 @@ export function RecordsSheet({
               aria-label={tr("按应用查看", "View by app")}
               onClick={() => setShowStats((shown) => !shown)}>
               <span>{tr("按应用查看", "View by app")}</span>
-              <span>{tr(`${culpritStats.length} 款应用 · ${totalTamperEvents} 次变更`, `${culpritStats.length} apps · ${totalTamperEvents} changes`)}</span>
+              <span className="das-tabular">
+                {tr(`${culpritStats.length} 款应用 · ${totalTamperEvents} 次变更 · 自动改回 ${totalAutoRestored} 次`,
+                  `${culpritStats.length} apps · ${totalTamperEvents} changes · ${totalAutoRestored} auto-restored`)}
+              </span>
               {showStats ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
             </button>
           )}
           {showStats && culpritStats.length > 0 && (
-            <>
-              <div className="lt-metric-strip" aria-label={tr("变更摘要统计", "Change summary")}>
-                <div className="lt-metric-cell">
-                  <span className="lt-metric-label">{tr("检测到变更", "Changes")}</span>
-                  <span className="lt-metric-val-row">
-                    <span className="lt-metric-num das-tabular">
-                      {totalTamperEvents}
-                    </span>
-                    <span className="lt-metric-unit">{tr("次", "")}</span>
-                  </span>
-                </div>
-                <div className="lt-metric-cell">
-                  <span className="lt-metric-label">{tr("自动改回", "Auto-restored")}</span>
-                  <span className="lt-metric-val-row">
-                    <span className="lt-metric-num accent das-tabular">
-                      {totalAutoRestored}
-                    </span>
-                    <span className="lt-metric-unit">{tr("次", "")}</span>
-                  </span>
-                </div>
-                <div className="lt-metric-cell">
-                  <span className="lt-metric-label">{tr("涉及软件", "Apps")}</span>
-                  <span className="lt-metric-val-row">
-                    <span className="lt-metric-num das-tabular">
-                      {culpritStats.length}
-                    </span>
-                    <span className="lt-metric-unit">{tr("款", "")}</span>
-                  </span>
-                </div>
-              </div>
-
-              <div className="lt-culprit-box">
-                <div className="lt-culprit-head">
-                  <div className="lt-culprit-head-left">
-                    <span className="lt-culprit-title">{tr("与配置不一致的应用", "Apps that differed from the profile")}</span>
-                    <span className="lt-culprit-summary">{tr("点击筛选", "Click to filter")}</span>
-                  </div>
-                </div>
-
-                <div className="lt-culprit-list">
-                  {visibleCulprits.map((stat) => {
-                    const selected = filterApp === stat.appName;
-                    const pct = Math.max(10, Math.round((stat.count / maxCulpritCount) * 100));
-                    return (
-                      <button
-                        key={stat.appName}
-                        type="button"
-                        className={`lt-culprit-row${selected ? " active" : ""}`}
-                        onClick={() => { setFilterTarget(null); setFilterApp(selected ? null : stat.appName); }}
-                        title={tr(`只看「${stat.appName}」的记录`, `Show only ${stat.appName}`)}
-                      >
-                        <div className="lt-culprit-top">
-                          <div className="lt-culprit-name-wrap">
-                            <span className="lt-culprit-name">{stat.appName}</span>
-                            <div className="lt-culprit-targets">
-                              {stat.targets.slice(0, 4).map((t) => (
-                                <span key={t} className="lt-culprit-ext">
-                                  {t}
-                                </span>
-                              ))}
-                              {stat.targets.length > 4 && (
-                                <span className="lt-culprit-more">
-                                  +{stat.targets.length - 4}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                          <span className="lt-culprit-count das-tabular">
-                            {tr(`${stat.count} 次`, `${stat.count}`)}
-                            {stat.autoRestoredCount > 0 && (
-                              <span className="lt-culprit-auto">
-                                {tr(`· 自动改回 ${stat.autoRestoredCount}`, `· Auto-restored ${stat.autoRestoredCount}`)}
+            <div className="lt-culprit-box">
+              <div className="lt-culprit-list">
+                {visibleCulprits.map((stat) => {
+                  const selected = filterApp === stat.appName;
+                  const pct = (stat.count / maxCulpritCount) * 100;
+                  return (
+                    <button
+                      key={stat.appName}
+                      type="button"
+                      className={`lt-culprit-row${selected ? " active" : ""}`}
+                      aria-pressed={selected}
+                      onClick={() => { setFilterTarget(null); setFilterApp(selected ? null : stat.appName); }}
+                      title={tr(`只看「${stat.appName}」的记录`, `Show only ${stat.appName}`)}
+                    >
+                      <div className="lt-culprit-top">
+                        <div className="lt-culprit-name-wrap">
+                          <span className="lt-culprit-name">{stat.appName}</span>
+                          <div className="lt-culprit-targets">
+                            {stat.targets.slice(0, 4).map((t) => (
+                              <span key={t} className="lt-culprit-ext">
+                                {t}
+                              </span>
+                            ))}
+                            {stat.targets.length > 4 && (
+                              <span className="lt-culprit-more">
+                                +{stat.targets.length - 4}
                               </span>
                             )}
-                          </span>
+                          </div>
                         </div>
-                        <div className="lt-culprit-bar-track" aria-hidden="true">
-                          <div className="lt-culprit-bar-fill" style={{ width: `${pct}%` }} />
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {culpritStats.length > 4 && (
-                  <button
-                    type="button"
-                    className="lt-culprit-toggle"
-                    onClick={() => setShowAllCulprits((v) => !v)}
-                  >
-                    {showAllCulprits ? (
-                      <>
-                        {tr("收起", "Show less")} <ChevronUp size={12} />
-                      </>
-                    ) : (
-                      <>
-                        {tr(`展开其余 ${culpritStats.length - 4} 款软件`, `Show ${culpritStats.length - 4} more apps`)} <ChevronDown size={12} />
-                      </>
-                    )}
-                  </button>
-                )}
+                        <span className="lt-culprit-count das-tabular">
+                          {tr(`${stat.count} 次`, `${stat.count}`)}
+                          {stat.autoRestoredCount > 0 && (
+                            <span className="lt-culprit-auto">
+                              {tr(`· 自动改回 ${stat.autoRestoredCount}`, `· Auto-restored ${stat.autoRestoredCount}`)}
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                      <div className="lt-culprit-bar-track" aria-hidden="true">
+                        <div className="lt-culprit-bar-fill" style={{ width: `${pct}%` }} />
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
-            </>
+
+              {culpritStats.length > 4 && (
+                <button
+                  type="button"
+                  className="lt-culprit-toggle"
+                  onClick={() => setShowAllCulprits((v) => !v)}
+                >
+                  {showAllCulprits ? (
+                    <>
+                      {tr("收起", "Show less")} <ChevronUp size={12} />
+                    </>
+                  ) : (
+                    <>
+                      {tr(`展开其余 ${culpritStats.length - 4} 款软件`, `Show ${culpritStats.length - 4} more apps`)} <ChevronDown size={12} />
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
           )}
 
-          <div>
-            <div className="lt-audit-section-head">
-              <span className="das-section-label" style={{ marginBottom: 0 }}>
-                {filterApp
-                  ? tr(`「${filterApp}」变更时间轴`, `"${filterApp}" timeline`)
-                  : tr("变更时间轴", "Timeline")}
-              </span>
-              {filterApp && <button type="button" className="lt-culprit-reset" onClick={() => setFilterApp(null)}>
-                {tr("查看全部", "Show all")}
-              </button>}
-              {filterTarget && <button type="button" className="lt-culprit-reset" onClick={() => setFilterTarget(null)}>
-                {tr(`${filterTarget} · 查看全部`, `${filterTarget} · Show all`)}
-              </button>}
-              <span className="das-tabular" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                {tr(`${filteredAudit.length} 条记录`, `${filteredAudit.length} events`)}
-              </span>
-            </div>
+          <div className="lt-audit-list">
+            {(filterApp || filterTarget) && (
+              <div className="lt-audit-section-head">
+                <span>{filterApp || filterTarget}</span>
+                <span className="das-tabular">{filteredAudit.length} / {audit.length}</span>
+                <button type="button" className="lt-culprit-reset"
+                  onClick={() => { setFilterApp(null); setFilterTarget(null); }}>
+                  {tr("查看全部", "Show all")}
+                </button>
+              </div>
+            )}
+            {filteredAudit.map((ev) => (
+              <div key={ev.id} className="lt-sheet-row lt-audit-item">
+                <div className="lt-audit-top">
+                  <div className="lt-audit-left">
+                    {ev.kind === "drifted" || ev.kind === "auto_restored" ? (
+                      <button type="button" className="lt-audit-ext lt-target-filter"
+                        title={tr(`只看 ${ev.target}`, `Filter by ${ev.target}`)}
+                        aria-pressed={filterTarget === ev.target}
+                        onClick={() => { setFilterApp(null); setFilterTarget(filterTarget === ev.target ? null : ev.target); }}>
+                        {ev.target}
+                      </button>
+                    ) : <span className="lt-audit-ext" title={ev.target}>{ev.target}</span>}
+                    <AuditKind kind={ev.kind} />
+                  </div>
+                  <time className="das-tabular" dateTime={ev.timestamp}>{fmtTime(ev.timestamp)}</time>
+                </div>
 
-            <div className="das-card">
-              {filteredAudit.map((ev) => (
-                <div key={ev.id} className="lt-sheet-row lt-audit-item">
-                  <div className="lt-audit-top">
-                    <div className="lt-audit-left">
-                      <AuditKind kind={ev.kind} />
-                      {ev.kind === "drifted" || ev.kind === "auto_restored" ? (
-                        <button type="button" className="lt-audit-ext lt-target-filter"
-                          title={tr(`只看 ${ev.target}`, `Filter by ${ev.target}`)}
-                          aria-pressed={filterTarget === ev.target}
-                          onClick={() => { setFilterApp(null); setFilterTarget(filterTarget === ev.target ? null : ev.target); }}>
-                          {ev.target}
-                        </button>
-                      ) : <span className="lt-audit-ext" title={ev.target}>{ev.target}</span>}
-                    </div>
-                    <span
-                      className="das-mono das-tabular"
-                      style={{ fontSize: 11.5, color: "var(--text-muted)" }}
-                    >
-                      {fmtTime(ev.timestamp)}
+                {ev.expected_app && ev.actual_app ? (
+                  <div className="lt-audit-diff">
+                    <span><small>{tr("检测到", "Detected")}</small>{ev.actual_app}</span>
+                    <span>
+                      <small>{ev.kind === "auto_restored" ? tr("已改回", "Restored") : tr("配置为", "Saved")}</small>
+                      {ev.expected_app}
                     </span>
                   </div>
+                ) : (
+                  <span className="lt-audit-detail">{ev.detail}</span>
+                )}
 
-                  {ev.expected_app && ev.actual_app ? (
-                    <div className="lt-audit-diff">
-                      <span className="lt-audit-from">{tr("检测到", "Detected")} · {ev.actual_app}</span>
-                      {ev.kind === "auto_restored" ? (
-                        <>
-                          <ArrowRight size={12} className="lt-audit-arrow" />
-                          <span className="lt-audit-note">{tr("已按配置改回", "Restored from profile")} · {ev.expected_app}</span>
-                        </>
-                      ) : (
-                        <span className="lt-audit-to">{tr("配置中", "Saved")} · {ev.expected_app}</span>
-                      )}
-                    </div>
-                  ) : (
-                    <span className="lt-audit-detail">{ev.detail}</span>
-                  )}
-
-                  {(ev.kind === "drifted" || ev.kind === "auto_restored") && <AuditEvidence event={ev} />}
-                </div>
-              ))}
-            </div>
+                {(ev.kind === "drifted" || ev.kind === "auto_restored") && <AuditEvidence event={ev} />}
+              </div>
+            ))}
           </div>
         </>
       )}
       {source && open && <HistoryRestoreModal
         key={source.path} source={source} stateVersion={stateVersion}
         guardedProfile={source.kind === "snapshot" ? guardedProfile : null}
-        onClose={() => setSource(null)} onChanged={onRollbackDone}
+        onClose={() => setSource(null)} onChanged={() => {
+          for (const change of recent) if (change.kind === "snapshot" && change.path === source.path) forget(change);
+          onRollbackDone();
+        }}
       />}
     </Sheet>
   );
