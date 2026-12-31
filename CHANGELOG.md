@@ -4,6 +4,26 @@ All notable changes to **Latch** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0](https://github.com/DrFanghaiz/latch/releases/tag/v0.9.0) - 2026-12-31
+
+### 新版工作区
+
+- 还没有配置也能直接更换默认应用。拖入文件，或按 Ctrl+K 搜索后缀、应用名或路径。按 Enter 查看格式，按 F5 重新读取系统设置。
+- 默认启用玻璃材质，已保存的外观选择会保留。可在「设置 → 常规」切换到「跟随系统」或「纯色」。支持键盘切换、减少动画和 Windows 高对比度模式。
+- 体检先预览要保存和更改的格式。可仅保存新配置，也可启用并应用选中的差异。保存当前打开方式时可以跳过差异，避免覆盖之前的选择。
+
+### 失效关联与批量更换
+
+- 在「失效关联」中按原程序查找受影响的格式，单独更换或批量指定替代应用。已确认缺失的程序不会被保存为新的默认应用规则。
+- 批量修改遵循当前筛选，选择应用后可核对支持的格式、已生效项和可能需要 Windows 确认的项目。
+
+### 撤销与还原
+
+- 主界面按 Ctrl+Z 可预览最近一次可撤销操作。「历史」可查看本窗口最近 10 次可撤销操作。单独修改规则的撤销记录仅在本窗口保留。
+- 更改 Windows 默认应用时若同时更新了配置，备份会记录关联规则。还原前会核对配置和后续修改，避免覆盖新选择。同步失败时会单独提示。
+
+[与 v0.8.0 比较](https://github.com/DrFanghaiz/latch/compare/v0.8.0...v0.9.0) · [使用指南](https://github.com/DrFanghaiz/latch/blob/v0.9.0/README.md)
+
 ## [0.8.0](https://github.com/DrFanghaiz/latch/releases/tag/v0.8.0) - 2026-12-30
 
 ### 新增

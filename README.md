@@ -10,10 +10,10 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-156a4d?style=flat-square" alt="GPLv3" /></a>
   </p>
   <p>
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/Latch_0.8.0_x64-setup.exe"><strong>下载 Windows 安装包</strong></a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/Latch-v0.8.0-x64-portable.exe">免安装版</a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/Latch_0.8.0_x64_en-US.msi">MSI</a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/tag/v0.8.0">v0.8.0 更新说明</a>
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.9.0/Latch_0.9.0_x64-setup.exe"><strong>下载 Windows 安装包</strong></a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.9.0/Latch-v0.9.0-x64-portable.exe">免安装版</a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.9.0/Latch_0.9.0_x64_en-US.msi">MSI</a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/tag/v0.9.0">v0.9.0 更新说明</a>
   </p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/defaults-dark.png" />
@@ -22,62 +22,74 @@
   <p><sub>截图使用演示数据。实际可选的应用取决于你电脑上安装的软件。</sub></p>
 </div>
 
-## 第一次用，从这里开始
+## 从一个文件开始
 
-- **还没有配置，打开方式已经变了。** 点「默认应用体检」，逐项核对常用格式和本机可用的应用。只勾选你想管理的格式，点「保存并启用」。新配置默认只提醒。要修改 Windows 默认应用，还需要在下一步确认。
-- **现在的打开方式正合适。** 点「保存当前打开方式」，保存当前已读取的全部格式或所选分类的默认应用。也可以从「推荐配置」选择日常办公、开发者极简或影音与阅读。
-- **只想改一个格式。** 把文件拖进窗口，或搜索 `.docx`、`.mp4` 等扩展名，点开格式选择应用。点应用名或「批量修改」可以一起处理多个格式。
+双击 Word 文档却打开了 WPS？把文档拖进 Latch，或按 `Ctrl+K` 搜索 `.docx`，回车后选择 Word。**没有配置也能直接更换。** 如果 Windows 要求确认，按提示在系统设置里完成，回到 Latch 后按 `F5` 核对。
+
+- **多个格式都变了**　点「体检」，勾选要管理的格式，选择本机可用的应用，再点「预览配置」。选「仅保存配置」不会切换配置或修改 Windows。要立即应用，核对数量后选「保存、启用并更改」。
+- **想记住现在的打开方式**　点「保存打开方式…」，勾选格式后更新当前配置或另存。选「跳过差异」可保留原先保存的应用。新建配置默认仅提醒。
+- **想批量换软件**　按类别或应用筛选，点「批量修改」，先选应用再核对格式。勾选同时保存到配置后，只有已确认生效的项目会同步。
 
 <p align="center">
-  <img src="docs/screenshots/check-light.png" width="648" alt="默认应用体检中只勾选 DOCX 和 MP4，PPTX 保持原样" /><br />
-  <sub>体检建议来自本机可用的软件。与建议不同，不代表打开方式被篡改。</sub>
+  <img src="docs/screenshots/check-light.png" width="648" alt="体检中选中 DOCX 和 MP4，保留 PPTX 当前打开方式" /><br />
+  <sub>建议来自本机安装的应用。与建议不同，不能说明打开方式被篡改。</sub>
 </p>
 
-## 打开方式变了，该点哪个？
+## 改回默认应用，还是更新配置？
 
-假设你保存了用 **PotPlayer** 播放 `.mp4` 的配置，Windows 现在却用 **QQ 音乐** 打开视频。
+例如，配置里保存的是 **PotPlayer**，现在 Windows 却用 **QQ 音乐** 打开 `.mp4`。
 
-| 你想做的事 | 在 Latch 中操作 | 结果 |
+| 想做什么 | 点哪里 | 会发生什么 |
 | --- | --- | --- |
-| 改回 PotPlayer | **按配置改回** | 修改 Windows 的默认应用，配置保持原样 |
-| 以后就用 QQ 音乐 | **用当前应用更新配置** | 将 QQ 音乐记入配置，Windows 保持原样 |
-| 临时换一个播放器 | 点开 `.mp4` → **仅暂停 .mp4 的保护 15 分钟**，再切换应用 | 保留原规则，其他格式继续受保护 |
-| 只改一部分格式 | 搜索或筛选后点 **按配置恢复…**，或点 **仅恢复这组…** | 只预选范围内可恢复的差异，确认前可以再取消勾选 |
-| 撤销最近一次修改 | 在主界面按 **Ctrl+Z**，或点 **历史 → 撤销上次修改…** | 先核对最近的备份，再确认还原哪些格式 |
-| 回到更早的状态 | **历史 → 历史备份**，按格式搜索，选中日期后点 **对比并还原…** | 只还原勾选的格式，配置保持原样 |
+| 继续用 PotPlayer | **改回 PotPlayer** | 更改 Windows 的默认应用，保留配置 |
+| 以后就用 QQ 音乐 | **将当前存入配置** | 修改配置，Windows 保持原样 |
+| 暂时试用其他播放器 | 点开 `.mp4` → **暂停 15 分钟**，再更换应用 | 保留原规则，其他格式继续受保护 |
+| 只改回一部分格式 | 筛选后点 **批量改回…**，或选 **仅恢复这组…** | 先核对范围，再确认勾选的格式 |
+| 撤销刚才的操作 | 主界面按 **Ctrl+Z** | 预览本窗口最近一次可撤销的修改。没有记录时打开历史 |
+| 回到某次修改之前 | **历史 → 历史备份 → 对比并还原…** | 按日期和格式选择备份，核对后只还原勾选项 |
 
-<p align="center"><img src="docs/screenshots/restore-light.png" width="560" alt="从指定时间的备份还原，只选中 MP4，PNG 留待核对" /></p>
+<p align="center"><img src="docs/screenshots/restore-light.png" width="560" alt="从指定时间的备份还原 MP4，PNG 留待核对" /></p>
 
-> 暂停结束后，Latch 会按原规则检查该格式。设为「自动改回」的格式可能再次切换应用。切换配置或退出 Latch 会清除单项暂停。
+如果更改默认应用时也更新了配置，还原预览会标出能一起还原的规则。只有原配置仍在使用、规则没有再改过，且 Windows 已确认还原成功时，Latch 才会同步还原对应规则。单独修改保护规则的撤销记录只保留在本窗口。
 
-打开「待处理」可以重试失败项，或为找不到的软件选择替代应用。遇到需要 Windows 确认的格式，请按引导在系统设置里完成，返回后再核对结果。
+> 暂停结束后会重新检查。若规则是「自动改回」，应用可能再次切换。切换配置或退出 Latch 会清除单项暂停。
 
-## 后台保护、备份与配置健康
+## 卸载软件后，文件打不开了？
 
-- 在「设置 → 保护与通知」开关后台保护或临时暂停 15 分钟。每种格式可选「仅提醒」「自动改回」或「仅记录」。登录时可直接进入托盘，最小化 20 秒后自动释放和挂起界面占用，关闭到托盘后彻底释放界面进程。
-- 右下角提醒可直接按配置改回，或将当前应用保存到配置。要管理免安装软件，打开左上角配置菜单，在「更多」下选择「便携软件」，也可以直接拖入 `.exe`。
-- 在「历史 → 历史备份」可查看备份占用空间、锁定重要备份，或设置保留策略并在清理前预览；在「历史 → 变更日志」按格式或应用筛选线索；在「历史 → 清理备份」可撤销移除的「打开方式」记录。
-- 在「设置 → 数据与维护」点击「检查配置」，可排查损坏文件、云盘同步冲突副本、路径失效的便携软件和配置中找不到的软件。隔离文件会移入 `quarantine` 文件夹，不会直接彻底删除。
+- **当前默认程序已找不到**　打开左侧「失效关联」，按原程序查看受影响的格式。点后缀单独更换，或点程序名为多个格式选替代应用。
+- **配置中保存的软件找不到**　在差异区点「替换配置中的应用」，核对要更新的规则。
+- **右键菜单还残留旧软件**　在「设置 → 数据与维护」扫描失效的「打开方式」记录。清理前会备份，可到「历史 → 清理备份」撤销。
+
+失效关联只列出能确认程序文件缺失的项目。未设置默认应用、无法核实的路径不会被当作已卸载。
+
+## 日常使用
+
+- **保护与提醒**　在「设置 → 保护与通知」管理后台保护。点开格式，选择「仅提醒」「自动改回」或「仅记录」。需要 Windows 确认的更改仍由你完成。
+- **配置和便携软件**　点击左上角配置名，可管理当前配置、选择推荐配置、导入或合并 JSON、检查配置健康，也可以添加便携软件。直接拖入 `.exe` 也能添加。
+- **历史与备份**　可锁定重要备份、预览将清理的项目，并按格式或应用查看变更日志。日志中的进程信息只提供线索，无法认定修改来源。
+- **界面材质**　未选过材质时默认使用玻璃效果，已保存的选择会保留。想让透明效果遵循 Windows 设置，在「设置 → 常规 → 界面材质」选「跟随系统」，也可选「纯色」。
 
 <details>
-<summary>查看配置健康检查、变更线索与桌面提醒示例</summary>
+<summary>查看配置管理、健康检查、变更日志和提醒</summary>
 
-<p><img src="docs/screenshots/health-light.png" width="520" alt="配置健康检查列出损坏文件、同步冲突副本、失效便携软件和缺失软件规则" /></p>
-<p><img src="docs/screenshots/records-light.png" width="472" alt="PPTX 变更记录中的检查结果和当时线索" /></p>
-<p><img src="docs/screenshots/alert-light.png" width="284" alt="右下角提醒预览，提供更新配置和按配置改回两种操作" /></p>
+<p><img src="docs/screenshots/profile-light.png" width="540" alt="按应用和保护方式管理当前配置，批量调整保护或导出配置" /></p>
+<p><img src="docs/screenshots/health-light.png" width="540" alt="检查损坏文件、同步冲突副本、便携软件路径和缺失应用" /></p>
+<p><img src="docs/screenshots/records-light.png" width="472" alt="PPTX 变更记录中的检查结果与线索" /></p>
+<p><img src="docs/screenshots/alert-light.png" width="284" alt="右下角提醒可更新配置或按配置改回" /></p>
 
 </details>
 
 ## 下载与升级
 
-Windows 10 / 11，64 位。通常选择 [EXE 安装包](https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/Latch_0.8.0_x64-setup.exe)，只为当前用户安装。[免安装版](https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/Latch-v0.8.0-x64-portable.exe) 下载后可直接运行，需要 Windows Installer 的用户可以选 [MSI](https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/Latch_0.8.0_x64_en-US.msi)。
+支持 Windows 10 / 11 x64。通常选择顶部的 **EXE 安装包**，只为当前用户安装。免安装版下载后可直接运行，使用 Windows Installer 部署时可选 MSI。
 
-安装 v0.8.0 后，可在「设置 → 关于与更新」手动检查新版本，并可按需开启「自动检查更新」（默认关闭，开启后最多每 24 小时检查一次，登录静默进托盘时不联网）。EXE 安装包和免安装版支持下载并校验官方 SHA-256 后一键升级，MSI 版本会引导前往发布页手动下载安装。手动升级旧版前请先从系统托盘退出，免安装版只替换程序文件并保留 `data` 文件夹。
+- 在「设置 → 更新」检查版本。v0.8.0 的入口是「设置 → 关于与更新」。自动检查默认关闭，开启后最多每 24 小时一次，登录时静默启动到托盘不会触发检查。
+- EXE 安装版和免安装版支持应用内下载、校验 SHA-256 并更新。MSI 用户请手动下载安装。手动升级前先从托盘退出，免安装版请保留原有 `data` 文件夹。
 
-本版没有代码签名。请从 [GitHub Releases](https://github.com/DrFanghaiz/latch/releases/latest) 下载。可在下载目录运行以下 PowerShell 命令，对照 [SHA256SUMS.txt](https://github.com/DrFanghaiz/latch/releases/download/v0.8.0/SHA256SUMS.txt) 中同名文件的校验值。
+本版没有代码签名。请从 [GitHub Releases](https://github.com/DrFanghaiz/latch/releases/latest) 下载。可在下载目录运行以下 PowerShell 命令，对照 [SHA256SUMS.txt](https://github.com/DrFanghaiz/latch/releases/download/v0.9.0/SHA256SUMS.txt) 中同名文件的校验值。
 
 ```powershell
-Get-FileHash .\Latch_0.8.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Latch_0.9.0_x64-setup.exe -Algorithm SHA256
 ```
 
 ### 配置和备份放在哪里？

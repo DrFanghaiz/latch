@@ -14,14 +14,14 @@ body:
     id: latch-version
     attributes:
       label: Latch 版本
-      placeholder: "例如：v0.8.0（免安装版 / EXE 安装版 / MSI 安装版）"
+      placeholder: "例如：v0.9.0（免安装版 / EXE 安装版 / MSI 安装版）"
     validations:
       required: true
   - type: input
     id: windows-env
     attributes:
       label: Windows 版本、文件关联版本和 Windows 保护状态
-      description: 可在 Latch「设置 → 关于与环境」中查看（请勿粘贴个人 SID 或 MachineId）
+      description: 可在 Latch「设置 → 更新」底部查看（请勿粘贴个人 SID 或 MachineId）
       placeholder: "例如：Windows 11 Pro 24H2 (26100.xxxx) / V1 / Windows 保护已启用"
     validations:
       required: true
