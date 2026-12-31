@@ -146,8 +146,7 @@ impl Sha256Hasher {
             return Ok(());
         }
         unsafe {
-            CryptHashData(self.hash, data, 0)
-                .map_err(|e| format!("CryptHashData failed: {e}"))
+            CryptHashData(self.hash, data, 0).map_err(|e| format!("CryptHashData failed: {e}"))
         }
     }
 

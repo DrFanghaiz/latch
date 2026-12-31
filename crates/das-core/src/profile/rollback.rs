@@ -291,7 +291,10 @@ mod tests {
         let query = |_: &str| Ok(Some("Test.New".to_string()));
         assert!(selected_entries(&mut snap.clone(), &[choice()], query).is_err());
         let mut row = choice();
-        row.profile_change = Some(SnapshotRulePreview { change, can_restore: true });
+        row.profile_change = Some(SnapshotRulePreview {
+            change,
+            can_restore: true,
+        });
         selected_entries(&mut snap.clone(), &[row.clone()], query).unwrap();
         row.profile_change.as_mut().unwrap().change.profile_id = "other".into();
         assert!(selected_entries(&mut snap, &[row], query).is_err());

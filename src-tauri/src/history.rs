@@ -115,8 +115,7 @@ pub(super) fn save_synced_profile(
         for entry in snapshot.previous_states.values_mut() {
             entry.profile_change = None;
         }
-        write_json_atomic(file, &snapshot)
-            .map_err(|e| format!("{error}，还原点未能更新：{e}"))?;
+        write_json_atomic(file, &snapshot).map_err(|e| format!("{error}，还原点未能更新：{e}"))?;
         return Err(error);
     }
     Ok(())
@@ -139,9 +138,10 @@ fn resolve_profile_undo(
         if active && profile.is_none() {
             profile = Some(state.load_profile(&change.profile_id)?);
         }
-        let can_restore = active && profile.as_ref().is_some_and(|(_, p)| {
-            p.rules.get(&row.target) == change.after.as_ref()
-        });
+        let can_restore = active
+            && profile
+                .as_ref()
+                .is_some_and(|(_, p)| p.rules.get(&row.target) == change.after.as_ref());
         if confirming && preview.can_restore != can_restore {
             return Err(format!("{} 的配置已变化，请重新核对", row.target));
         }
@@ -204,7 +204,12 @@ pub(super) fn parse_retention_mode(mode: &str) -> Result<(Option<usize>, Option<
 /// Applies the user's automatic snapshot retention policy after a new snapshot is created.
 /// Best-effort: never fails the triggering association operation.
 pub(super) fn auto_prune_if_configured(state: &AppState) {
-    let mode = state.settings.lock().unwrap().snapshot_retention_mode.clone();
+    let mode = state
+        .settings
+        .lock()
+        .unwrap()
+        .snapshot_retention_mode
+        .clone();
     let Ok((max_count, max_days)) = parse_retention_mode(&mode) else {
         return;
     };
@@ -481,15 +486,41 @@ mod tests {
         profile.rules.insert(".other".into(), rule("Other"));
         let path = state.profile_path("work").unwrap();
         profile.save_to_file(&path).unwrap();
-        let changes = || BTreeMap::from([
-            (".add".into(), RuleChange { expected: Some(rule("New")), previous: None }),
-            (".edit".into(), RuleChange { expected: Some(rule("New")), previous: Some(rule("Old")) }),
-            (".remove".into(), RuleChange { expected: None, previous: Some(rule("Deleted")) }),
-        ]);
+        let changes = || {
+            BTreeMap::from([
+                (
+                    ".add".into(),
+                    RuleChange {
+                        expected: Some(rule("New")),
+                        previous: None,
+                    },
+                ),
+                (
+                    ".edit".into(),
+                    RuleChange {
+                        expected: Some(rule("New")),
+                        previous: Some(rule("Old")),
+                    },
+                ),
+                (
+                    ".remove".into(),
+                    RuleChange {
+                        expected: None,
+                        previous: Some(rule("Deleted")),
+                    },
+                ),
+            ])
+        };
         assert!(undo_rules(&state, "work", changes()).is_err());
         state.settings.lock().unwrap().active_profile_id = Some("work".into());
         let mut stale = changes();
-        stale.get_mut(".edit").unwrap().expected.as_mut().unwrap().notes = None;
+        stale
+            .get_mut(".edit")
+            .unwrap()
+            .expected
+            .as_mut()
+            .unwrap()
+            .notes = None;
         assert!(undo_rules(&state, "work", stale).is_err());
         assert_eq!(state.load_profile("work").unwrap().1.rules, profile.rules);
         let undone = undo_rules(&state, "work", changes()).unwrap();
@@ -513,36 +544,55 @@ mod tests {
         let path = state.profile_path("work").unwrap();
         profile.rules.insert(".latch_edit".into(), rule("Old"));
         profile.save_to_file(&path).unwrap();
-        let mut snap: RestoreSnapshot = serde_json::from_str(r#"{
+        let mut snap: RestoreSnapshot = serde_json::from_str(
+            r#"{
             "schema_version":1,"id":"original","created_at":"2026","reason":"test",
             "source_profile_name":"test","previous_states":{
                 ".latch_edit":{"prog_id":null,"intended_prog_id":"New"},
                 ".latch_add":{"prog_id":null,"intended_prog_id":"New"},
                 ".latch_failed":{"prog_id":null,"intended_prog_id":"New"}
             }
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
         let original = snap.save_to_dir(&dir).unwrap();
         save_synced_profile((path.clone(), profile), original.to_str(), |p| {
             for t in snap.previous_states.keys() {
                 p.rules.insert(t.clone(), rule("New"));
             }
-        }).unwrap();
+        })
+        .unwrap();
         let mut rows = preview_snapshot(&original).unwrap();
         resolve_profile_undo(&state, &mut rows, false).unwrap();
-        assert!(rows.iter().all(|r| r.profile_change.as_ref().unwrap().can_restore));
+        assert!(rows
+            .iter()
+            .all(|r| r.profile_change.as_ref().unwrap().can_restore));
         let (_, mut later) = state.load_profile("work").unwrap();
         let before_external_edit = (path.clone(), later.clone());
         later.rules.get_mut(".latch_failed").unwrap().notes = None;
         later.save_to_file(&path).unwrap();
-        assert!(save_synced_profile(before_external_edit, original.to_str(), |p| p.rules.clear()).is_err());
+        assert!(
+            save_synced_profile(before_external_edit, original.to_str(), |p| p.rules.clear())
+                .is_err()
+        );
         assert!(resolve_profile_undo(&state, &mut rows, true).is_err());
         resolve_profile_undo(&state, &mut rows, false).unwrap();
-        assert!(!rows.iter().find(|r| r.target == ".latch_failed").unwrap()
-            .profile_change.as_ref().unwrap().can_restore);
+        assert!(
+            !rows
+                .iter()
+                .find(|r| r.target == ".latch_failed")
+                .unwrap()
+                .profile_change
+                .as_ref()
+                .unwrap()
+                .can_restore
+        );
         later.rules.insert(".latch_failed".into(), rule("New"));
         later.save_to_file(&path).unwrap();
         resolve_profile_undo(&state, &mut rows, false).unwrap();
-        let profile = resolve_profile_undo(&state, &mut rows, true).unwrap().unwrap();
+        let profile = resolve_profile_undo(&state, &mut rows, true)
+            .unwrap()
+            .unwrap();
         snap.id = "reverse".into();
         let reverse = snap.save_to_dir(&dir).unwrap();
         let report = BatchApplyReport {
@@ -555,28 +605,39 @@ mod tests {
             ucpd_protected_count: 0,
             missing_target_count: 0,
             failed_count: 1,
-            items: rows.iter().map(|r| BatchApplyItem {
-                target: r.target.clone(),
-                expected_prog_id: String::new(),
-                previous_prog_id: Some("New".into()),
-                outcome: Ok(ApplyOutcome::Applied {
-                    assoc: r.target.clone(),
-                    target_prog_id: String::new(),
-                    verified_match: r.target != ".latch_failed",
-                    verified_prog_id: None,
-                    mechanism: "mock".into(),
-                    computed_hash: String::new(),
-                }),
-            }).collect(),
+            items: rows
+                .iter()
+                .map(|r| BatchApplyItem {
+                    target: r.target.clone(),
+                    expected_prog_id: String::new(),
+                    previous_prog_id: Some("New".into()),
+                    outcome: Ok(ApplyOutcome::Applied {
+                        assoc: r.target.clone(),
+                        target_prog_id: String::new(),
+                        verified_match: r.target != ".latch_failed",
+                        verified_prog_id: None,
+                        mechanism: "mock".into(),
+                        computed_hash: String::new(),
+                    }),
+                })
+                .collect(),
         };
         sync_restored_rules(profile, rows, &report).unwrap();
         let restored = state.load_profile("work").unwrap().1;
         assert_eq!(restored.rules[".latch_edit"], rule("Old"));
         assert!(!restored.rules.contains_key(".latch_add"));
         assert_eq!(restored.rules[".latch_failed"], rule("New"));
-        let redo = RestoreSnapshot::load_from_file(&reverse).unwrap().previous_states;
-        assert_eq!(redo[".latch_edit"].profile_change.as_ref().unwrap().after, Some(rule("Old")));
-        assert_eq!(redo[".latch_add"].profile_change.as_ref().unwrap().before, Some(rule("New")));
+        let redo = RestoreSnapshot::load_from_file(&reverse)
+            .unwrap()
+            .previous_states;
+        assert_eq!(
+            redo[".latch_edit"].profile_change.as_ref().unwrap().after,
+            Some(rule("Old"))
+        );
+        assert_eq!(
+            redo[".latch_add"].profile_change.as_ref().unwrap().before,
+            Some(rule("New"))
+        );
         assert!(redo[".latch_failed"].profile_change.is_none());
         for file in [original, reverse, path] {
             std::fs::remove_file(file).unwrap();

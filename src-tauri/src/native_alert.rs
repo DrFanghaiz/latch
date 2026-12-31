@@ -198,7 +198,12 @@ impl View {
                 Action::Restore => alert_restore_all(app.clone(), state, displayed)
                     .await
                     .map(|_| ()),
-                Action::Keep if displayed.items.iter().all(|x| x.actual_prog_id.is_some() && !x.actual_executable_missing) => {
+                Action::Keep
+                    if displayed
+                        .items
+                        .iter()
+                        .all(|x| x.actual_prog_id.is_some() && !x.actual_executable_missing) =>
+                {
                     let handle = app.clone();
                     tauri::async_runtime::spawn_blocking(move || {
                         alert_keep_current(handle.clone(), handle.state(), displayed)
@@ -453,7 +458,11 @@ impl Painter {
             };
             format!("{} · {owner}", tr("配置", "Saved"))
         };
-        let keep = if payload.items.iter().all(|x| x.actual_prog_id.is_some() && !x.actual_executable_missing) {
+        let keep = if payload
+            .items
+            .iter()
+            .all(|x| x.actual_prog_id.is_some() && !x.actual_executable_missing)
+        {
             tr("更新配置", "Update")
         } else {
             tr("查看", "Review")

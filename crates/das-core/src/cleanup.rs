@@ -524,10 +524,14 @@ pub fn clean_stale_open_with(
     }
     if report.removed_count > 0 {
         backup.removed_items = removed;
-        backup.registry.retain(|id, _| backup.removed_items.iter().any(|i| i.id == *id));
+        backup
+            .registry
+            .retain(|id, _| backup.removed_items.iter().any(|i| i.id == *id));
         if let Some(path) = report.backup_path.as_deref() {
             if let Err(e) = undo::confirm_backup(Path::new(path), &mut backup) {
-                report.errors.insert(0, format!("原始备份已保留，无法启用自动撤销：{e}"));
+                report
+                    .errors
+                    .insert(0, format!("原始备份已保留，无法启用自动撤销：{e}"));
             } else {
                 report.undo_available = true;
             }
@@ -690,10 +694,16 @@ mod tests {
         let ids = std::slice::from_ref(&orphaned.id);
         assert!(undo_cleanup(&path, &[]).is_err());
         assert!(undo_cleanup(&path, &[orphaned.id.clone(), "unknown".into()]).is_err());
-        assert!(matches!(k_check.query_string(orphan), Err(RegError::NotFound)));
+        assert!(matches!(
+            k_check.query_string(orphan),
+            Err(RegError::NotFound)
+        ));
         let restored = undo_cleanup(&path, ids).unwrap();
         assert_eq!(restored.restored_ids, ids, "{restored:?}");
-        assert_eq!(read_backup_item(orphaned).unwrap(), saved.registry[&orphaned.id]);
+        assert_eq!(
+            read_backup_item(orphaned).unwrap(),
+            saved.registry[&orphaned.id]
+        );
         assert_eq!(k_check.query_string(prog_id).unwrap(), "");
 
         let current = RegKey::open_write(HKEY_CURRENT_USER, &owp_subkey).unwrap();
@@ -702,7 +712,9 @@ mod tests {
         assert!(repeated.restored_ids.is_empty());
         assert_eq!(repeated.errors.len(), 1);
         assert_eq!(k_check.query_string(orphan).unwrap(), "newer");
-        assert!(preview_cleanup_undo(&path).unwrap()[0].blocked_reason.is_some());
+        assert!(preview_cleanup_undo(&path).unwrap()[0]
+            .blocked_reason
+            .is_some());
 
         let mut changed = saved;
         changed.removed_items[0].display_name.push_str(" edited");
@@ -710,6 +722,5 @@ mod tests {
         assert!(preview_cleanup_undo(&path).is_err());
         assert!(undo_cleanup(&path, ids).is_err());
         assert_eq!(k_check.query_string(orphan).unwrap(), "newer");
-
     }
 }

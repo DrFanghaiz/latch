@@ -274,14 +274,21 @@ pub fn diff_profile_from_scan(
 
     for (target, rule) in &profile.rules {
         let row = scanned.get(target.as_str());
-        let (actual_prog_id, actual_display_name, actual_executable_missing) = if let Some(row) = row {
-            (row.effective_prog_id.clone(), row.display_name.clone(), row.executable_missing)
-        } else {
-            let id = session.query_current_default(target)?;
-            let missing = id.as_deref().is_some_and(|pid| meta_cache.executable_missing(pid));
-            let name = id.as_deref().map(|pid| meta_cache.display_name(pid));
-            (id, name, missing)
-        };
+        let (actual_prog_id, actual_display_name, actual_executable_missing) =
+            if let Some(row) = row {
+                (
+                    row.effective_prog_id.clone(),
+                    row.display_name.clone(),
+                    row.executable_missing,
+                )
+            } else {
+                let id = session.query_current_default(target)?;
+                let missing = id
+                    .as_deref()
+                    .is_some_and(|pid| meta_cache.executable_missing(pid));
+                let name = id.as_deref().map(|pid| meta_cache.display_name(pid));
+                (id, name, missing)
+            };
 
         let is_match = actual_prog_id
             .as_deref()
@@ -341,11 +348,9 @@ pub fn diff_profile_from_scan(
             }
         } else {
             let expected_exe = meta_cache.executable(&rule.prog_id);
-            deeplink_index.get_or_insert_with(DeepLinkIndex::build).resolve_with_exe(
-                &rule.prog_id,
-                Some(target),
-                Some(expected_exe.as_deref()),
-            )
+            deeplink_index
+                .get_or_insert_with(DeepLinkIndex::build)
+                .resolve_with_exe(&rule.prog_id, Some(target), Some(expected_exe.as_deref()))
         };
 
         items.push(DiffItem {
@@ -663,21 +668,23 @@ pub fn snapshot_storage_stats(snapshot_dir: &Path) -> Result<SnapshotStorageStat
     ensure_not_reparse_point(snapshot_dir)?;
     let entries = match std::fs::read_dir(snapshot_dir) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(SnapshotStorageStats::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(SnapshotStorageStats::default())
+        }
         Err(e) => return Err(format!("无法读取备份目录 {}：{e}", snapshot_dir.display())),
     };
     let mut stats = SnapshotStorageStats::default();
     for entry in entries {
-        let path = entry
-            .map_err(|e| format!("无法读取备份条目：{e}"))?
-            .path();
+        let path = entry.map_err(|e| format!("无法读取备份条目：{e}"))?.path();
         if path.extension().and_then(|s| s.to_str()) != Some("json") {
             continue;
         }
         if ensure_not_reparse_point(&path).is_err() {
             continue;
         }
-        let len = std::fs::symlink_metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let len = std::fs::symlink_metadata(&path)
+            .map(|m| m.len())
+            .unwrap_or(0);
         let is_cleanup = path
             .file_name()
             .is_some_and(|n| n.to_string_lossy().starts_with("cleanup-backup-"));
@@ -714,7 +721,9 @@ pub fn delete_snapshot_file(path: &Path) -> Result<u64, String> {
     if snap.pinned {
         return Err("该备份已锁定，请先取消锁定后再删除".into());
     }
-    let size = std::fs::symlink_metadata(path).map(|m| m.len()).unwrap_or(0);
+    let size = std::fs::symlink_metadata(path)
+        .map(|m| m.len())
+        .unwrap_or(0);
     std::fs::remove_file(path).map_err(|e| format!("无法删除备份文件：{e}"))?;
     Ok(size)
 }
@@ -725,7 +734,13 @@ pub fn prune_snapshots(
     max_age_days: Option<u32>,
     dry_run: bool,
 ) -> Result<SnapshotPruneReport, String> {
-    prune_snapshots_confirmed(snapshot_dir, max_unpinned_count, max_age_days, dry_run, None)
+    prune_snapshots_confirmed(
+        snapshot_dir,
+        max_unpinned_count,
+        max_age_days,
+        dry_run,
+        None,
+    )
 }
 
 pub fn prune_snapshots_confirmed(
@@ -811,7 +826,10 @@ pub fn prune_snapshots_at(
 
     if !dry_run {
         if let Some(expected) = confirmed_paths {
-            let mut a: Vec<String> = candidate_strings.iter().map(|s| s.to_ascii_lowercase()).collect();
+            let mut a: Vec<String> = candidate_strings
+                .iter()
+                .map(|s| s.to_ascii_lowercase())
+                .collect();
             let mut b: Vec<String> = expected.iter().map(|s| s.to_ascii_lowercase()).collect();
             a.sort();
             b.sort();
@@ -837,8 +855,7 @@ pub fn prune_snapshots_at(
                 report.kept_pinned_count += 1;
                 continue;
             }
-            std::fs::remove_file(&p)
-                .map_err(|e| format!("无法删除旧备份 {}：{e}", p.display()))?;
+            std::fs::remove_file(&p).map_err(|e| format!("无法删除旧备份 {}：{e}", p.display()))?;
         }
         report.deleted_count += 1;
         report.freed_bytes += size_bytes;
@@ -896,13 +913,14 @@ impl BatchApplyReport {
     /// Only these writes can also change the user's saved rules.
     pub fn verified_changes(&self) -> impl Iterator<Item = &BatchApplyItem> {
         self.items.iter().filter(|item| {
-            !self.dry_run && matches!(
-                item.outcome,
-                Ok(ApplyOutcome::Applied {
-                    verified_match: true,
-                    ..
-                })
-            )
+            !self.dry_run
+                && matches!(
+                    item.outcome,
+                    Ok(ApplyOutcome::Applied {
+                        verified_match: true,
+                        ..
+                    })
+                )
         })
     }
 
@@ -1130,13 +1148,16 @@ mod tests {
     fn dashboard_reuses_scanned_rows_and_checks_unlisted_rules() {
         let mut profile = AssocProfile::new("scan", "Test");
         for target in [".latch_scan_visible", ".latch_scan_hidden"] {
-            profile.rules.insert(target.into(), AssociationRule {
-                prog_id: "Latch.DisplayOnly".into(),
-                display_name: "Example".into(),
-                executable_hint: None,
-                guard_mode: GuardMode::Notify,
-                notes: None,
-            });
+            profile.rules.insert(
+                target.into(),
+                AssociationRule {
+                    prog_id: "Latch.DisplayOnly".into(),
+                    display_name: "Example".into(),
+                    executable_hint: None,
+                    guard_mode: GuardMode::Notify,
+                    notes: None,
+                },
+            );
         }
         let mut row = crate::catalog::build_summary(".latch_scan_visible").unwrap();
         row.effective_prog_id = Some("Latch.DisplayOnly".into());
@@ -1146,7 +1167,10 @@ mod tests {
         assert_eq!(report.items.len(), 2);
         assert_eq!(report.items[0].target, ".latch_scan_hidden");
         assert_eq!(report.items[0].actual_prog_id, None);
-        assert_eq!(report.items[1].actual_display_name.as_deref(), Some("Example"));
+        assert_eq!(
+            report.items[1].actual_display_name.as_deref(),
+            Some("Example")
+        );
         assert_eq!(diff_profile(&profile).unwrap().matched_count, 0);
     }
 
@@ -1156,13 +1180,16 @@ mod tests {
         let mut row = crate::catalog::build_summary(".latch_scan_missing").unwrap();
         row.effective_prog_id = Some("Latch.Missing".into());
         row.executable_missing = true;
-        profile.rules.insert(row.target.clone(), AssociationRule {
-            prog_id: "Latch.Missing".into(),
-            display_name: "Missing".into(),
-            executable_hint: None,
-            guard_mode: GuardMode::AutoRestore,
-            notes: None,
-        });
+        profile.rules.insert(
+            row.target.clone(),
+            AssociationRule {
+                prog_id: "Latch.Missing".into(),
+                display_name: "Missing".into(),
+                executable_hint: None,
+                guard_mode: GuardMode::AutoRestore,
+                notes: None,
+            },
+        );
         let report = diff_profile_from_scan(&profile, &[row]).unwrap();
         assert_eq!(report.matched_count, 0);
         assert_eq!(report.missing_target_count, 1);
@@ -1438,15 +1465,8 @@ mod tests {
         .is_err());
         assert!(p_old.exists());
 
-        let applied = prune_snapshots_at(
-            &dir,
-            Some(2),
-            None,
-            false,
-            Some(&dry.target_paths),
-            now,
-        )
-        .unwrap();
+        let applied =
+            prune_snapshots_at(&dir, Some(2), None, false, Some(&dry.target_paths), now).unwrap();
         assert_eq!(applied.deleted_count, 1);
         assert_eq!(applied.kept_pinned_count, 1);
         assert!(p_old_pinned.exists());

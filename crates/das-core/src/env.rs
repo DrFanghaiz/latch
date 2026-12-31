@@ -65,7 +65,9 @@ pub fn get_current_user_sid() -> Result<String, String> {
         ConvertSidToStringSidW(token_user.User.Sid, &mut sid_ptr)
             .map_err(|e| format!("ConvertSidToStringSidW failed: {e}"))?;
 
-        let sid = sid_ptr.to_string().map_err(|e| format!("SID UTF-16 decode error: {e}"))?;
+        let sid = sid_ptr
+            .to_string()
+            .map_err(|e| format!("SID UTF-16 decode error: {e}"))?;
         let _ = LocalFree(HLOCAL(sid_ptr.0 as *mut _));
         Ok(sid)
     }
@@ -121,8 +123,8 @@ fn probe_ucpd() -> UcpdStatus {
 
 pub fn probe_system_env() -> Result<SystemEnv, String> {
     let cv_key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
-    let raw_product_name =
-        query_string(HKEY_LOCAL_MACHINE, cv_key, "ProductName").unwrap_or_else(|_| "Windows".into());
+    let raw_product_name = query_string(HKEY_LOCAL_MACHINE, cv_key, "ProductName")
+        .unwrap_or_else(|_| "Windows".into());
     let display_version =
         query_string(HKEY_LOCAL_MACHINE, cv_key, "DisplayVersion").unwrap_or_default();
     let current_build =

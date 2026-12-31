@@ -67,13 +67,7 @@ fn write_association_toast(prog_id: &str, assoc: &str) {
     let wide = to_wide_null(&value_name);
     let zero = 0u32.to_le_bytes();
     unsafe {
-        let _ = RegSetValueExW(
-            key.raw(),
-            PCWSTR(wide.as_ptr()),
-            0,
-            REG_DWORD,
-            Some(&zero),
-        );
+        let _ = RegSetValueExW(key.raw(), PCWSTR(wide.as_ptr()), 0, REG_DWORD, Some(&zero));
     }
 }
 
@@ -98,7 +92,8 @@ fn apply_v1(env: &SystemEnv, assoc: &str, prog_id: &str) -> Result<String, RegEr
         .machine_id_trimmed
         .as_deref()
         .ok_or(RegError::NotFound)?;
-    let mod_class = mod_class_from_machine_id(machine_id_trimmed).map_err(|_| RegError::Win32(13))?;
+    let mod_class =
+        mod_class_from_machine_id(machine_id_trimmed).map_err(|_| RegError::Win32(13))?;
     let base = assoc_base_key(assoc);
     let choice_key = format!(r"{base}\UserChoiceLatest");
     let progid_subkey = format!(r"{choice_key}\ProgId");

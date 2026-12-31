@@ -25,9 +25,9 @@ use das_core::custom_app::{
 };
 use das_core::env::{probe_system_env, SystemEnv};
 use das_core::profile::{
-    apply_profile, default_data_dir, diff_profile, export_dism_xml, utc_now_compact, utc_now_iso, write_json_atomic, ApplyOptions, AssocProfile,
-    AssociationRule, BatchApplyReport, DiffStatus, GuardMode, RestoreSnapshot,
-    SnapshotEntry, SNAPSHOT_SCHEMA_VERSION,
+    apply_profile, default_data_dir, diff_profile, export_dism_xml, utc_now_compact, utc_now_iso,
+    write_json_atomic, ApplyOptions, AssocProfile, AssociationRule, BatchApplyReport, DiffStatus,
+    GuardMode, RestoreSnapshot, SnapshotEntry, SNAPSHOT_SCHEMA_VERSION,
 };
 use das_core::reg::{query_string, to_wide_null, RegKey, HKEY_CURRENT_USER};
 use das_core::watcher::RegistryWatcher;
@@ -678,8 +678,10 @@ fn observe_drift(
             WatchdogTrigger::BootCheck => "startup",
             WatchdogTrigger::Manual { .. } => "manual",
             WatchdogTrigger::Resume | WatchdogTrigger::GlobalResume { .. } => "resume",
-        }.into(),
-        same_name_process: name.is_some_and(|file| running_procs.contains(&file.to_ascii_lowercase())),
+        }
+        .into(),
+        same_name_process: name
+            .is_some_and(|file| running_procs.contains(&file.to_ascii_lowercase())),
         file_modified_within_30m: recently_modified,
     }
 }
@@ -693,7 +695,9 @@ fn build_drift_audit_meta(
 ) -> AuditEventMeta {
     let actual_exe = actual_prog_id.and_then(resolve_prog_id_executable);
     let procs = running_procs_cache.get_or_insert_with(snapshot_running_process_names);
-    let recently_modified = actual_exe.as_deref().is_some_and(|p| file_modified_within_secs(p, 1800));
+    let recently_modified = actual_exe
+        .as_deref()
+        .is_some_and(|p| file_modified_within_secs(p, 1800));
     let observation = observe_drift(trigger, actual_exe.as_deref(), procs, recently_modified);
     let clue = if actual_prog_id.is_none() {
         Some("未检测到默认应用")
@@ -722,7 +726,10 @@ fn validate_release_url(url: &str) -> Result<(), String> {
     if !trimmed.starts_with(ALLOWED_PREFIX) {
         return Err("仅允许打开 Latch 官方 GitHub Releases 页面".into());
     }
-    if trimmed.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'' || c == '<' || c == '>') {
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c == '"' || c == '\'' || c == '<' || c == '>')
+    {
         return Err("无效的发布页链接".into());
     }
     Ok(())
@@ -793,7 +800,14 @@ fn show_or_update_alert_window(
             // Older hosts without the drawing backend can still show the web alert.
             eprintln!("Native alert unavailable: {e}");
             tauri::async_runtime::spawn_blocking(move || {
-                if handle.state::<Arc<AppState>>().pending_alert.lock().unwrap().as_ref() == Some(&payload) {
+                if handle
+                    .state::<Arc<AppState>>()
+                    .pending_alert
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    == Some(&payload)
+                {
                     show_web_alert(&handle, &payload);
                 }
             });
@@ -812,7 +826,10 @@ fn show_web_alert(app: &AppHandle, payload: &PendingAlertPayload) {
         let wa = mon.work_area();
         let right = (wa.position.x + wa.size.width as i32) as f64 / scale;
         let bottom = (wa.position.y + wa.size.height as i32) as f64 / scale;
-        Some(((right - width - 14.0).max(12.0), (bottom - height - 14.0).max(12.0)))
+        Some((
+            (right - width - 14.0).max(12.0),
+            (bottom - height - 14.0).max(12.0),
+        ))
     };
 
     let default_dark = system_prefers_dark_mode();
@@ -822,7 +839,9 @@ fn show_web_alert(app: &AppHandle, payload: &PendingAlertPayload) {
         if let Some((x, y)) = compute_pos() {
             let _ = win.set_position(tauri::LogicalPosition::new(x, y));
         }
-        if let Ok(handle) = win.hwnd() { apply_win11_alert_chrome(HWND(handle.0 as isize), default_dark); }
+        if let Ok(handle) = win.hwnd() {
+            apply_win11_alert_chrome(HWND(handle.0 as isize), default_dark);
+        }
         let _ = app.emit("latch://alert-updated", ());
         let _ = win.show();
         return;
@@ -957,12 +976,14 @@ fn build_tray_menu(app: &AppHandle, state: &Arc<AppState>) -> tauri::Result<Menu
             } else {
                 format!("{}（{} 项）", p.name, p.rules.len())
             };
-            let item = MenuItem::with_id(app, format!("profile:{}", p.id), label, true, None::<&str>)?;
+            let item =
+                MenuItem::with_id(app, format!("profile:{}", p.id), label, true, None::<&str>)?;
             submenu.append(&item)?;
         }
         if settings.active_profile_id.is_some() {
             let sep_p = PredefinedMenuItem::separator(app)?;
-            let disable = MenuItem::with_id(app, "profile:__none__", "停用当前配置", true, None::<&str>)?;
+            let disable =
+                MenuItem::with_id(app, "profile:__none__", "停用当前配置", true, None::<&str>)?;
             submenu.append(&sep_p)?;
             submenu.append(&disable)?;
         }
@@ -975,9 +996,9 @@ fn build_tray_menu(app: &AppHandle, state: &Arc<AppState>) -> tauri::Result<Menu
     let sep2 = PredefinedMenuItem::separator(app)?;
     let item_quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
 
-    let has_rules = profiles.iter().any(|p| {
-        settings.active_profile_id.as_ref() == Some(&p.id) && !p.rules.is_empty()
-    });
+    let has_rules = profiles
+        .iter()
+        .any(|p| settings.active_profile_id.as_ref() == Some(&p.id) && !p.rules.is_empty());
     let menu = Menu::with_items(app, &[&item_open])?;
     if has_rules {
         menu.append(&item_check)?;
@@ -1170,7 +1191,11 @@ fn execute_profile_restore(
         },
     )?;
 
-    state.pending_restore.lock().unwrap().record(id, &report.items);
+    state
+        .pending_restore
+        .lock()
+        .unwrap()
+        .record(id, &report.items);
     if report.snapshot_path.is_some() {
         history::auto_prune_if_configured(state);
     }
@@ -1223,9 +1248,11 @@ fn handle_registry_change(app: &AppHandle, state: &Arc<AppState>) {
     loop {
         state.watcher_state.swap(RUNNING, Ordering::AcqRel);
         background_check(app, state, WatchdogTrigger::RegistryChange);
-        if state.watcher_state.compare_exchange(
-            RUNNING, IDLE, Ordering::AcqRel, Ordering::Acquire,
-        ).is_ok() {
+        if state
+            .watcher_state
+            .compare_exchange(RUNNING, IDLE, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
             break;
         }
     }
@@ -1346,11 +1373,7 @@ fn run_watchdog_check(
     }
     let Some(active_id) = settings.active_profile_id else {
         if manual_trigger && notify_on_manual {
-            send_system_toast(
-                app,
-                "尚未启用配置",
-                "请打开 Latch，在左上角选择或新建配置",
-            );
+            send_system_toast(app, "尚未启用配置", "请打开 Latch，在左上角选择或新建配置");
         }
         sync_tray_tooltip(app, state, Some(0));
         // Even with no active guard profile, push live system association changes to the open UI.
@@ -1410,7 +1433,11 @@ fn run_watchdog_check(
         });
     }
 
-    state.pending_restore.lock().unwrap().reconcile(&active_id, &report);
+    state
+        .pending_restore
+        .lock()
+        .unwrap()
+        .reconcile(&active_id, &report);
     let mut newly_drifted: Vec<String> = Vec::new();
     let mut alert_items: Vec<AlertDriftItem> = Vec::new();
     let mut auto_restored: Vec<String> = Vec::new();
@@ -1459,9 +1486,7 @@ fn run_watchdog_check(
             let actual_label = if item.status == DiffStatus::Unset {
                 "未设置默认应用"
             } else {
-                item.actual_display_name
-                    .as_deref()
-                    .unwrap_or(&actual_key)
+                item.actual_display_name.as_deref().unwrap_or(&actual_key)
             };
             let drift_key = (item.target.clone(), actual_key.clone());
 
@@ -1787,10 +1812,9 @@ async fn scan_associations(
 ) -> Result<Vec<AssocSummary>, String> {
     let cat_filter = match category.as_deref() {
         Some("all") | None | Some("") => None,
-        Some(c) => Some(
-            AssocCategory::from_str_loose(c)
-                .ok_or_else(|| format!("Unknown category: {c}"))?,
-        ),
+        Some(c) => {
+            Some(AssocCategory::from_str_loose(c).ok_or_else(|| format!("Unknown category: {c}"))?)
+        }
     };
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -1964,12 +1988,11 @@ async fn apply_single(
         ) {
             let disp = resolve_prog_id_display_name(&prog_id);
             if let Some(profile) = profile {
-                profile_sync_error = history::save_synced_profile(
-                    profile,
-                    snapshot_path.as_deref(),
-                    |prof| update_default_rule(prof, &norm, &prog_id, &disp),
-                )
-                .err();
+                profile_sync_error =
+                    history::save_synced_profile(profile, snapshot_path.as_deref(), |prof| {
+                        update_default_rule(prof, &norm, &prog_id, &disp)
+                    })
+                    .err();
                 updated_active_profile = profile_sync_error.is_none();
             }
             state
@@ -2034,9 +2057,11 @@ async fn capture_profile(
             return Err("没有可保存的默认应用，请先设置或更换应用".into());
         }
         if !use_all
-            && target_list
-                .iter()
-                .any(|t| !profile.rules.contains_key(&das_core::assoc::normalize_target(t)))
+            && target_list.iter().any(|t| {
+                !profile
+                    .rules
+                    .contains_key(&das_core::assoc::normalize_target(t))
+            })
         {
             return Err("部分默认应用已不可用，未创建配置，请刷新后重试".into());
         }
@@ -2322,7 +2347,11 @@ fn profile_view(
     rows: &[AssocSummary],
 ) -> Result<pending::ProfileView, String> {
     let report = das_core::profile::diff_profile_from_scan(profile, rows)?;
-    let mut view = state.pending_restore.lock().unwrap().view(&profile.id, report);
+    let mut view = state
+        .pending_restore
+        .lock()
+        .unwrap()
+        .view(&profile.id, report);
     view.paused_targets = state.paused_targets(profile);
     Ok(view)
 }
@@ -2338,13 +2367,24 @@ async fn scan_workspace(
         let _write = state.profile_writes.lock().unwrap();
         let active = state.settings.lock().unwrap().active_profile_id.clone();
         // A damaged profile must not hide the grid of current default apps.
-        let comparison = active.map(|id| {
-            let (_, profile) = state.load_profile(&id)?;
-            let view = profile_view(&state, &profile, &associations)?;
-            Ok(Comparison { id, updated_at: profile.updated_at, view })
-        }).transpose();
-        Ok(WorkspaceScan { associations, comparison })
-    }).await.map_err(|e| format!("task join failed: {e}"))?
+        let comparison = active
+            .map(|id| {
+                let (_, profile) = state.load_profile(&id)?;
+                let view = profile_view(&state, &profile, &associations)?;
+                Ok(Comparison {
+                    id,
+                    updated_at: profile.updated_at,
+                    view,
+                })
+            })
+            .transpose();
+        Ok(WorkspaceScan {
+            associations,
+            comparison,
+        })
+    })
+    .await
+    .map_err(|e| format!("task join failed: {e}"))?
 }
 
 #[tauri::command]
@@ -2373,7 +2413,15 @@ async fn apply_profile_by_id(
 ) -> Result<BatchApplyReport, String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        execute_profile_restore(&app, &state, &id, only_drifted, targets, None, expected.as_ref())
+        execute_profile_restore(
+            &app,
+            &state,
+            &id,
+            only_drifted,
+            targets,
+            None,
+            expected.as_ref(),
+        )
     })
     .await
     .map_err(|e| format!("task join failed: {e}"))?
@@ -2641,11 +2689,7 @@ fn update_app_settings(
 }
 
 #[tauri::command]
-fn snooze_watchdog(
-    app: AppHandle,
-    state: tauri::State<'_, Arc<AppState>>,
-    minutes: u32,
-) -> u64 {
+fn snooze_watchdog(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, minutes: u32) -> u64 {
     apply_global_snooze(&app, &state, minutes)
 }
 
@@ -2723,7 +2767,10 @@ fn dismiss_alert_window(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) 
 }
 
 #[tauri::command]
-async fn alert_open_main(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+async fn alert_open_main(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
     close_alert_window(&app, &state);
     show_or_recreate_main_window(&app);
     Ok(())
@@ -2804,7 +2851,9 @@ fn alert_keep_current(
 #[tauri::command]
 fn set_alert_theme(app: AppHandle, dark: bool) {
     if let Some(win) = app.get_webview_window("alert") {
-        if let Ok(handle) = win.hwnd() { apply_win11_alert_chrome(HWND(handle.0 as isize), dark); }
+        if let Ok(handle) = win.hwnd() {
+            apply_win11_alert_chrome(HWND(handle.0 as isize), dark);
+        }
     }
 }
 
@@ -2816,7 +2865,11 @@ fn set_alert_preferences(
 ) -> Result<(), String> {
     let mut guard = state.settings.lock().unwrap();
     if guard.alert_dark != dark || guard.alert_english != english {
-        let next = AppSettings { alert_dark: dark, alert_english: english, ..guard.clone() };
+        let next = AppSettings {
+            alert_dark: dark,
+            alert_english: english,
+            ..guard.clone()
+        };
         state.persist_settings(&next)?;
         *guard = next;
     }
@@ -2824,8 +2877,17 @@ fn set_alert_preferences(
 }
 
 #[tauri::command]
-async fn preview_alert_popup(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
-    if state.pending_alert.lock().unwrap().as_ref().is_some_and(|p| !p.is_preview) {
+async fn preview_alert_popup(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    if state
+        .pending_alert
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|p| !p.is_preview)
+    {
         return Err("请先处理当前提醒".into());
     }
     show_or_update_alert_window(
@@ -3083,7 +3145,8 @@ pub fn run() {
                         let app_bg = app.clone();
                         let st_bg = state_menu.clone();
                         std::thread::spawn(move || {
-                            let active_id = st_bg.settings.lock().unwrap().active_profile_id.clone();
+                            let active_id =
+                                st_bg.settings.lock().unwrap().active_profile_id.clone();
                             let Some(id) = active_id else {
                                 send_system_toast(
                                     &app_bg,
@@ -3092,14 +3155,14 @@ pub fn run() {
                                 );
                                 return;
                             };
-                            match execute_profile_restore(&app_bg, &st_bg, &id, true, None, None, None) {
-                                Ok(rep) => {
-                                    send_system_toast(
-                                        &app_bg,
-                                        &format!("按「{}」更改默认应用的结果", rep.profile_name),
-                                        &report_summary(&rep),
-                                    )
-                                }
+                            match execute_profile_restore(
+                                &app_bg, &st_bg, &id, true, None, None, None,
+                            ) {
+                                Ok(rep) => send_system_toast(
+                                    &app_bg,
+                                    &format!("按「{}」更改默认应用的结果", rep.profile_name),
+                                    &report_summary(&rep),
+                                ),
                                 Err(e) => send_system_toast(&app_bg, "无法按配置更改默认应用", &e),
                             }
                         });
@@ -3132,7 +3195,11 @@ pub fn run() {
                         }
                         send_system_toast(
                             app,
-                            if enabled { "后台保护已开启" } else { "后台保护已关闭" },
+                            if enabled {
+                                "后台保护已开启"
+                            } else {
+                                "后台保护已关闭"
+                            },
                             if enabled {
                                 "启用配置后，Latch 会按规则处理默认应用的变化"
                             } else {
@@ -3178,7 +3245,11 @@ pub fn run() {
                                     );
                                 } else {
                                     sync_tray_ui(&app_bg, &st_bg, Some(0));
-                                    send_system_toast(&app_bg, "已停用配置", "暂不监控默认应用变更");
+                                    send_system_toast(
+                                        &app_bg,
+                                        "已停用配置",
+                                        "暂不监控默认应用变更",
+                                    );
                                     let _ = app_bg.emit("latch://state-changed", ());
                                 }
                             });
@@ -3347,7 +3418,10 @@ mod tests {
 
     #[test]
     fn test_parse_tray_profile_menu_id() {
-        assert_eq!(parse_tray_profile_menu_id("profile:daily"), Some(Some("daily")));
+        assert_eq!(
+            parse_tray_profile_menu_id("profile:daily"),
+            Some(Some("daily"))
+        );
         assert_eq!(parse_tray_profile_menu_id("profile:__none__"), Some(None));
         assert_eq!(parse_tray_profile_menu_id("profile:"), None);
         assert_eq!(parse_tray_profile_menu_id("open"), None);
@@ -3441,7 +3515,10 @@ mod tests {
     fn observations_record_both_clues_without_assigning_cause() {
         let names = HashSet::from(["player.exe".to_owned()]);
         let observed = observe_drift(
-            WatchdogTrigger::RegistryChange, Some(r"C:\Apps\Player.exe"), &names, true,
+            WatchdogTrigger::RegistryChange,
+            Some(r"C:\Apps\Player.exe"),
+            &names,
+            true,
         );
         assert_eq!(observed.detected_via, "change");
         assert!(observed.same_name_process);
@@ -3451,8 +3528,12 @@ mod tests {
         assert!(!unknown.same_name_process);
         assert!(!unknown.file_modified_within_30m);
         let manual = observe_drift(
-            WatchdogTrigger::Manual { notify_when_clean: false },
-            Some(r"C:\Apps\Different.exe"), &names, false,
+            WatchdogTrigger::Manual {
+                notify_when_clean: false,
+            },
+            Some(r"C:\Apps\Different.exe"),
+            &names,
+            false,
         );
         assert_eq!(manual.detected_via, "manual");
         assert!(!manual.same_name_process);
@@ -3460,11 +3541,18 @@ mod tests {
 
     #[test]
     fn test_validate_release_url_whitelist() {
-        assert!(validate_release_url("https://github.com/DrFanghaiz/latch/releases/latest").is_ok());
-        assert!(validate_release_url("https://github.com/DrFanghaiz/latch/releases/tag/v0.4.0").is_ok());
+        assert!(
+            validate_release_url("https://github.com/DrFanghaiz/latch/releases/latest").is_ok()
+        );
+        assert!(
+            validate_release_url("https://github.com/DrFanghaiz/latch/releases/tag/v0.4.0").is_ok()
+        );
         assert!(validate_release_url("https://evil.example/latch/releases").is_err());
         assert!(validate_release_url("javascript:alert(1)").is_err());
-        assert!(validate_release_url("https://github.com/DrFanghaiz/latch/releases/latest \"foo\"").is_err());
+        assert!(validate_release_url(
+            "https://github.com/DrFanghaiz/latch/releases/latest \"foo\""
+        )
+        .is_err());
     }
 
     #[test]
@@ -3544,12 +3632,17 @@ mod tests {
 
         // Only a conflict copy exists (no canonical `work.json`) -> MUST return Ok(None)
         let mut work = AssocProfile::new("work", "Daily Work");
-        work.save_to_file(&dir.join("work-DESKTOP-PC2.json")).unwrap();
-        assert!(load_canonical_profile_optional(&dir, "work").unwrap().is_none());
+        work.save_to_file(&dir.join("work-DESKTOP-PC2.json"))
+            .unwrap();
+        assert!(load_canonical_profile_optional(&dir, "work")
+            .unwrap()
+            .is_none());
 
         // Canonical `work.json` exists with matching ID -> returns Ok(Some)
         work.save_to_file(&dir.join("work.json")).unwrap();
-        let loaded = load_canonical_profile_optional(&dir, "work").unwrap().unwrap();
+        let loaded = load_canonical_profile_optional(&dir, "work")
+            .unwrap()
+            .unwrap();
         assert_eq!(loaded.id, "work");
 
         // Canonical filename containing a mismatched ID -> returns Err

@@ -26,8 +26,9 @@ struct TempPocFixture;
 impl TempPocFixture {
     fn setup() -> Result<Self, String> {
         let setup_prog = |prog_id: &str, friendly: &str| -> Result<(), String> {
-            let root = RegKey::create_write(HKEY_CURRENT_USER, &format!(r"Software\Classes\{prog_id}"))
-                .map_err(|e| format!("create {prog_id}: {e}"))?;
+            let root =
+                RegKey::create_write(HKEY_CURRENT_USER, &format!(r"Software\Classes\{prog_id}"))
+                    .map_err(|e| format!("create {prog_id}: {e}"))?;
             root.set_string("", friendly)
                 .map_err(|e| format!("set friendly {prog_id}: {e}"))?;
             let cmd = RegKey::create_write(
@@ -43,8 +44,9 @@ impl TempPocFixture {
         setup_prog(POC_PROG_A, "DAS PoC App A")?;
         setup_prog(POC_PROG_B, "DAS PoC App B")?;
 
-        let ext_key = RegKey::create_write(HKEY_CURRENT_USER, &format!(r"Software\Classes\{POC_EXT}"))
-            .map_err(|e| format!("create {POC_EXT}: {e}"))?;
+        let ext_key =
+            RegKey::create_write(HKEY_CURRENT_USER, &format!(r"Software\Classes\{POC_EXT}"))
+                .map_err(|e| format!("create {POC_EXT}: {e}"))?;
         ext_key
             .set_string("", POC_PROG_A)
             .map_err(|e| format!("set default {POC_EXT}: {e}"))?;
@@ -69,8 +71,14 @@ impl Drop for TempPocFixture {
             &format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{POC_EXT}"),
         );
         let _ = delete_tree(HKEY_CURRENT_USER, &format!(r"Software\Classes\{POC_EXT}"));
-        let _ = delete_tree(HKEY_CURRENT_USER, &format!(r"Software\Classes\{POC_PROG_A}"));
-        let _ = delete_tree(HKEY_CURRENT_USER, &format!(r"Software\Classes\{POC_PROG_B}"));
+        let _ = delete_tree(
+            HKEY_CURRENT_USER,
+            &format!(r"Software\Classes\{POC_PROG_A}"),
+        );
+        let _ = delete_tree(
+            HKEY_CURRENT_USER,
+            &format!(r"Software\Classes\{POC_PROG_B}"),
+        );
         notify_shell_assoc_changed();
     }
 }
@@ -86,7 +94,11 @@ fn cmd_env(env: &SystemEnv) {
     );
     println!("User SID       : {}", env.user_sid);
     println!("MachineId (raw): {:?}", env.machine_id_raw);
-    println!("HashVersion    : {:?} (UserChoiceLatest active: {})", env.hash_version, env.uses_user_choice_latest());
+    println!(
+        "HashVersion    : {:?} (UserChoiceLatest active: {})",
+        env.hash_version,
+        env.uses_user_choice_latest()
+    );
     println!(
         "UCPD Driver    : installed={}, running={}, Start={:?}, FeatureV2={:?}",
         env.ucpd.installed, env.ucpd.running, env.ucpd.start_type, env.ucpd.feature_v2
@@ -98,7 +110,15 @@ fn cmd_inspect(targets: &[String]) {
     for t in targets {
         match inspect_association(t) {
             Ok(d) => {
-                println!("\nTarget: {} ({})", d.target, if d.is_protocol { "Protocol" } else { "Extension" });
+                println!(
+                    "\nTarget: {} ({})",
+                    d.target,
+                    if d.is_protocol {
+                        "Protocol"
+                    } else {
+                        "Extension"
+                    }
+                );
                 println!("  Effective ProgId : {:?}", d.effective_prog_id);
                 println!("  Friendly App     : {:?}", d.friendly_app_name);
                 println!("  Executable       : {:?}", d.executable);
@@ -211,13 +231,34 @@ fn cmd_test_write_and_watch(env: &SystemEnv) -> Result<(), String> {
     let pdf_cur = query_current_default(".pdf")?;
     if let Some(pid) = pdf_cur {
         let dl = resolve_settings_deeplink(&pid, Some(".pdf"));
-        println!("  UCPD Tier-2 DeepLink readiness (.pdf -> {pid}): {}", dl.uri);
+        println!(
+            "  UCPD Tier-2 DeepLink readiness (.pdf -> {pid}): {}",
+            dl.uri
+        );
     }
 
     // Check ApplyOutcome assertions
-    let ok_a = matches!(res_a, ApplyOutcome::Applied { verified_match: true, .. });
-    let ok_b = matches!(res_b, ApplyOutcome::Applied { verified_match: true, .. });
-    let ok_r = matches!(res_restore, ApplyOutcome::Applied { verified_match: true, .. });
+    let ok_a = matches!(
+        res_a,
+        ApplyOutcome::Applied {
+            verified_match: true,
+            ..
+        }
+    );
+    let ok_b = matches!(
+        res_b,
+        ApplyOutcome::Applied {
+            verified_match: true,
+            ..
+        }
+    );
+    let ok_r = matches!(
+        res_restore,
+        ApplyOutcome::Applied {
+            verified_match: true,
+            ..
+        }
+    );
 
     println!(
         "  Result: write_A={ok_a}, switch_B={ok_b}, restore_A={ok_r}, watch_events={watched_events}"

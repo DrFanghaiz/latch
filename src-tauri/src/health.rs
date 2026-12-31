@@ -127,8 +127,8 @@ fn write_json_create_new(path: &Path, value: &impl Serialize) -> Result<bool, St
         std::process::id(),
         utc_now_compact()
     ));
-    let mut f = File::create_new(&tmp)
-        .map_err(|e| format!("无法创建临时文件 {}：{e}", tmp.display()))?;
+    let mut f =
+        File::create_new(&tmp).map_err(|e| format!("无法创建临时文件 {}：{e}", tmp.display()))?;
     if let Err(e) = f.write_all(&bytes).and_then(|_| f.sync_all()) {
         drop(f);
         let _ = fs::remove_file(&tmp);
@@ -167,12 +167,17 @@ fn same_physical_file(a: &Path, b: &Path) -> bool {
         return ia == ib;
     }
     if let (Ok(ca), Ok(cb)) = (fs::canonicalize(a), fs::canonicalize(b)) {
-        return ca.to_string_lossy().eq_ignore_ascii_case(&cb.to_string_lossy());
+        return ca
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&cb.to_string_lossy());
     }
-    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+    a.to_string_lossy()
+        .eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
-fn inspect_json_file<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, (&'static str, String)> {
+fn inspect_json_file<T: serde::de::DeserializeOwned>(
+    path: &Path,
+) -> Result<Option<T>, (&'static str, String)> {
     match fs::read(path) {
         Ok(data) => serde_json::from_slice(&data)
             .map(Some)
@@ -427,7 +432,11 @@ fn validate_managed_json_target(
 
 /// Re-verifies inside the write lock that the target file STILL exhibits the expected issue
 /// before moving it into `quarantine/` (eliminates TOCTOU against cloud sync recovery).
-fn verify_issue_still_present(source: &Path, file_kind: &str, expected_kind: &str) -> Result<(), String> {
+fn verify_issue_still_present(
+    source: &Path,
+    file_kind: &str,
+    expected_kind: &str,
+) -> Result<(), String> {
     match (file_kind, expected_kind) {
         ("storage_pointer", "storage_pointer") => {
             if inspect_json_file::<StoragePointer>(source).is_ok() {
@@ -453,7 +462,10 @@ fn verify_issue_still_present(source: &Path, file_kind: &str, expected_kind: &st
             let profile = AssocProfile::load_from_file(source)
                 .map_err(|_| "该文件状态已变化，请重新检查".to_string())?;
             let expected = format!("{}.json", sanitize_id(&profile.id));
-            let current_name = source.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            let current_name = source
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
             if current_name.eq_ignore_ascii_case(&expected) {
                 return Err("该文件已是规范配置文件，未执行隔离".into());
             }
@@ -476,7 +488,10 @@ fn verify_issue_still_present(source: &Path, file_kind: &str, expected_kind: &st
                 }
             }
             if !has_peer_copy {
-                return Err("该文件已成为此配置仅存的副本，已阻止隔离，请重新检查后改用「恢复文件名」".into());
+                return Err(
+                    "该文件已成为此配置仅存的副本，已阻止隔离，请重新检查后改用「恢复文件名」"
+                        .into(),
+                );
             }
         }
         _ => return Err("文件类型与检查结果不符，请重新检查".into()),
@@ -510,8 +525,7 @@ fn quarantine_file_in_dirs(
         attempt += 1;
         dest = quarantine_dir.join(format!("{file_name}.{stamp}-{attempt}.bak"));
     }
-    rename_no_replace(&source, &dest)
-        .map_err(|e| format!("无法将文件移入隔离目录：{e}"))?;
+    rename_no_replace(&source, &dest).map_err(|e| format!("无法将文件移入隔离目录：{e}"))?;
     Ok((source, dest, file_kind))
 }
 
@@ -713,12 +727,16 @@ pub(super) async fn restore_canonical_profile_name(
             let expected = format!("{}.json", sanitize_id(&profile.id));
             let dest = active_dir.join("profiles").join(&expected);
             if dest.exists() {
-                return Err(format!("已存在规范文件 {expected}，请改用「对比并合并」处理"));
+                return Err(format!(
+                    "已存在规范文件 {expected}，请改用「对比并合并」处理"
+                ));
             }
             // Atomic non-overwriting rename so a concurrent cloud-sync restore at `dest` can
             // NEVER be clobbered.
             rename_no_replace(&source, &dest).map_err(|e| {
-                format!("重命名配置文件失败（目标 {expected} 可能已被同步恢复，已保留两份文件）：{e}")
+                format!(
+                    "重命名配置文件失败（目标 {expected} 可能已被同步恢复，已保留两份文件）：{e}"
+                )
             })?;
             expected
         };
@@ -786,7 +804,9 @@ pub(super) async fn list_missing_rules_for_profile(
                 status: DiffStatus::TargetMissing,
                 expected_prog_id: rule.prog_id.clone(),
                 expected_display_name: rule.display_name.clone(),
-                actual_executable_missing: actual.as_deref().is_some_and(|id| meta.executable_missing(id)),
+                actual_executable_missing: actual
+                    .as_deref()
+                    .is_some_and(|id| meta.executable_missing(id)),
                 actual_prog_id: actual,
                 actual_display_name,
                 guard_mode: rule.guard_mode,
@@ -1011,14 +1031,9 @@ mod tests {
 
         // Quarantining genuinely corrupted file succeeds
         let broken_path = profiles_dir.join("broken.json");
-        let (_, bak, kind) = quarantine_file_in_dirs(
-            &dir,
-            &dir,
-            false,
-            &broken_path.to_string_lossy(),
-            "profile",
-        )
-        .unwrap();
+        let (_, bak, kind) =
+            quarantine_file_in_dirs(&dir, &dir, false, &broken_path.to_string_lossy(), "profile")
+                .unwrap();
         assert_eq!(kind, "profile");
         assert!(!broken_path.exists());
         assert!(bak.exists());
@@ -1026,22 +1041,18 @@ mod tests {
         // External file must be rejected
         let external = dir.join("other.json");
         fs::write(&external, b"{").unwrap();
-        assert!(quarantine_file_in_dirs(&dir, &dir, false, &external.to_string_lossy(), "profile").is_err());
+        assert!(
+            quarantine_file_in_dirs(&dir, &dir, false, &external.to_string_lossy(), "profile")
+                .is_err()
+        );
 
         // Portable mode ignores default_dir/storage.json and refuses quarantining it
         let ptr = storage_pointer_path(&dir);
         fs::write(&ptr, b"{bad").unwrap();
         let portable_active = dir.join("portable-data");
         fs::create_dir_all(&portable_active).unwrap();
-        let portable_report = scan_config_health_in_dirs(
-            &dir,
-            &portable_active,
-            true,
-            None,
-            &[],
-            |_| true,
-        )
-        .unwrap();
+        let portable_report =
+            scan_config_health_in_dirs(&dir, &portable_active, true, None, &[], |_| true).unwrap();
         assert!(portable_report.corrupted_files.is_empty());
         assert!(quarantine_file_in_dirs(
             &dir,
@@ -1052,15 +1063,8 @@ mod tests {
         )
         .is_err());
         // Non-portable mode DOES flag and quarantine corrupted storage.json into default_dir/quarantine
-        let normal_report = scan_config_health_in_dirs(
-            &dir,
-            &portable_active,
-            false,
-            None,
-            &[],
-            |_| true,
-        )
-        .unwrap();
+        let normal_report =
+            scan_config_health_in_dirs(&dir, &portable_active, false, None, &[], |_| true).unwrap();
         assert!(normal_report
             .corrupted_files
             .iter()
@@ -1117,7 +1121,11 @@ mod tests {
         // write_json_create_new MUST create when absent and refuse to overwrite when present
         let settings_probe = dir.join("create-new-settings.json");
         assert!(write_json_create_new(&settings_probe, &AppSettings::default()).unwrap());
-        fs::write(&settings_probe, b"{\"active_profile_id\":\"cloud-restored\"}").unwrap();
+        fs::write(
+            &settings_probe,
+            b"{\"active_profile_id\":\"cloud-restored\"}",
+        )
+        .unwrap();
         assert!(!write_json_create_new(&settings_probe, &AppSettings::default()).unwrap());
         assert_eq!(
             fs::read_to_string(&settings_probe).unwrap(),

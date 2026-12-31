@@ -31,7 +31,10 @@ pub fn build_canonical_v0(assoc: &str, sid: &str, prog_id: &str, timestamp_hex: 
 
 pub fn compute_hash_v0(canonical_lower: &str) -> Result<String, String> {
     let lowered = canonical_lower.to_lowercase();
-    let utf16: Vec<u16> = lowered.encode_utf16().chain(std::iter::once(0u16)).collect();
+    let utf16: Vec<u16> = lowered
+        .encode_utf16()
+        .chain(std::iter::once(0u16))
+        .collect();
     let bytes: Vec<u8> = utf16.iter().flat_map(|w| w.to_le_bytes()).collect();
 
     let md5 = md5_words(&bytes)?;

@@ -32,10 +32,10 @@ use windows::Win32::Foundation::{CloseHandle, BOOLEAN, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetOption, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE,
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
-    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_CONTENT_LENGTH,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
+    WinHttpSetOption, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
+    WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION,
+    WINHTTP_QUERY_STATUS_CODE,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FileDispositionInfo, FileRenameInfo, GetFileInformationByHandle, MoveFileExW,
@@ -325,10 +325,9 @@ pub fn detect_install_kind(storage_mode: &str, current_exe: &Path) -> InstallKin
                 InstallKind::Nsis
             };
         }
-        if let Ok(uninstall_root) = RegKey::open_read(
-            root,
-            r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
-        ) {
+        if let Ok(uninstall_root) =
+            RegKey::open_read(root, r"Software\Microsoft\Windows\CurrentVersion\Uninstall")
+        {
             for sub in uninstall_root.enum_subkeys() {
                 let path = format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{sub}");
                 if let Some(is_msi) = matches_uninstall_location(root, &path, &exe_key) {
@@ -628,7 +627,8 @@ where
         .share_mode(0) // exclusive during write
         .open(dest_path)
         .map_err(|e| format!("无法创建临时更新文件：{e}"))?;
-    let Some(dest_file_id) = file_identity_from_handle(HANDLE(file.as_raw_handle() as isize)) else {
+    let Some(dest_file_id) = file_identity_from_handle(HANDLE(file.as_raw_handle() as isize))
+    else {
         let disp = FILE_DISPOSITION_INFO {
             DeleteFile: BOOLEAN(1),
         };
@@ -755,7 +755,10 @@ fn hash_file_sha256_readonly(path: &Path) -> Result<(String, File), String> {
     Ok((hasher.finalize_hex()?, file))
 }
 
-fn pick_manifest_asset(assets: &LatestManifestAssets, kind: InstallKind) -> Option<UpdateAssetInfo> {
+fn pick_manifest_asset(
+    assets: &LatestManifestAssets,
+    kind: InstallKind,
+) -> Option<UpdateAssetInfo> {
     match kind {
         InstallKind::Nsis => assets.nsis.clone(),
         InstallKind::Msi => assets.msi.clone(),
@@ -763,7 +766,10 @@ fn pick_manifest_asset(assets: &LatestManifestAssets, kind: InstallKind) -> Opti
     }
 }
 
-fn pick_github_asset(assets: &[GithubReleaseAsset], kind: InstallKind) -> Option<&GithubReleaseAsset> {
+fn pick_github_asset(
+    assets: &[GithubReleaseAsset],
+    kind: InstallKind,
+) -> Option<&GithubReleaseAsset> {
     assets.iter().find(|a| {
         let lower = a.name.to_ascii_lowercase();
         match kind {
@@ -796,7 +802,8 @@ fn finalize_update_info(
         html_url,
         notes,
     } = meta;
-    let has_update = compare_semver(&latest_version, &current_version) == std::cmp::Ordering::Greater;
+    let has_update =
+        compare_semver(&latest_version, &current_version) == std::cmp::Ordering::Greater;
     let safe_html_url = if validate_official_initial_url(&html_url).is_ok() {
         html_url
     } else {
@@ -811,10 +818,12 @@ fn finalize_update_info(
             Some(a) => {
                 if validate_official_initial_url(&a.url).is_err() {
                     manual_only_code = Some("untrusted_url".into());
-                    manual_only_reason = Some("下载链接未指向官方发布地址，请手动前往发布页下载".into());
+                    manual_only_reason =
+                        Some("下载链接未指向官方发布地址，请手动前往发布页下载".into());
                 } else if !is_valid_sha256(&a.sha256) {
                     manual_only_code = Some("missing_sha256".into());
-                    manual_only_reason = Some("发布包缺少 SHA-256 校验值，请手动前往发布页下载".into());
+                    manual_only_reason =
+                        Some("发布包缺少 SHA-256 校验值，请手动前往发布页下载".into());
                 } else if install_kind == InstallKind::Msi {
                     // MSI upgrades run asynchronously via `msiexec.exe` after Latch exits, so
                     // keeping an in-process read lock until msiexec reads the file without causing
@@ -827,14 +836,16 @@ fn finalize_update_info(
                 {
                     valid_asset = Some(a);
                     manual_only_code = Some("dir_not_writable".into());
-                    manual_only_reason = Some("当前免安装版所在目录没有写入权限，请手动下载替换".into());
+                    manual_only_reason =
+                        Some("当前免安装版所在目录没有写入权限，请手动下载替换".into());
                 } else {
                     valid_asset = Some(a);
                 }
             }
             None => {
                 manual_only_code = Some("missing_asset".into());
-                manual_only_reason = Some("当前版本未附带匹配的安装文件，请前往发布页手动下载".into());
+                manual_only_reason =
+                    Some("当前版本未附带匹配的安装文件，请前往发布页手动下载".into());
             }
         }
     }
@@ -956,11 +967,9 @@ fn fetch_update_info(storage_mode: &str) -> Result<UpdateCheckInfo, String> {
                 .iter()
                 .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
             {
-                if let Ok((200, sum_bytes)) = winhttp_get_bytes(
-                    &sums_asset.browser_download_url,
-                    "text/plain",
-                    256 * 1024,
-                ) {
+                if let Ok((200, sum_bytes)) =
+                    winhttp_get_bytes(&sums_asset.browser_download_url, "text/plain", 256 * 1024)
+                {
                     if let Ok(text) = String::from_utf8(sum_bytes) {
                         let sums = parse_sha256sums(&text);
                         if let Some(found) = sums.get(&matched.name.to_ascii_lowercase()) {
@@ -1086,10 +1095,7 @@ fn rename_if_identity_matches(
     if file_identity_from_handle(handle.0) != Some(expected_id) {
         return Ok(false);
     }
-    let dst_utf16: Vec<u16> = dst
-        .to_string_lossy()
-        .encode_utf16()
-        .collect();
+    let dst_utf16: Vec<u16> = dst.to_string_lossy().encode_utf16().collect();
     if dst_utf16.is_empty() {
         return Err("目标路径为空".into());
     }
@@ -1344,7 +1350,9 @@ pub(super) async fn check_for_updates(
     struct CheckGuard(Arc<AppState>);
     impl Drop for CheckGuard {
         fn drop(&mut self) {
-            self.0.update_check_in_progress.store(false, Ordering::SeqCst);
+            self.0
+                .update_check_in_progress
+                .store(false, Ordering::SeqCst);
         }
     }
     let _check_guard = CheckGuard(state.clone());
@@ -1353,7 +1361,8 @@ pub(super) async fn check_for_updates(
         let now_secs = now_epoch_secs();
         let mut guard = state.settings.lock().unwrap();
         let mem_last = state.last_auto_check_epoch.load(Ordering::SeqCst);
-        let throttled_in_mem = mem_last > 0 && now_secs.saturating_sub(mem_last) < AUTO_CHECK_INTERVAL_SECS;
+        let throttled_in_mem =
+            mem_last > 0 && now_secs.saturating_sub(mem_last) < AUTO_CHECK_INTERVAL_SECS;
         if is_auto
             && (!guard.auto_check_updates
                 || throttled_in_mem
@@ -1371,10 +1380,14 @@ pub(super) async fn check_for_updates(
         match state.persist_settings(&next) {
             Ok(()) => {
                 *guard = next;
-                state.last_auto_check_epoch.store(now_secs, Ordering::SeqCst);
+                state
+                    .last_auto_check_epoch
+                    .store(now_secs, Ordering::SeqCst);
             }
             Err(e) => {
-                state.last_auto_check_epoch.store(now_secs, Ordering::SeqCst);
+                state
+                    .last_auto_check_epoch
+                    .store(now_secs, Ordering::SeqCst);
                 if is_auto {
                     return Err(format!("无法写入自动检查时间，已跳过本次自动检查：{e}"));
                 }
@@ -1410,7 +1423,9 @@ pub(super) async fn check_for_updates(
 }
 
 #[tauri::command]
-pub(super) fn get_update_status(state: tauri::State<'_, Arc<AppState>>) -> Option<UpdateTaskStatus> {
+pub(super) fn get_update_status(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Option<UpdateTaskStatus> {
     state
         .update_task
         .lock()
@@ -1528,26 +1543,53 @@ pub(super) async fn download_and_install_update(
                 .ok_or_else(|| "无法定位免安装版所在目录".to_string())?;
             if !check_dir_writable(dir) {
                 let msg = "当前程序目录没有写入权限，请手动下载替换".to_string();
-                emitter.emit(false, "error", 0, plan.asset.size, Some("dir_not_writable"), Some(msg.clone()));
+                emitter.emit(
+                    false,
+                    "error",
+                    0,
+                    plan.asset.size,
+                    Some("dir_not_writable"),
+                    Some(msg.clone()),
+                );
                 return Err(msg);
             }
-            (dir.join(format!(".latch-update-{safe_ver}-{tx_id}.tmp")), None)
+            (
+                dir.join(format!(".latch-update-{safe_ver}-{tx_id}.tmp")),
+                None,
+            )
         }
         InstallKind::Nsis => {
             let root = std::env::temp_dir().join("LatchUpdate");
             if let Err(e) = fs::create_dir_all(&root) {
                 let msg = format!("无法准备临时下载目录：{e}");
-                emitter.emit(false, "error", 0, plan.asset.size, Some("download_failed"), Some(msg.clone()));
+                emitter.emit(
+                    false,
+                    "error",
+                    0,
+                    plan.asset.size,
+                    Some("download_failed"),
+                    Some(msg.clone()),
+                );
                 return Err(msg);
             }
             let tx_dir = root.join(&tx_id);
             // Exclusively create our transaction dir so cleanup ONLY ever touches a dir this task created.
             if let Err(e) = fs::create_dir(&tx_dir) {
                 let msg = format!("无法创建独立更新目录：{e}");
-                emitter.emit(false, "error", 0, plan.asset.size, Some("download_failed"), Some(msg.clone()));
+                emitter.emit(
+                    false,
+                    "error",
+                    0,
+                    plan.asset.size,
+                    Some("download_failed"),
+                    Some(msg.clone()),
+                );
                 return Err(msg);
             }
-            (tx_dir.join(format!("Latch_{safe_ver}_x64-setup.exe")), Some(tx_dir))
+            (
+                tx_dir.join(format!("Latch_{safe_ver}_x64-setup.exe")),
+                Some(tx_dir),
+            )
         }
         InstallKind::Msi => unreachable!("MSI rejected above"),
     };
@@ -1559,11 +1601,12 @@ pub(super) async fn download_and_install_update(
             let _ = fs::remove_dir(d);
         }
     };
-    let cleanup_owned_artifacts = |dest: &Path, dest_id: FileIdentity, tx_dir: Option<&PathBuf>| -> bool {
-        let deleted = delete_file_if_identity_matches(dest, dest_id).unwrap_or(false);
-        cleanup_owned_dir(tx_dir);
-        deleted
-    };
+    let cleanup_owned_artifacts =
+        |dest: &Path, dest_id: FileIdentity, tx_dir: Option<&PathBuf>| -> bool {
+            let deleted = delete_file_if_identity_matches(dest, dest_id).unwrap_or(false);
+            cleanup_owned_dir(tx_dir);
+            deleted
+        };
 
     emitter.emit(true, "downloading", 0, plan.asset.size, None, None);
 
@@ -1574,9 +1617,15 @@ pub(super) async fn download_and_install_update(
     let dl_dest = dest_path.clone();
 
     let download_res = match tauri::async_runtime::spawn_blocking(move || {
-        winhttp_download_to_exclusive_file(&url, &dl_dest, expected_size, &cancel_dl, |done, total| {
-            emitter_dl.emit(true, "downloading", done, total, None, None);
-        })
+        winhttp_download_to_exclusive_file(
+            &url,
+            &dl_dest,
+            expected_size,
+            &cancel_dl,
+            |done, total| {
+                emitter_dl.emit(true, "downloading", done, total, None, None);
+            },
+        )
     })
     .await
     {
@@ -1584,7 +1633,14 @@ pub(super) async fn download_and_install_update(
         Err(e) => {
             cleanup_owned_dir(owned_dir.as_ref());
             let msg = format!("下载线程异常：{e}");
-            emitter.emit(false, "error", 0, plan.asset.size, Some("download_failed"), Some(msg.clone()));
+            emitter.emit(
+                false,
+                "error",
+                0,
+                plan.asset.size,
+                Some("download_failed"),
+                Some(msg.clone()),
+            );
             return Err(msg);
         }
     };
@@ -1596,12 +1652,26 @@ pub(super) async fn download_and_install_update(
         Ok(res) => res,
         Err(e) if e == "__CANCELLED__" => {
             cleanup_owned_dir(owned_dir.as_ref());
-            emitter.emit(false, "cancelled", 0, plan.asset.size, Some("cancelled"), Some("已取消下载".into()));
+            emitter.emit(
+                false,
+                "cancelled",
+                0,
+                plan.asset.size,
+                Some("cancelled"),
+                Some("已取消下载".into()),
+            );
             return Err("已取消下载".into());
         }
         Err(e) => {
             cleanup_owned_dir(owned_dir.as_ref());
-            emitter.emit(false, "error", 0, plan.asset.size, Some("download_failed"), Some(e.clone()));
+            emitter.emit(
+                false,
+                "error",
+                0,
+                plan.asset.size,
+                Some("download_failed"),
+                Some(e.clone()),
+            );
             return Err(e);
         }
     };
@@ -1619,7 +1689,14 @@ pub(super) async fn download_and_install_update(
     if cancel_token.load(Ordering::SeqCst) {
         drop(guard_file.take());
         cleanup_owned_artifacts(&dest_path, dest_file_id, owned_dir.as_ref());
-        emitter.emit(false, "cancelled", 0, plan.asset.size, Some("cancelled"), Some("已取消下载".into()));
+        emitter.emit(
+            false,
+            "cancelled",
+            0,
+            plan.asset.size,
+            Some("cancelled"),
+            Some("已取消下载".into()),
+        );
         return Err("已取消下载".into());
     }
 
@@ -1629,7 +1706,8 @@ pub(super) async fn download_and_install_update(
         let (code, msg) = if deleted {
             (
                 "checksum_mismatch",
-                "下载文件的 SHA-256 校验不匹配，已删除该文件，请重试或前往 GitHub 手动下载".to_string(),
+                "下载文件的 SHA-256 校验不匹配，已删除该文件，请重试或前往 GitHub 手动下载"
+                    .to_string(),
             )
         } else {
             (
@@ -1640,7 +1718,14 @@ pub(super) async fn download_and_install_update(
                 ),
             )
         };
-        emitter.emit(false, "error", downloaded_bytes, downloaded_bytes, Some(code), Some(msg.clone()));
+        emitter.emit(
+            false,
+            "error",
+            downloaded_bytes,
+            downloaded_bytes,
+            Some(code),
+            Some(msg.clone()),
+        );
         return Err(msg);
     }
 
@@ -1674,7 +1759,14 @@ pub(super) async fn download_and_install_update(
     if !entered_installing {
         drop(guard_file.take());
         cleanup_owned_artifacts(&dest_path, dest_file_id, owned_dir.as_ref());
-        emitter.emit(false, "cancelled", 0, plan.asset.size, Some("cancelled"), Some("已取消下载".into()));
+        emitter.emit(
+            false,
+            "cancelled",
+            0,
+            plan.asset.size,
+            Some("cancelled"),
+            Some("已取消下载".into()),
+        );
         return Err("已取消下载".into());
     }
 
@@ -1691,9 +1783,8 @@ pub(super) async fn download_and_install_update(
                     // Handle-bound TOCTOU-free rollback using the exact same download-verified
                     // `dest_file_id` (never re-acquired by path).
                     let rollback_err = |reason: String| -> String {
-                        let failed_path = current_exe.with_file_name(format!(
-                            ".latch-failed-{tx_id}.tmp"
-                        ));
+                        let failed_path =
+                            current_exe.with_file_name(format!(".latch-failed-{tx_id}.tmp"));
                         match rename_if_identity_matches(&current_exe, dest_file_id, &failed_path) {
                             Ok(false) => {
                                 return format!(
@@ -1729,7 +1820,12 @@ pub(super) async fn download_and_install_update(
                             } else {
                                 let pid_str = std::process::id().to_string();
                                 let res = Command::new(&current_exe)
-                                    .args(["--wait-pid", &pid_str, "--cleanup-old-name", &backup_name])
+                                    .args([
+                                        "--wait-pid",
+                                        &pid_str,
+                                        "--cleanup-old-name",
+                                        &backup_name,
+                                    ])
                                     .spawn();
                                 drop(swapped_guard);
                                 match res {
@@ -1758,7 +1854,14 @@ pub(super) async fn download_and_install_update(
 
     if let Err(err) = spawn_res {
         cleanup_owned_artifacts(&dest_path, dest_file_id, owned_dir.as_ref());
-        emitter.emit(false, "error", downloaded_bytes, downloaded_bytes, Some("install_launch_failed"), Some(err.clone()));
+        emitter.emit(
+            false,
+            "error",
+            downloaded_bytes,
+            downloaded_bytes,
+            Some("install_launch_failed"),
+            Some(err.clone()),
+        );
         return Err(err);
     }
 
@@ -1784,12 +1887,24 @@ mod tests {
         assert!(parse_strict_semver("not-a-version").is_none());
         assert!(parse_strict_semver("1.2").is_none());
         assert!(parse_strict_semver("1.2.3.4").is_none());
-        assert_eq!(compare_semver("v0.8.0", "0.7.0"), std::cmp::Ordering::Greater);
+        assert_eq!(
+            compare_semver("v0.8.0", "0.7.0"),
+            std::cmp::Ordering::Greater
+        );
         assert_eq!(compare_semver("0.7.0", "v0.7.0"), std::cmp::Ordering::Equal);
         assert_eq!(compare_semver("0.7.0", "0.8.0"), std::cmp::Ordering::Less);
-        assert_eq!(compare_semver("1.0.0-rc.1", "0.9.9"), std::cmp::Ordering::Greater);
-        assert_eq!(compare_semver("1.0.0-rc.1", "1.0.0"), std::cmp::Ordering::Less);
-        assert_eq!(compare_semver("1.0.0+build.1", "1.0.0+build.2"), std::cmp::Ordering::Equal);
+        assert_eq!(
+            compare_semver("1.0.0-rc.1", "0.9.9"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            compare_semver("1.0.0-rc.1", "1.0.0"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_semver("1.0.0+build.1", "1.0.0+build.2"),
+            std::cmp::Ordering::Equal
+        );
     }
 
     #[test]
@@ -1840,11 +1955,22 @@ mod tests {
             "https://release-assets.githubusercontent.com/github-production-release-asset/foo"
         )
         .is_ok());
-        assert!(validate_official_initial_url("http://github.com/DrFanghaiz/latch/releases/latest").is_err());
-        assert!(validate_official_initial_url("https://github.com/other/repo/releases/latest").is_err());
+        assert!(validate_official_initial_url(
+            "http://github.com/DrFanghaiz/latch/releases/latest"
+        )
+        .is_err());
+        assert!(
+            validate_official_initial_url("https://github.com/other/repo/releases/latest").is_err()
+        );
         assert!(validate_redirect_url("https://evil.example/latch.exe").is_err());
-        assert!(validate_official_initial_url("https://user:pass@github.com/DrFanghaiz/latch/releases").is_err());
-        assert!(validate_official_initial_url("https://github.com:8443/DrFanghaiz/latch/releases").is_err());
+        assert!(validate_official_initial_url(
+            "https://user:pass@github.com/DrFanghaiz/latch/releases"
+        )
+        .is_err());
+        assert!(
+            validate_official_initial_url("https://github.com:8443/DrFanghaiz/latch/releases")
+                .is_err()
+        );
     }
 
     #[test]
@@ -1896,16 +2022,36 @@ notahash  ignored.exe
         assert_eq!(file_identity(&current), Some(incoming_id));
         let pid = std::process::id();
         assert!(validate_cleanup_backup_name(&current, pid, &backup_name));
-        assert!(!validate_cleanup_backup_name(&current, pid + 1, &backup_name));
-        assert!(!validate_cleanup_backup_name(&dir.join("other.exe"), pid, &backup_name));
+        assert!(!validate_cleanup_backup_name(
+            &current,
+            pid + 1,
+            &backup_name
+        ));
+        assert!(!validate_cleanup_backup_name(
+            &dir.join("other.exe"),
+            pid,
+            &backup_name
+        ));
         assert_eq!(fs::read(&current).unwrap(), b"new-binary-v0.8.0");
         assert_eq!(fs::read(&backup_path).unwrap(), b"old-binary-v0.7.0");
         assert_eq!(fs::read(&unrelated_old).unwrap(), b"user-manual-backup");
         assert!(!incoming.exists());
 
-        assert!(!validate_cleanup_backup_name(&current, pid, "..\\latch.exe.latch-old-1"));
-        assert!(!validate_cleanup_backup_name(&current, pid, "latch.exe.old"));
-        assert!(!validate_cleanup_backup_name(&current, pid, "latch.exe.latch-old-123-bad"));
+        assert!(!validate_cleanup_backup_name(
+            &current,
+            pid,
+            "..\\latch.exe.latch-old-1"
+        ));
+        assert!(!validate_cleanup_backup_name(
+            &current,
+            pid,
+            "latch.exe.old"
+        ));
+        assert!(!validate_cleanup_backup_name(
+            &current,
+            pid,
+            "latch.exe.latch-old-123-bad"
+        ));
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1913,8 +2059,14 @@ notahash  ignored.exe
     fn auto_check_throttle_enforces_24_hour_window() {
         let now = parse_utc_iso_epoch("2026-12-30T12:00:00Z").unwrap();
         assert!(!should_throttle_auto_check(None, now));
-        assert!(should_throttle_auto_check(Some("2026-12-30T00:00:00Z"), now));
-        assert!(!should_throttle_auto_check(Some("2026-12-29T11:59:59Z"), now));
+        assert!(should_throttle_auto_check(
+            Some("2026-12-30T00:00:00Z"),
+            now
+        ));
+        assert!(!should_throttle_auto_check(
+            Some("2026-12-29T11:59:59Z"),
+            now
+        ));
         assert!(!should_throttle_auto_check(Some("corrupted-ts"), now));
     }
 
@@ -1962,7 +2114,10 @@ notahash  ignored.exe
         );
         assert!(msi_info.has_update);
         assert!(!msi_info.can_auto_install);
-        assert_eq!(msi_info.manual_only_code.as_deref(), Some("msi_manual_install"));
+        assert_eq!(
+            msi_info.manual_only_code.as_deref(),
+            Some("msi_manual_install")
+        );
     }
 
     #[test]
@@ -1989,7 +2144,10 @@ notahash  ignored.exe
         let cmd_exe = PathBuf::from(sys_root).join("System32").join("cmd.exe");
         let (cmd_sha, cmd_guard) = hash_file_sha256_readonly(&cmd_exe).unwrap();
         assert_eq!(cmd_sha.len(), 64);
-        let status = Command::new(&cmd_exe).args(["/C", "exit", "0"]).status().unwrap();
+        let status = Command::new(&cmd_exe)
+            .args(["/C", "exit", "0"])
+            .status()
+            .unwrap();
         assert!(status.success());
         drop(cmd_guard);
     }

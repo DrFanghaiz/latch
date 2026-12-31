@@ -192,7 +192,8 @@ impl IconRegistry {
 pub(super) fn parse_icon_request_id(path: &str, expected_nonce: &str) -> Option<u64> {
     let rest = path.strip_prefix("/i/")?;
     let (nonce, id_part) = rest.split_once('/')?;
-    if nonce != expected_nonce || id_part.is_empty() || !id_part.bytes().all(|b| b.is_ascii_digit()) {
+    if nonce != expected_nonce || id_part.is_empty() || !id_part.bytes().all(|b| b.is_ascii_digit())
+    {
         return None;
     }
     id_part.parse::<u64>().ok().filter(|&id| id > 0)
@@ -310,7 +311,10 @@ mod tests {
         assert_eq!(missing.status(), StatusCode::NO_CONTENT);
         assert!(missing.body().is_empty());
         assert_eq!(missing.headers()[header::CACHE_CONTROL], "no-store");
-        assert_eq!(registry.icon_response(id + 1).status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            registry.icon_response(id + 1).status(),
+            StatusCode::NOT_FOUND
+        );
     }
 
     #[test]

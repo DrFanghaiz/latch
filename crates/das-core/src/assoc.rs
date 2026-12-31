@@ -88,11 +88,9 @@ pub struct RegisteredAppIndex {
 impl RegisteredAppIndex {
     pub fn build() -> Self {
         let mut by_assoc: HashMap<String, Vec<RegisteredCapEntry>> = HashMap::new();
-        for (root, scope) in [
-            (HKEY_CURRENT_USER, "HKCU"),
-            (HKEY_LOCAL_MACHINE, "HKLM"),
-        ] {
-            let Ok(reg_apps) = RegKey::open_read_any_view(root, r"Software\RegisteredApplications") else {
+        for (root, scope) in [(HKEY_CURRENT_USER, "HKCU"), (HKEY_LOCAL_MACHINE, "HKLM")] {
+            let Ok(reg_apps) = RegKey::open_read_any_view(root, r"Software\RegisteredApplications")
+            else {
                 continue;
             };
             for (app_name, caps_path) in reg_apps.enum_string_values() {
@@ -103,14 +101,13 @@ impl RegisteredAppIndex {
                             if prog_id.is_empty() {
                                 continue;
                             }
-                            by_assoc
-                                .entry(assoc.to_lowercase())
-                                .or_default()
-                                .push(RegisteredCapEntry {
+                            by_assoc.entry(assoc.to_lowercase()).or_default().push(
+                                RegisteredCapEntry {
                                     app_name: app_name.clone(),
                                     prog_id,
                                     scope,
-                                });
+                                },
+                            );
                         }
                     }
                 }
@@ -185,8 +182,14 @@ impl AssocQuerySession {
     pub fn new() -> Result<Self, String> {
         let _com = ComGuard::init_sta();
         let reg: IApplicationAssociationRegistration = unsafe {
-            CoCreateInstance(&ApplicationAssociationRegistration, None, CLSCTX_INPROC_SERVER)
-                .map_err(|e| format!("CoCreateInstance(ApplicationAssociationRegistration) failed: {e}"))?
+            CoCreateInstance(
+                &ApplicationAssociationRegistration,
+                None,
+                CLSCTX_INPROC_SERVER,
+            )
+            .map_err(|e| {
+                format!("CoCreateInstance(ApplicationAssociationRegistration) failed: {e}")
+            })?
         };
         Ok(Self { reg, _com })
     }
@@ -421,7 +424,10 @@ pub fn resolve_prog_id_executable(prog_id: &str) -> Option<String> {
     // Fast path: read `shell\open\command` directly when it yields an absolute `.exe` path,
     // avoiding heavy Shell `AssocQueryStringW` initialization for standard Win32 ProgIds.
     for (root, path) in [
-        (HKEY_CURRENT_USER, format!(r"Software\Classes\{prog_id}\shell\open\command")),
+        (
+            HKEY_CURRENT_USER,
+            format!(r"Software\Classes\{prog_id}\shell\open\command"),
+        ),
         (HKEY_CLASSES_ROOT, format!(r"{prog_id}\shell\open\command")),
     ] {
         if let Ok(cmd) = query_string(root, &path, "") {
@@ -443,7 +449,10 @@ pub fn resolve_prog_id_executable(prog_id: &str) -> Option<String> {
         }
     }
     for (root, path) in [
-        (HKEY_CURRENT_USER, format!(r"Software\Classes\{prog_id}\shell\open\command")),
+        (
+            HKEY_CURRENT_USER,
+            format!(r"Software\Classes\{prog_id}\shell\open\command"),
+        ),
         (HKEY_CLASSES_ROOT, format!(r"{prog_id}\shell\open\command")),
     ] {
         if let Ok(cmd) = query_string(root, &path, "") {
@@ -600,7 +609,8 @@ fn read_pe_version_friendly_name_uncached(exe_path: &str) -> Option<String> {
 }
 
 fn read_muicache_friendly_name(exe_path: &str) -> Option<String> {
-    const MUI_KEY: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache";
+    const MUI_KEY: &str =
+        r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache";
     let exact_val = format!("{exe_path}.FriendlyAppName");
     if let Ok(name) = query_string(HKEY_CURRENT_USER, MUI_KEY, &exact_val) {
         let trimmed = name.trim();
@@ -655,8 +665,7 @@ pub fn resolve_prog_id_display_name_with_exe(
     prog_id: &str,
     known_exe: Option<Option<&str>>,
 ) -> String {
-    let mut cached_exe: Option<Option<String>> =
-        known_exe.map(|opt| opt.map(|s| s.to_string()));
+    let mut cached_exe: Option<Option<String>> = known_exe.map(|opt| opt.map(|s| s.to_string()));
 
     if prog_id.to_ascii_lowercase().starts_with(r"applications\") {
         for (root, path) in [
@@ -691,7 +700,10 @@ pub fn resolve_prog_id_display_name_with_exe(
 
     // Try Application\ApplicationName (common for UWP/MSIX ProgIds)
     for (root, path) in [
-        (HKEY_CURRENT_USER, format!(r"Software\Classes\{prog_id}\Application")),
+        (
+            HKEY_CURRENT_USER,
+            format!(r"Software\Classes\{prog_id}\Application"),
+        ),
         (HKEY_CLASSES_ROOT, format!(r"{prog_id}\Application")),
     ] {
         if let Ok(app_name) = query_string(root, &path, "ApplicationName") {
@@ -761,7 +773,10 @@ pub fn resolve_prog_id_icon_with_exe(
     }
     // 1. Direct HKCU/HKCR DefaultIcon fast path, falling back to AssocQueryStringW (handles CurVer etc.)
     for (root, path) in [
-        (HKEY_CURRENT_USER, format!(r"Software\Classes\{prog_id}\DefaultIcon")),
+        (
+            HKEY_CURRENT_USER,
+            format!(r"Software\Classes\{prog_id}\DefaultIcon"),
+        ),
         (HKEY_CLASSES_ROOT, format!(r"{prog_id}\DefaultIcon")),
     ] {
         if let Ok(raw) = query_string(root, &path, "") {
@@ -777,7 +792,10 @@ pub fn resolve_prog_id_icon_with_exe(
     }
     // 2. UWP Application\ApplicationIcon
     for (root, path) in [
-        (HKEY_CURRENT_USER, format!(r"Software\Classes\{prog_id}\Application")),
+        (
+            HKEY_CURRENT_USER,
+            format!(r"Software\Classes\{prog_id}\Application"),
+        ),
         (HKEY_CLASSES_ROOT, format!(r"{prog_id}\Application")),
     ] {
         if let Ok(raw) = query_string(root, &path, "ApplicationIcon") {
@@ -820,21 +838,31 @@ impl ProgIdMetaCache {
     /// A missing local program is stronger evidence than an unresolved Shell handler.
     /// Check shared executables once per scan, never across refreshes.
     pub fn executable_missing(&mut self, prog_id: &str) -> bool {
-        if prog_id.get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case("AppX")) {
+        if prog_id
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("AppX"))
+        {
             return false;
         }
         let Some(exe) = self.executable(prog_id) else {
             return false;
         };
         let missing = *self.missing_files.entry(exe).or_insert_with_key(|path| {
-            !path.split(['\\', '/']).any(|part| part.eq_ignore_ascii_case("WindowsApps"))
+            !path
+                .split(['\\', '/'])
+                .any(|part| part.eq_ignore_ascii_case("WindowsApps"))
                 && crate::cleanup::is_confirmed_missing_local_exe(path)
         });
         // A delegated handler can open a file without using the fallback command.
-        missing && matches!(
-            query_string(HKEY_CLASSES_ROOT, &format!(r"{prog_id}\shell\open\command"), "DelegateExecute"),
-            Err(crate::reg::RegError::NotFound)
-        )
+        missing
+            && matches!(
+                query_string(
+                    HKEY_CLASSES_ROOT,
+                    &format!(r"{prog_id}\shell\open\command"),
+                    "DelegateExecute"
+                ),
+                Err(crate::reg::RegError::NotFound)
+            )
     }
 
     pub fn display_name(&mut self, prog_id: &str) -> String {
@@ -1028,11 +1056,8 @@ pub fn list_prog_id_candidates_with_ctx(
         let (default_icon, resolved_icon) = meta_cache.icon(&prog_id);
         let is_uwp = prog_id.starts_with("AppX");
         let is_custom = prog_id.starts_with(crate::custom_app::CUSTOM_PROG_ID_PREFIX);
-        let deeplink = deeplink_index.resolve_with_exe(
-            &prog_id,
-            Some(target),
-            Some(executable.as_deref()),
-        );
+        let deeplink =
+            deeplink_index.resolve_with_exe(&prog_id, Some(target), Some(executable.as_deref()));
 
         out.push(ProgIdCandidate {
             prog_id,
@@ -1069,7 +1094,11 @@ pub fn list_prog_id_candidates_with_ctx(
             let is_ms_exe = exe_l.contains("winword.exe")
                 || exe_l.contains("excel.exe")
                 || exe_l.contains("powerpnt.exe");
-            if looks_ms_office && !is_ms_exe { 1 } else { 0 }
+            if looks_ms_office && !is_ms_exe {
+                1
+            } else {
+                0
+            }
         } else {
             0
         };
@@ -1109,13 +1138,20 @@ pub fn list_prog_id_candidates_with_ctx(
         b.is_current
             .cmp(&a.is_current)
             .then_with(|| b.is_custom.cmp(&a.is_custom))
-            .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
+            .then_with(|| {
+                a.display_name
+                    .to_lowercase()
+                    .cmp(&b.display_name.to_lowercase())
+            })
     });
 
     Ok(out)
 }
 
-pub fn enumerate_handlers(extension: &str, recommended_only: bool) -> Result<Vec<CandidateHandler>, String> {
+pub fn enumerate_handlers(
+    extension: &str,
+    recommended_only: bool,
+) -> Result<Vec<CandidateHandler>, String> {
     if !extension.starts_with('.') {
         return Ok(Vec::new());
     }
@@ -1203,7 +1239,10 @@ mod tests {
         let file = dir.join("missing.exe");
         let check = |id: &str, exe: &Path| {
             let mut cache = ProgIdMetaCache::default();
-            cache.executables.insert(id.to_ascii_lowercase(), Some(exe.to_string_lossy().into_owned()));
+            cache.executables.insert(
+                id.to_ascii_lowercase(),
+                Some(exe.to_string_lossy().into_owned()),
+            );
             cache.executable_missing(id)
         };
         let id = "Latch.Example.MissingExe";
@@ -1241,9 +1280,15 @@ mod tests {
         assert!(is_low_quality_display_name("notepad.exe", "txtfile"));
         assert!(is_low_quality_display_name("md_auto_file", "md_auto_file"));
         assert!(!is_low_quality_display_name("QQ 音乐", "QQMusic.mp4"));
-        assert!(!is_low_quality_display_name("Adobe Acrobat DC", "Acrobat.Document.DC"));
+        assert!(!is_low_quality_display_name(
+            "Adobe Acrobat DC",
+            "Acrobat.Document.DC"
+        ));
         assert!(!is_low_quality_display_name("WPS Office", "WPS.Docx.6"));
-        assert!(!is_low_quality_display_name("Word", "Word.Document.12.ksobak"));
+        assert!(!is_low_quality_display_name(
+            "Word",
+            "Word.Document.12.ksobak"
+        ));
     }
 
     #[test]
@@ -1278,7 +1323,9 @@ mod tests {
                 std::thread::spawn(|| {
                     for _ in 0..5 {
                         let session = AssocQuerySession::new().expect("AssocQuerySession::new");
-                        let _ = session.query_current_default(".latch_nonexistent_ext").unwrap();
+                        let _ = session
+                            .query_current_default(".latch_nonexistent_ext")
+                            .unwrap();
                     }
                 })
             })

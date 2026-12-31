@@ -10,7 +10,9 @@ use crate::reg::{query_string, RegKey};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
-use windows::Win32::System::Registry::{HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum DeepLinkKind {
@@ -43,7 +45,10 @@ fn percent_encode(input: &str) -> String {
 /// is NOT valid for `registeredAUMID` and must instead resolve via `RegisteredApplications`.
 fn find_packaged_aumid_from_prog_id(prog_id: &str) -> Option<String> {
     let candidates = [
-        (HKEY_CURRENT_USER, format!(r"Software\Classes\{prog_id}\Application")),
+        (
+            HKEY_CURRENT_USER,
+            format!(r"Software\Classes\{prog_id}\Application"),
+        ),
         (HKEY_CLASSES_ROOT, format!(r"{prog_id}\Application")),
         (HKEY_CURRENT_USER, format!(r"Software\Classes\{prog_id}")),
         (HKEY_CLASSES_ROOT, prog_id.to_string()),
@@ -191,7 +196,10 @@ pub fn resolve_settings_deeplink(prog_id: &str, assoc: Option<&str>) -> DeepLink
 
     // 1. Packaged MSIX / UWP apps (valid AUMID with `!`)
     if let Some(aumid) = find_packaged_aumid_from_prog_id(prog_id) {
-        let uri = format!("ms-settings:defaultapps?registeredAUMID={}", percent_encode(&aumid));
+        let uri = format!(
+            "ms-settings:defaultapps?registeredAUMID={}",
+            percent_encode(&aumid)
+        );
         return DeepLinkResult {
             kind: DeepLinkKind::RegisteredAumid(aumid),
             uri,
@@ -222,12 +230,9 @@ pub fn resolve_settings_deeplink(prog_id: &str, assoc: Option<&str>) -> DeepLink
 
     // 3. Per-machine registered Win32 apps (supports both 64-bit and WOW6432Node capabilities)
     for pid in &lookup_prog_ids {
-        if let Some(app_name) = search_registered_apps_by_prog_id(
-            HKEY_LOCAL_MACHINE,
-            pid,
-            assoc,
-            target_exe.as_deref(),
-        ) {
+        if let Some(app_name) =
+            search_registered_apps_by_prog_id(HKEY_LOCAL_MACHINE, pid, assoc, target_exe.as_deref())
+        {
             let uri = format!(
                 "ms-settings:defaultapps?registeredAppMachine={}",
                 percent_encode(&app_name)
@@ -464,7 +469,10 @@ impl DeepLinkIndex {
             .clone();
         if let Some(aumid) = aumid_opt {
             let res = DeepLinkResult {
-                uri: format!("ms-settings:defaultapps?registeredAUMID={}", percent_encode(&aumid)),
+                uri: format!(
+                    "ms-settings:defaultapps?registeredAUMID={}",
+                    percent_encode(&aumid)
+                ),
                 kind: DeepLinkKind::RegisteredAumid(aumid),
             };
             self.result_cache.insert(cache_key, res.clone());
@@ -505,9 +513,9 @@ impl DeepLinkIndex {
 
         // 3. Per-machine registered Win32 apps
         for pid in &lookup_prog_ids {
-            if let Some(app_name) = self
-                .machine
-                .search_by_prog_id(pid, assoc, target_exe.as_deref())
+            if let Some(app_name) =
+                self.machine
+                    .search_by_prog_id(pid, assoc, target_exe.as_deref())
             {
                 let res = DeepLinkResult {
                     uri: format!(

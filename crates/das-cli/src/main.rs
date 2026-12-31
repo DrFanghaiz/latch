@@ -48,9 +48,7 @@ fn has_flag(args: &[String], flag: &str) -> bool {
 }
 
 fn flag_value(args: &[String], flag: &str) -> Option<String> {
-    args.windows(2)
-        .find(|w| w[0] == flag)
-        .map(|w| w[1].clone())
+    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
 }
 
 // Validate the complete command before reading a profile or changing anything. In particular,
@@ -102,9 +100,14 @@ fn parse_write_args<'a>(command: &str, args: &'a [String]) -> Result<WriteArgs<'
         _ => return Err(format!("Unknown command: {command}")),
     };
     if !valid {
-        return Err(format!("Invalid arguments for {command}. See das-cli --help"));
+        return Err(format!(
+            "Invalid arguments for {command}. See das-cli --help"
+        ));
     }
-    Ok(WriteArgs { positional, options })
+    Ok(WriteArgs {
+        positional,
+        options,
+    })
 }
 
 fn cmd_scan(args: &[String]) -> Result<(), String> {
@@ -112,8 +115,7 @@ fn cmd_scan(args: &[String]) -> Result<(), String> {
     let all_user = has_flag(args, "--all-user");
     let cat_filter = match flag_value(args, "--category") {
         Some(c) => Some(
-            AssocCategory::from_str_loose(&c)
-                .ok_or_else(|| format!("Unknown category: {c}"))?,
+            AssocCategory::from_str_loose(&c).ok_or_else(|| format!("Unknown category: {c}"))?,
         ),
         None => None,
     };
@@ -121,7 +123,11 @@ fn cmd_scan(args: &[String]) -> Result<(), String> {
     let items = if all_user {
         let user_targets: Vec<String> = discover_user_configured_targets()
             .into_iter()
-            .filter(|t| cat_filter.map(|c| das_core::catalog::categorize_target(t) == c).unwrap_or(true))
+            .filter(|t| {
+                cat_filter
+                    .map(|c| das_core::catalog::categorize_target(t) == c)
+                    .unwrap_or(true)
+            })
             .collect();
         scan_targets(&user_targets)
     } else {
@@ -204,13 +210,20 @@ fn cmd_profile(args: &[String]) -> Result<(), String> {
         "capture" => {
             let args = parse_write_args("profile capture", rest)?;
             let out_path = args.positional[0];
-            let name = args.options.get("--name").copied().unwrap_or("My Default Profile");
+            let name = args
+                .options
+                .get("--name")
+                .copied()
+                .unwrap_or("My Default Profile");
             let targets = if args.options.contains_key("--all-user") {
                 discover_user_configured_targets()
             } else if let Some(cat_str) = args.options.get("--category") {
                 let cat = AssocCategory::from_str_loose(cat_str)
                     .ok_or_else(|| format!("Unknown category: {cat_str}"))?;
-                cat.preset_targets().iter().map(|s| (*s).to_string()).collect()
+                cat.preset_targets()
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect()
             } else if args.positional.len() > 1 {
                 args.positional[1..].iter().map(|s| s.to_string()).collect()
             } else {
@@ -221,8 +234,7 @@ fn cmd_profile(args: &[String]) -> Result<(), String> {
                     .collect()
             };
 
-            let mut profile =
-                AssocProfile::capture_from_system(name, &targets, GuardMode::Notify)?;
+            let mut profile = AssocProfile::capture_from_system(name, &targets, GuardMode::Notify)?;
             profile.save_to_file(Path::new(out_path))?;
             println!(
                 "Captured profile '{}' with {} rule(s) -> {}",
@@ -282,7 +294,8 @@ fn cmd_profile(args: &[String]) -> Result<(), String> {
             let dry_run = args.options.contains_key("--dry-run");
             let only_drifted = !args.options.contains_key("--all");
             let as_json = args.options.contains_key("--json");
-            let snapshot_dir = args.options
+            let snapshot_dir = args
+                .options
                 .get("--snapshot-dir")
                 .map(PathBuf::from)
                 .or_else(|| Some(default_data_dir().join("snapshots")));
@@ -350,7 +363,11 @@ fn cmd_profile(args: &[String]) -> Result<(), String> {
                             item.target, item.expected_prog_id
                         );
                     }
-                    Ok(ApplyOutcome::UnsupportedHashVersion { hash_version, deeplink, .. }) => {
+                    Ok(ApplyOutcome::UnsupportedHashVersion {
+                        hash_version,
+                        deeplink,
+                        ..
+                    }) => {
                         println!(
                             "  [UNSUPP ] {:<8} HashVersion={hash_version}; open {}",
                             item.target, deeplink.uri
@@ -442,7 +459,10 @@ fn cmd_custom(args: &[String]) -> Result<(), String> {
                 args_template: None,
                 id_suffix: None,
             })?;
-            println!("Registered custom ProgId: {} ({})", info.prog_id, info.display_name);
+            println!(
+                "Registered custom ProgId: {} ({})",
+                info.prog_id, info.display_name
+            );
             Ok(())
         }
         "unregister" => {
@@ -510,7 +530,10 @@ fn cmd_self_test() -> Result<(), String> {
         args_template: None,
         id_suffix: Some(APP_B_SUFFIX.into()),
     })?;
-    println!("  [1/8] Registered custom apps: {}, {}", app_a.prog_id, app_b.prog_id);
+    println!(
+        "  [1/8] Registered custom apps: {}, {}",
+        app_a.prog_id, app_b.prog_id
+    );
 
     // 2. Verify candidate enumeration finds both custom ProgIds
     let idx = RegisteredAppIndex::build();
@@ -518,13 +541,24 @@ fn cmd_self_test() -> Result<(), String> {
     let has_a = cands.iter().any(|c| c.prog_id == app_a.prog_id);
     let has_b = cands.iter().any(|c| c.prog_id == app_b.prog_id);
     if !has_a || !has_b {
-        return Err(format!("Candidate discovery missed custom apps: has_a={has_a}, has_b={has_b}"));
+        return Err(format!(
+            "Candidate discovery missed custom apps: has_a={has_a}, has_b={has_b}"
+        ));
     }
-    println!("  [2/8] Candidate discovery found {} candidate(s) including both custom apps.", cands.len());
+    println!(
+        "  [2/8] Candidate discovery found {} candidate(s) including both custom apps.",
+        cands.len()
+    );
 
     // 3. Apply App A and capture profile to JSON
     let apply_a = apply_association(&env, EXT, &app_a.prog_id)?;
-    if !matches!(apply_a, ApplyOutcome::Applied { verified_match: true, .. }) {
+    if !matches!(
+        apply_a,
+        ApplyOutcome::Applied {
+            verified_match: true,
+            ..
+        }
+    ) {
         return Err(format!("Initial apply App A failed: {apply_a:?}"));
     }
     let profile_path = temp_dir.join("work.profile.json");
@@ -533,7 +567,10 @@ fn cmd_self_test() -> Result<(), String> {
     profile.save_to_file(&profile_path)?;
     let reloaded = AssocProfile::load_from_file(&profile_path)?;
     assert_eq!(reloaded.rules.len(), 1);
-    println!("  [3/8] Captured & reloaded profile JSON ({} rule).", reloaded.rules.len());
+    println!(
+        "  [3/8] Captured & reloaded profile JSON ({} rule).",
+        reloaded.rules.len()
+    );
 
     // 4. Export DISM XML
     let xml = export_dism_xml(&reloaded);
@@ -544,7 +581,13 @@ fn cmd_self_test() -> Result<(), String> {
 
     // 5. Simulate silent tampering -> switch to App B
     let tamper_b = apply_association(&env, EXT, &app_b.prog_id)?;
-    if !matches!(tamper_b, ApplyOutcome::Applied { verified_match: true, .. }) {
+    if !matches!(
+        tamper_b,
+        ApplyOutcome::Applied {
+            verified_match: true,
+            ..
+        }
+    ) {
         return Err(format!("Simulated tamper to App B failed: {tamper_b:?}"));
     }
     let diff = diff_profile(&reloaded)?;
@@ -606,10 +649,16 @@ fn cmd_self_test() -> Result<(), String> {
             .unwrap_or(false);
         icon_checks.push(format!("{sample}={ok}"));
         if !ok {
-            return Err(format!("Icon extraction failed for {sample}: {:?}", sum.resolved_icon));
+            return Err(format!(
+                "Icon extraction failed for {sample}: {:?}",
+                sum.resolved_icon
+            ));
         }
     }
-    println!("  [8/8] Icon PNG Data URL extraction passed ({}).", icon_checks.join(", "));
+    println!(
+        "  [8/8] Icon PNG Data URL extraction passed ({}).",
+        icon_checks.join(", ")
+    );
 
     drop(guard);
     println!("=== Phase 1 Self-Test PASSED (all synthetic registry & temp files cleaned) ===");
@@ -656,8 +705,15 @@ mod tests {
 
     #[test]
     fn apply_preserves_documented_options_and_paths() {
-        let args = ["my profile.json", "--all", "--snapshot-dir", r"C:\我的备份", "--dry-run", "--json"]
-            .map(String::from);
+        let args = [
+            "my profile.json",
+            "--all",
+            "--snapshot-dir",
+            r"C:\我的备份",
+            "--dry-run",
+            "--json",
+        ]
+        .map(String::from);
         let parsed = parse_write_args("profile apply", &args).unwrap();
         assert_eq!(parsed.positional, ["my profile.json"]);
         assert_eq!(parsed.options["--snapshot-dir"], r"C:\我的备份");
@@ -688,10 +744,16 @@ mod tests {
         let parsed = parse_write_args("profile capture", &args).unwrap();
         assert_eq!(parsed.positional, ["p.json", ".pdf", "https"]);
         assert_eq!(parsed.options["--name"], "办公");
-        assert!(accepts("profile capture", &["p.json", "--category", "docs"]));
+        assert!(accepts(
+            "profile capture",
+            &["p.json", "--category", "docs"]
+        ));
         assert!(accepts("profile capture", &["p.json", "--all-user"]));
         assert!(!accepts("profile capture", &["p.json", "--category"]));
-        assert!(!accepts("profile capture", &["p.json", "--all-user", ".pdf"]));
+        assert!(!accepts(
+            "profile capture",
+            &["p.json", "--all-user", ".pdf"]
+        ));
     }
 
     #[test]

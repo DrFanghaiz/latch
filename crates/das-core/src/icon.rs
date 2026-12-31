@@ -318,7 +318,13 @@ mod tests {
 
     #[test]
     fn test_encode_tiny_png() {
-        let png = encode_rgba_png(2, 2, &[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128]);
+        let png = encode_rgba_png(
+            2,
+            2,
+            &[
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128,
+            ],
+        );
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
         assert!(png.ends_with(b"IEND\xAE\x42\x60\x82"));
     }

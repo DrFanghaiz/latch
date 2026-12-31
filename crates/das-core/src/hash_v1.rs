@@ -271,8 +271,7 @@ fn emit_first_pass(
         if let Some(distance) = state.find_previous(state.last) {
             let rep_minus_one = state.repeat - 1;
             let entry = if distance >= 0x800 {
-                let packed =
-                    (token >> 17) | ((rep_minus_one as u64) << 48) | K_REPEAT_TOKEN_A;
+                let packed = (token >> 17) | ((rep_minus_one as u64) << 48) | K_REPEAT_TOKEN_A;
                 state.mark_seen(packed);
                 state.push_entry(packed);
                 state.last
@@ -319,12 +318,7 @@ fn emit_first_pass(
     state.last = token;
 }
 
-fn emit_second_pass(
-    state: &mut EncoderState,
-    cursor: &mut usize,
-    token: u64,
-    token_kind: u8,
-) {
+fn emit_second_pass(state: &mut EncoderState, cursor: &mut usize, token: u64, token_kind: u8) {
     if token == state.last && state.repeat < 0xFF {
         state.repeat += 1;
         return;
@@ -334,8 +328,7 @@ fn emit_second_pass(
         if let Some(distance) = state.find_previous(state.last) {
             let rep_minus_one = state.repeat - 1;
             let entry = if distance >= 0x800 {
-                let packed =
-                    (token >> 17) | ((rep_minus_one as u64) << 48) | K_REPEAT_TOKEN_A;
+                let packed = (token >> 17) | ((rep_minus_one as u64) << 48) | K_REPEAT_TOKEN_A;
                 state.mark_seen(packed);
                 state.push_entry(packed);
                 state.last
@@ -465,7 +458,9 @@ fn mix_a(words: &[u32], dword_count: usize, md5: &[u32; 4], seed: &[u32; 4]) -> 
             .wrapping_sub((s >> 16).wrapping_mul(0x3C10_1569));
 
         let w = words[p - 1].wrapping_add(part1);
-        let t2 = w.wrapping_mul(md1).wrapping_sub((w >> 16).wrapping_mul(seed2));
+        let t2 = w
+            .wrapping_mul(md1)
+            .wrapping_sub((w >> 16).wrapping_mul(seed2));
         let temp = t2
             .wrapping_mul(0x59C3_AF2D)
             .wrapping_sub((t2 >> 16).wrapping_mul(0x2232_E0F1));

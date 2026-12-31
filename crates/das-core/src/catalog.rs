@@ -77,9 +77,7 @@ impl AssocCategory {
             Self::Audio => &[
                 ".mp3", ".flac", ".wav", ".aac", ".ogg", ".m4a", ".wma", ".opus",
             ],
-            Self::Archives => &[
-                ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".iso",
-            ],
+            Self::Archives => &[".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".iso"],
             Self::Code => &[
                 ".json", ".yaml", ".yml", ".toml", ".xml", ".ini", ".log", ".js", ".ts", ".py",
                 ".rs", ".c", ".cpp", ".h", ".java", ".go", ".sh", ".ps1", ".bat", ".sql", ".css",
@@ -109,15 +107,7 @@ pub fn categorize_target(target: &str) -> AssocCategory {
 pub fn is_likely_ucpd_protected(target: &str) -> bool {
     matches!(
         normalize_target(target).as_str(),
-        "http"
-            | "https"
-            | ".pdf"
-            | ".doc"
-            | ".docx"
-            | ".xls"
-            | ".xlsx"
-            | ".ppt"
-            | ".pptx"
+        "http" | "https" | ".pdf" | ".doc" | ".docx" | ".xls" | ".xlsx" | ".ppt" | ".pptx"
     )
 }
 
@@ -153,7 +143,9 @@ pub fn build_summary(target: &str) -> Result<AssocSummary, String> {
         is_protocol: is_protocol(&norm),
         likely_ucpd_protected: is_likely_ucpd_protected(&norm),
         target: norm,
-        executable_missing: effective_prog_id.as_deref().is_some_and(|id| meta_cache.executable_missing(id)),
+        executable_missing: effective_prog_id
+            .as_deref()
+            .is_some_and(|id| meta_cache.executable_missing(id)),
         effective_prog_id,
         display_name,
         executable,
@@ -175,9 +167,8 @@ fn build_summary_with_ctx(
             let exe = meta_cache.executable(pid);
             let disp = meta_cache.display_name(pid);
             let (_, icon) = meta_cache.icon(pid);
-            let dl = deeplink_index.map(|index| {
-                index.resolve_with_exe(pid, Some(&norm), Some(exe.as_deref()))
-            });
+            let dl = deeplink_index
+                .map(|index| index.resolve_with_exe(pid, Some(&norm), Some(exe.as_deref())));
             (Some(disp), exe, icon, dl)
         }
         None => (None, None, None, None),
@@ -188,7 +179,9 @@ fn build_summary_with_ctx(
         is_protocol: is_protocol(&norm),
         likely_ucpd_protected: is_likely_ucpd_protected(&norm),
         target: norm,
-        executable_missing: effective_prog_id.as_deref().is_some_and(|id| meta_cache.executable_missing(id)),
+        executable_missing: effective_prog_id
+            .as_deref()
+            .is_some_and(|id| meta_cache.executable_missing(id)),
         effective_prog_id,
         display_name,
         executable,
@@ -218,7 +211,10 @@ pub fn scan_associations(
     scan_targets(&association_targets(category_filter, include_all_user))
 }
 
-fn association_targets(category_filter: Option<AssocCategory>, include_all_user: bool) -> Vec<String> {
+fn association_targets(
+    category_filter: Option<AssocCategory>,
+    include_all_user: bool,
+) -> Vec<String> {
     let mut targets: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
@@ -270,7 +266,9 @@ pub fn scan_dashboard(include_all_user: bool) -> Result<Vec<AssocSummary>, Strin
                 scope.spawn(move || {
                     let session = AssocQuerySession::new()?;
                     let mut cache = ProgIdMetaCache::default();
-                    chunk.iter().map(|t| build_summary_with_ctx(t, &session, None, &mut cache))
+                    chunk
+                        .iter()
+                        .map(|t| build_summary_with_ctx(t, &session, None, &mut cache))
                         .collect::<Result<Vec<_>, String>>()
                 })
             })
@@ -296,7 +294,8 @@ pub fn discover_user_configured_targets() -> Vec<String> {
             if !ext.starts_with('.') {
                 continue;
             }
-            let base = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{ext}");
+            let base =
+                format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{ext}");
             if RegKey::open_read(HKEY_CURRENT_USER, &format!(r"{base}\UserChoiceLatest")).is_ok()
                 || RegKey::open_read(HKEY_CURRENT_USER, &format!(r"{base}\UserChoice")).is_ok()
             {
@@ -310,7 +309,8 @@ pub fn discover_user_configured_targets() -> Vec<String> {
         r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations",
     ) {
         for proto in root.enum_subkeys() {
-            let base = format!(r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\{proto}");
+            let base =
+                format!(r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\{proto}");
             if RegKey::open_read(HKEY_CURRENT_USER, &format!(r"{base}\UserChoiceLatest")).is_ok()
                 || RegKey::open_read(HKEY_CURRENT_USER, &format!(r"{base}\UserChoice")).is_ok()
             {
@@ -329,7 +329,9 @@ mod tests {
     #[test]
     fn test_indexed_deeplink_matches_standalone() {
         let mut idx = DeepLinkIndex::build();
-        for target in [".pdf", ".docx", ".txt", ".png", ".mp4", ".zip", "https", ".md"] {
+        for target in [
+            ".pdf", ".docx", ".txt", ".png", ".mp4", ".zip", "https", ".md",
+        ] {
             if let Ok(Some(pid)) = query_current_default(target) {
                 let standalone = resolve_settings_deeplink(&pid, Some(target));
                 let exe = crate::assoc::resolve_prog_id_executable(&pid);

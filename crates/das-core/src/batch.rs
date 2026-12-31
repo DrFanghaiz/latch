@@ -42,7 +42,11 @@ fn grouping_key_for_candidate(cand: &ProgIdCandidate) -> String {
     }
     if cand.is_uwp {
         if let DeepLinkKind::RegisteredAumid(aumid) = &cand.deeplink.kind {
-            let pkg_family = aumid.split('!').next().unwrap_or(aumid).to_ascii_lowercase();
+            let pkg_family = aumid
+                .split('!')
+                .next()
+                .unwrap_or(aumid)
+                .to_ascii_lowercase();
             if !pkg_family.is_empty() {
                 return format!("uwp:{pkg_family}");
             }
@@ -128,7 +132,11 @@ pub fn list_category_app_options(targets: &[String]) -> Result<Vec<CategoryAppOp
             .len()
             .cmp(&a.target_prog_ids.len())
             .then_with(|| b.is_custom.cmp(&a.is_custom))
-            .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
+            .then_with(|| {
+                a.display_name
+                    .to_lowercase()
+                    .cmp(&b.display_name.to_lowercase())
+            })
     });
 
     Ok(out)
@@ -240,7 +248,9 @@ mod tests {
         let session = AssocQuerySession::new().unwrap();
         for target in targets {
             let key = normalize_target(&target);
-            let expected = session.query_current_default(&key).unwrap()
+            let expected = session
+                .query_current_default(&key)
+                .unwrap()
                 .filter(|id| is_prog_id_valid(id));
             for app in &apps {
                 if let Some(id) = app.target_prog_ids.get(&key) {

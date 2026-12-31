@@ -275,11 +275,12 @@ pub fn try_list_custom_apps() -> Result<Vec<CustomAppInfo>, String> {
             Err(RegError::NotFound) => String::new(),
             Err(e) => return Err(format!("读取便携软件 {sub} 启动命令失败：{e}")),
         };
-        let default_icon = match query_string(HKEY_CURRENT_USER, &format!(r"{base}\DefaultIcon"), "") {
-            Ok(v) => v,
-            Err(RegError::NotFound) => String::new(),
-            Err(e) => return Err(format!("读取便携软件 {sub} 图标失败：{e}")),
-        };
+        let default_icon =
+            match query_string(HKEY_CURRENT_USER, &format!(r"{base}\DefaultIcon"), "") {
+                Ok(v) => v,
+                Err(RegError::NotFound) => String::new(),
+                Err(e) => return Err(format!("读取便携软件 {sub} 图标失败：{e}")),
+            };
         let extensions = match query_string(HKEY_CURRENT_USER, &base, "DASExtensions") {
             Ok(v) => v,
             Err(RegError::NotFound) => String::new(),
@@ -411,7 +412,9 @@ pub fn relocate_custom_app(prog_id: &str, new_exe_path: &str) -> Result<CustomAp
         return Err(format!("无法修改非 Latch 管理的注册项：{prog_id}"));
     }
 
-    let display_name = root.query_string("").unwrap_or_else(|_| prog_id.to_string());
+    let display_name = root
+        .query_string("")
+        .unwrap_or_else(|_| prog_id.to_string());
     let old_exe = match root.query_string("DASExePath") {
         Ok(v) => v,
         Err(RegError::NotFound) => String::new(),
@@ -579,7 +582,9 @@ mod tests {
         );
         assert!(relocate_custom_app("Notepad.exe", r"C:\Windows\notepad.exe").is_err());
         assert!(relocate_custom_app("Latch.Custom.Test", r"relative\app.exe").is_err());
-        assert!(relocate_custom_app("Latch.Custom.Test", r"C:\definitely-missing-latch.exe").is_err());
+        assert!(
+            relocate_custom_app("Latch.Custom.Test", r"C:\definitely-missing-latch.exe").is_err()
+        );
     }
 
     #[test]

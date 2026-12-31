@@ -7,16 +7,21 @@ use windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, FILETIME,
     WIN32_ERROR,
 };
-pub use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteTreeW, RegEnumKeyExW, RegEnumValueW,
-    RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW, HKEY, KEY_ENUMERATE_SUB_KEYS,
-    KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_32KEY, KEY_WRITE, REG_DWORD, REG_EXPAND_SZ,
-    REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
+    RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW, HKEY,
+    KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_32KEY, KEY_WRITE,
+    REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
+};
+pub use windows::Win32::System::Registry::{
+    HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
 };
 
 pub fn to_wide_null(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 pub fn from_wide_slice(buf: &[u16]) -> String {
@@ -214,11 +219,20 @@ impl RegKey {
             let mut disposition = REG_CREATE_KEY_DISPOSITION::default();
             unsafe {
                 RegCreateKeyTransactedW(
-                    HKEY_CURRENT_USER, PCWSTR(wide.as_ptr()), 0, PCWSTR::null(),
-                    REG_OPTION_NON_VOLATILE, access, None, &mut handle, Some(&mut disposition),
-                    transaction, None,
+                    HKEY_CURRENT_USER,
+                    PCWSTR(wide.as_ptr()),
+                    0,
+                    PCWSTR::null(),
+                    REG_OPTION_NON_VOLATILE,
+                    access,
+                    None,
+                    &mut handle,
+                    Some(&mut disposition),
+                    transaction,
+                    None,
                 )
-            }.map_err(|e| e.to_string())?;
+            }
+            .map_err(|e| e.to_string())?;
             let key = Self(handle);
             if disposition != REG_CREATED_NEW_KEY {
                 return Err("已有同名软件记录，未覆盖".into());
@@ -227,10 +241,16 @@ impl RegKey {
         } else {
             unsafe {
                 RegOpenKeyTransactedW(
-                    HKEY_CURRENT_USER, PCWSTR(wide.as_ptr()), 0, access, &mut handle,
-                    transaction, None,
+                    HKEY_CURRENT_USER,
+                    PCWSTR(wide.as_ptr()),
+                    0,
+                    access,
+                    &mut handle,
+                    transaction,
+                    None,
                 )
-            }.map_err(|e| e.to_string())?;
+            }
+            .map_err(|e| e.to_string())?;
             Ok(Self(handle))
         }
     }
@@ -303,14 +323,8 @@ impl RegKey {
             std::slice::from_raw_parts(wide_val.as_ptr() as *const u8, wide_val.len() * 2)
         };
         unsafe {
-            RegSetValueExW(
-                self.0,
-                PCWSTR(wide_name.as_ptr()),
-                0,
-                REG_SZ,
-                Some(bytes),
-            )
-            .map_err(RegError::from_error)?;
+            RegSetValueExW(self.0, PCWSTR(wide_name.as_ptr()), 0, REG_SZ, Some(bytes))
+                .map_err(RegError::from_error)?;
         }
         Ok(())
     }
@@ -404,7 +418,9 @@ impl RegKey {
                     None,
                 )?;
             }
-            Ok(Some(String::from_utf16_lossy(&name_buf[..name_len as usize])))
+            Ok(Some(String::from_utf16_lossy(
+                &name_buf[..name_len as usize],
+            )))
         })
     }
 
@@ -423,7 +439,9 @@ impl RegKey {
                     None,
                 )?;
             }
-            Ok(Some(String::from_utf16_lossy(&name_buf[..name_len as usize])))
+            Ok(Some(String::from_utf16_lossy(
+                &name_buf[..name_len as usize],
+            )))
         })
     }
 }
