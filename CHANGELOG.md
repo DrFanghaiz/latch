@@ -4,6 +4,12 @@ All notable changes to **Latch** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.1](https://github.com/DrFanghaiz/latch/releases/tag/v0.11.1) - 2027-01-01
+
+- 窗口较矮时，左侧分类可以单独滚动，「全部后缀」和配置菜单始终可见。宽窗口下，格式和对应应用之间的距离更近。
+- 「打开方式变化」中的当前应用、配置中的应用和「改回」按钮按列对齐。需要到 Windows 设置确认时，提示可以换行。
+- 批量修改时，右侧把应用和对应格式放在同一行，便于核对。调整了快速查找、格式详情、设置和体检的间距。
+
 ## [0.11.0](https://github.com/DrFanghaiz/latch/releases/tag/v0.11.0) - 2027-01-01
 
 - 按 Ctrl+K 查找格式或应用。右侧对比当前应用和配置中的应用，按回车执行主按钮上的操作。想换其他应用，可在搜索词末尾按右方向键。

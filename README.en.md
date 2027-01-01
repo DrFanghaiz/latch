@@ -10,10 +10,10 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-156a4d?style=flat-square" alt="GPLv3" /></a>
   </p>
   <p>
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.11.0/Latch_0.11.0_x64-setup.exe"><strong>Download the Windows installer</strong></a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.11.0/Latch-v0.11.0-x64-portable.exe">Portable EXE</a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.11.0/Latch_0.11.0_x64_en-US.msi">MSI</a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/tag/v0.11.0">What’s new in v0.11.0</a>
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.11.1/Latch_0.11.1_x64-setup.exe"><strong>Download the Windows installer</strong></a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.11.1/Latch-v0.11.1-x64-portable.exe">Portable EXE</a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.11.1/Latch_0.11.1_x64_en-US.msi">MSI</a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/tag/v0.11.1">What’s new in v0.11.1</a>
   </p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/defaults-dark-en.png" />
@@ -37,9 +37,14 @@ If Windows asks for confirmation, follow the prompt in Settings. Latch checks fo
 
 **By category** groups related formats that share a default app. When `.xls` and `.xlsx` appear on the same row, click the app on the right to change both. Click an extension to change just that format.
 
+**Want Word to open both `.doc` and `.docx`?** Choose **Batch → Docs**. In the example below, Word already opens `.doc`. Select Microsoft Word on the left, check only `.docx` on the right, then choose **Set as default (1)**. If you also update your profile, Latch saves only the changes Windows confirms.
+
+<p align="center">
+  <img src="docs/screenshots/batch-light-en.png" width="600" alt="Batch view showing Word for .doc and WPS Office for .docx before the change" />
+</p>
+
 - **First time setting up?** Choose **Check**, select the formats and apps you want, then **Review profile**. **Save only** keeps the active profile and Windows defaults intact. To apply the changes now, check the count and choose **Save, activate & apply**.
 - **Your defaults are already right.** Choose **Save defaults…** and select formats to update your active profile or save a new one. **Skip changes** keeps existing choices where the defaults differ. New profiles created this way start in notification mode.
-- **You want one app for several formats.** Filter by category or app and choose **Batch**. Pick an app and review the formats it supports. If you opt to update your profile too, only verified changes are synced.
 - **Some changes still need confirmation.** Searching or switching categories keeps your batch progress. After restarting Latch, choose **Resume** to review the remaining items, including confirmed defaults you still need to save to your profile. **Dismiss** clears progress and leaves Windows defaults alone.
 
 <p align="center">
@@ -101,7 +106,7 @@ Latch lists a missing program only when it can confirm its file is gone. An unse
 - **Profiles and portable apps.** Click the profile name in the lower left to manage rules, choose a preset, import or merge JSON, check profile health or add a portable app. You can also drop an `.exe` onto Latch.
 - **Change log.** When several formats in one profile switch to the same app within a minute, **History → Log** groups them together. Choose **Details** to inspect each format. For differences that still match the log, select which defaults to restore or keep. The log cannot identify who changed a default.
 - **Snapshots.** The retention policy also applies to backups made before installation. Pin important backups and preview what cleanup would remove.
-- **Window and filters.** Use the button next to the title to toggle the sidebar. With the sidebar open, press `/` to filter by format or app. On Windows 11 with Snap Layouts enabled, hover over the maximize button to choose a layout.
+- **Window and filters.** Use the button next to the title to toggle the sidebar. With the sidebar open, press `/` to filter by format or app. In a short window, the categories scroll independently so **All extensions** and the profile menu stay in reach. On Windows 11 with Snap Layouts enabled, hover over the maximize button to choose a layout.
 - **Appearance.** Glass is the default unless you already saved a preference. To follow Windows transparency settings, choose **System** under **Settings → General → Appearance**. **Solid** is also available.
 
 <details>
@@ -117,13 +122,13 @@ Latch lists a missing program only when it can confirm its file is gone. An unse
 
 Latch runs on Windows 10 and 11 on x64. The **EXE installer** linked above installs for the current user. Run the portable EXE directly or choose the MSI for Windows Installer deployments.
 
-- To upgrade from v0.10.0 or v0.9.0, choose **Settings → Updates → Check for updates**. In v0.8.0, use **Settings → About & Updates**. Automatic checks are off by default. When enabled, they run at most once every 24 hours and skip silent tray startup at sign-in.
+- To upgrade from v0.9.0 through v0.11.0, choose **Settings → Updates → Check for updates**. In v0.8.0, use **Settings → About & Updates**. Automatic checks are off by default. When enabled, they run at most once every 24 hours and skip silent tray startup at sign-in.
 - The EXE installer and portable edition support in-app updates with SHA-256 verification. MSI users can download the new installer from Releases. Before upgrading manually, quit Latch from the tray. Keep the portable edition’s `data` folder.
 
-This release is unsigned. Download it from [GitHub Releases](https://github.com/DrFanghaiz/latch/releases/latest). To check your download, run this command in PowerShell from the download folder and compare the result with the matching line in [SHA256SUMS.txt](https://github.com/DrFanghaiz/latch/releases/download/v0.11.0/SHA256SUMS.txt).
+This release is unsigned. Download it from [GitHub Releases](https://github.com/DrFanghaiz/latch/releases/latest). To check your download, run this command in PowerShell from the download folder and compare the result with the matching line in [SHA256SUMS.txt](https://github.com/DrFanghaiz/latch/releases/download/v0.11.1/SHA256SUMS.txt).
 
 ```powershell
-Get-FileHash .\Latch_0.11.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Latch_0.11.1_x64-setup.exe -Algorithm SHA256
 ```
 
 ### Where does Latch store my data?

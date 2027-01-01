@@ -7,6 +7,11 @@
 
 ## 已发布
 
+### [v0.11.1](https://github.com/DrFanghaiz/latch/releases/tag/v0.11.1) · 小窗口布局与批量修改优化
+
+- 短窗口内单独滚动分类，保留底部配置入口。限制宽窗口的列表宽度。
+- 对齐打开方式对比列和操作按钮，批量修改时同一行显示应用和对应格式。
+
 ### [v0.11.0](https://github.com/DrFanghaiz/latch/releases/tag/v0.11.0) · 快速查找与打开方式对比
 
 - `Ctrl+K` 查找格式、对比当前与已保存的应用，直接改回或另选应用。

@@ -10,10 +10,10 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-156a4d?style=flat-square" alt="GPLv3" /></a>
   </p>
   <p>
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.11.0/Latch_0.11.0_x64-setup.exe"><strong>下载 Windows 安装包</strong></a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.11.0/Latch-v0.11.0-x64-portable.exe">免安装版</a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.11.0/Latch_0.11.0_x64_en-US.msi">MSI</a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/tag/v0.11.0">v0.11.0 更新说明</a>
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.11.1/Latch_0.11.1_x64-setup.exe"><strong>下载 Windows 安装包</strong></a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.11.1/Latch-v0.11.1-x64-portable.exe">免安装版</a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.11.1/Latch_0.11.1_x64_en-US.msi">MSI</a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/tag/v0.11.1">v0.11.1 更新说明</a>
   </p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/defaults-dark.png" />
@@ -37,9 +37,14 @@
 
 在「按分类」中，使用同一应用的同类格式会合并显示。比如 `.xls` 和 `.xlsx` 在同一行，点右侧应用名可以一起更换。只想改一个，就点对应的后缀。
 
+**想让 `.doc` 和 `.docx` 都用 Word 打开？** 点「批量修改 → 文档」。下图中，`.doc` 已经用 Word 打开。左边选 Microsoft Word，右边只勾选 `.docx`，再点「设为默认应用 (1)」。如果选择同时更新配置，Latch 只保存已确认生效的更改。
+
+<p align="center">
+  <img src="docs/screenshots/batch-light.png" width="600" alt="修改前，文档列表显示 .doc 用 Word 打开，.docx 用 WPS Office 打开" />
+</p>
+
 - **第一次设置**　点「体检」，勾选要管理的格式，选择本机可用的应用，再点「预览配置」。选「仅保存配置」不会切换配置或修改 Windows。要立即应用，核对数量后选「保存、启用并更改」。
 - **想记住现在的打开方式**　点「保存打开方式…」，勾选格式后更新当前配置或另存。选「跳过差异」可保留原先保存的应用。新建配置默认仅提醒。
-- **想批量换软件**　按类别或应用筛选，点「批量修改」，先选应用再核对格式。勾选同时保存到配置后，只有已确认生效的项目会同步。
 - **还有几项没确认**　切换分类或搜索不会重置整批进度。退出后重新打开，点「继续上次处理」核对剩余项，包括已生效但还没存入配置的更改。点「不再提醒」只清除进度，不更改默认应用。
 
 <p align="center">
@@ -101,7 +106,7 @@
 - **配置和便携软件**　点击左下角配置名，可管理当前配置、选择推荐配置、导入或合并 JSON、检查配置健康，也可以添加便携软件。直接拖入 `.exe` 也能添加。
 - **变更日志**　同一配置下，一分钟内多种格式改用同一应用时，「历史 → 变更日志」会合并显示。展开查看每项变化，仍与记录相符的差异可勾选后按配置改回或保留当前应用。日志无法认定修改来源。
 - **历史备份**　安装前备份也遵循备份保留设置。可锁定重要备份，并在清理前预览将删除的项目。
-- **窗口和筛选**　点标题左侧的按钮可收起或展开侧栏。侧栏展开时按 `/` 筛选格式或应用。Windows 11 开启贴靠布局后，可将鼠标停在最大化按钮上选择布局。
+- **窗口和筛选**　点标题左侧的按钮可收起或展开侧栏。侧栏展开时按 `/` 筛选格式或应用。窗口较矮时，可以单独滚动分类列表。左下角的「全部后缀」和配置菜单保持原位。Windows 11 开启贴靠布局后，可将鼠标停在最大化按钮上选择布局。
 - **界面材质**　未选过材质时默认使用玻璃效果，已保存的选择会保留。想让透明效果遵循 Windows 设置，在「设置 → 常规 → 界面材质」选「跟随系统」，也可选「纯色」。
 
 <details>
@@ -118,13 +123,13 @@
 
 支持 Windows 10 / 11 x64。通常选择顶部的 **EXE 安装包**，只为当前用户安装。免安装版下载后可直接运行，使用 Windows Installer 部署时可选 MSI。
 
-- 从 v0.10.0 或 v0.9.0 升级，打开 **设置 → 更新 → 检查更新**。v0.8.0 的入口是「设置 → 关于与更新」。自动检查默认关闭，开启后最多每 24 小时一次，登录时静默启动到托盘不会触发检查。
+- 从 v0.9.0 至 v0.11.0 升级，打开 **设置 → 更新 → 检查更新**。v0.8.0 的入口是「设置 → 关于与更新」。自动检查默认关闭，开启后最多每 24 小时一次，登录时静默启动到托盘不会触发检查。
 - EXE 安装版和免安装版支持应用内下载、校验 SHA-256 并更新。MSI 用户请手动下载安装。手动升级前先从托盘退出，免安装版请保留原有 `data` 文件夹。
 
-本版没有代码签名。请从 [GitHub Releases](https://github.com/DrFanghaiz/latch/releases/latest) 下载。可在下载目录运行以下 PowerShell 命令，对照 [SHA256SUMS.txt](https://github.com/DrFanghaiz/latch/releases/download/v0.11.0/SHA256SUMS.txt) 中同名文件的校验值。
+本版没有代码签名。请从 [GitHub Releases](https://github.com/DrFanghaiz/latch/releases/latest) 下载。可在下载目录运行以下 PowerShell 命令，对照 [SHA256SUMS.txt](https://github.com/DrFanghaiz/latch/releases/download/v0.11.1/SHA256SUMS.txt) 中同名文件的校验值。
 
 ```powershell
-Get-FileHash .\Latch_0.11.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Latch_0.11.1_x64-setup.exe -Algorithm SHA256
 ```
 
 ### 配置和备份放在哪里？

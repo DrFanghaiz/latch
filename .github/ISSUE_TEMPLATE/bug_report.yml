@@ -14,7 +14,7 @@ body:
     id: latch-version
     attributes:
       label: Latch 版本
-      placeholder: "例如：v0.11.0（免安装版 / EXE 安装版 / MSI 安装版）"
+      placeholder: "例如：v0.11.1（免安装版 / EXE 安装版 / MSI 安装版）"
     validations:
       required: true
   - type: input
