@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Check,
   ExternalLink,
@@ -21,10 +22,12 @@ import type {
   ProgIdCandidate,
 } from "../types";
 import { AppIcon } from "./AppIcon";
-import { Button, Sheet, toast } from "./ui";
+import { Button, Sheet, toast, useAnchoredPosition, useDialog } from "./ui";
 import "./LatchInspector.css";
 
 interface LatchInspectorProps {
+  anchor: HTMLButtonElement | null;
+  onExpand: () => void;
   target: string | null;
   summary: AssocSummary | null;
   diff: DiffItem | null;
@@ -44,6 +47,8 @@ interface LatchInspectorProps {
 type PolicyChoice = "off" | GuardMode;
 
 export function LatchInspector({
+  anchor,
+  onExpand,
   target,
   summary,
   diff,
@@ -265,6 +270,7 @@ export function LatchInspector({
               ? tr(`${target} 已改用 ${cand.display_name}，并更新当前配置`, `${target} now uses ${cand.display_name}. Profile updated.`)
               : tr(`${target} 已改用 ${cand.display_name}`, `${target} now uses ${cand.display_name}`)
           );
+          if (anchor) onClose();
           onChanged();
         } else {
           toast.warning(tr(`尚未确认 ${target} 已改用 ${cand.display_name}，请刷新核对`, `Could not verify ${cand.display_name} for ${target}. Refresh to check.`));
@@ -277,6 +283,7 @@ export function LatchInspector({
         res.outcome.kind === "ucpd_protected" ||
         res.outcome.kind === "unsupported_hash_version"
       ) {
+        onExpand();
         setUcpdBlock({
           progId: cand.prog_id,
           displayName: cand.display_name,
@@ -342,6 +349,86 @@ export function LatchInspector({
   const pauseLabel = paused
     ? tr(`结束暂停 · 剩 ${Math.ceil(pausedSeconds / 60)} 分钟`, `Resume now · ${Math.ceil(pausedSeconds / 60)} min left`)
     : tr(`仅暂停 ${target} 的保护 15 分钟`, `Pause protection for ${target} for 15 min`);
+
+  const candidateList = (
+    <>
+        {loading ? (
+          <div aria-busy="true">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="das-skeleton-row">
+                <div className="das-skel" style={{ width: 24, height: 24 }} />
+                <div className="das-skel" style={{ width: "48%", height: 12 }} />
+              </div>
+            ))}
+          </div>
+        ) : candidateError ? (
+          <div className="lt-format-empty" role="alert">
+            {tr("读取可选软件失败，请重新打开此格式。", "Could not load apps. Reopen this format to retry.")}
+          </div>
+        ) : choices.length === 0 ? (
+          <div className="lt-format-empty">
+            {canAddApp && !anchor
+              ? tr("暂无其他应用，可在下方添加便携软件。", "No other apps found. Add a portable app below.")
+              : tr("暂无其他可选应用。", "No other apps available.")}
+          </div>
+        ) : (
+          <div className="das-cand-list">
+            {choices.map((cand) => {
+              const path = cand.executable ?? cand.prog_id;
+              const duplicate = nameCounts.get(cand.display_name) !== 1;
+              return (
+                <button
+                  key={cand.prog_id}
+                  type="button"
+                  className={`das-cand-item ${cand.is_current ? "current" : ""}`}
+                  disabled={busy || cand.is_current}
+                  aria-current={cand.is_current || undefined}
+                  title={`${cand.display_name}\n${path}`}
+                  aria-label={cand.is_current ? tr(`当前使用 ${cand.display_name}`, `Current · ${cand.display_name}`) : tr(`改用 ${cand.display_name} 打开 ${target}`, `Use ${cand.display_name} for ${target}`)}
+                  onClick={() => handleSelectCandidate(cand)}
+                >
+                  <span className="das-app">
+                    <AppIcon size={24} name={cand.display_name} dataUrl={cand.resolved_icon ? icons[cand.resolved_icon] : undefined} />
+                    <span className="das-app-info">
+                      <span className="das-app-name">{cand.display_name}</span>
+                      {duplicate && <span className="das-app-sub">{path}</span>}
+                    </span>
+                    {(cand.is_custom || cand.is_uwp) && (
+                      <span className="lt-app-origin">{cand.is_custom ? tr("便携", "Portable") : tr("商店", "Store")}</span>
+                    )}
+                  </span>
+                  <span className="lt-app-action">
+                    {applyingProgId === cand.prog_id ? (
+                      <Loader2 size={14} className="das-spin" aria-label={tr("正在更换", "Switching")} />
+                    ) : cand.is_current ? (
+                      <><Check size={14} />{tr("当前", "Current")}</>
+                    ) : tr("设为默认", "Set default")}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+    </>
+  );
+  if (anchor && target) {
+    return <InlineChooser anchor={anchor} busy={busy} onClose={onClose}>
+      <div className="lt-choice-caption">
+        <strong>{target}</strong>{syncNote && <span>{syncNote}</span>}
+      </div>
+      {isBroken && current && !currentMissing && <div className="lt-choice-current">
+        <Check size={14} />{tr(`当前使用 ${current.display_name}`, `Currently using ${current.display_name}`)}
+      </div>}
+      {isBroken && diff && <Button variant="ghost" size="sm" icon={<RotateCcw size={14} />}
+        disabled={busy} onClick={() => { onClose(); onRestoreOne(diff); }}>
+        {tr(`改回 ${diff.expected_display_name}`, `Restore ${diff.expected_display_name}`)}
+      </Button>}
+      {candidateList}
+      <Button size="sm" variant="ghost" disabled={busy} onClick={onExpand}>
+        {tr("更多选项与保护设置…", "More options and protection…")}
+      </Button>
+    </InlineChooser>;
+  }
 
   return (
     <Sheet
@@ -482,63 +569,7 @@ export function LatchInspector({
           </p>
         )}
 
-        {loading ? (
-          <div aria-busy="true">
-            {[0, 1, 2].map((i) => (
-              <div key={i} className="das-skeleton-row">
-                <div className="das-skel" style={{ width: 24, height: 24 }} />
-                <div className="das-skel" style={{ width: "48%", height: 12 }} />
-              </div>
-            ))}
-          </div>
-        ) : candidateError ? (
-          <div className="lt-format-empty" role="alert">
-            {tr("读取可选软件失败，请重新打开此格式。", "Could not load apps. Reopen this format to retry.")}
-          </div>
-        ) : choices.length === 0 ? (
-          <div className="lt-format-empty">
-            {canAddApp
-              ? tr("暂无其他应用，可在下方添加便携软件。", "No other apps found. Add a portable app below.")
-              : tr("暂无其他可选应用。", "No other apps available.")}
-          </div>
-        ) : (
-          <div className="das-cand-list">
-            {choices.map((cand) => {
-              const path = cand.executable ?? cand.prog_id;
-              const duplicate = nameCounts.get(cand.display_name) !== 1;
-              return (
-                <button
-                  key={cand.prog_id}
-                  type="button"
-                  className={`das-cand-item ${cand.is_current ? "current" : ""}`}
-                  disabled={busy || cand.is_current}
-                  aria-current={cand.is_current || undefined}
-                  title={`${cand.display_name}\n${path}`}
-                  aria-label={cand.is_current ? tr(`当前使用 ${cand.display_name}`, `Current · ${cand.display_name}`) : tr(`改用 ${cand.display_name} 打开 ${target}`, `Use ${cand.display_name} for ${target}`)}
-                  onClick={() => handleSelectCandidate(cand)}
-                >
-                  <span className="das-app">
-                    <AppIcon size={24} name={cand.display_name} dataUrl={cand.resolved_icon ? icons[cand.resolved_icon] : undefined} />
-                    <span className="das-app-info">
-                      <span className="das-app-name">{cand.display_name}</span>
-                      {duplicate && <span className="das-app-sub">{path}</span>}
-                    </span>
-                    {(cand.is_custom || cand.is_uwp) && (
-                      <span className="lt-app-origin">{cand.is_custom ? tr("便携", "Portable") : tr("商店", "Store")}</span>
-                    )}
-                  </span>
-                  <span className="lt-app-action">
-                    {applyingProgId === cand.prog_id ? (
-                      <Loader2 size={14} className="das-spin" aria-label={tr("正在更换", "Switching")} />
-                    ) : cand.is_current ? (
-                      <><Check size={14} />{tr("当前", "Current")}</>
-                    ) : tr("设为默认", "Set default")}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
+        {candidateList}
       </section>
 
       <section className="lt-format-guard">
@@ -608,4 +639,35 @@ export function LatchInspector({
       </section>
     </Sheet>
   );
+}
+
+function InlineChooser({ anchor, busy, onClose, children }: {
+  anchor: HTMLButtonElement;
+  busy: boolean;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const { tr } = useI18n();
+  const ref = useRef(anchor);
+  const pos = useAnchoredPosition(ref, true, "right", 322);
+  const dialog = useDialog(true, () => { if (!busy) onClose(); }, "modal");
+  useLayoutEffect(() => {
+    if (pos) dialog.current?.focus({ preventScroll: true });
+  }, [pos, dialog]);
+  return createPortal(<>
+    <div className="lt-choice-cover" onClick={() => { if (!busy) onClose(); }} />
+    <div ref={dialog} role="dialog" aria-modal="true" className="lt-choice-menu das-modal open"
+      aria-label={tr("更换默认应用", "Change default app")} style={pos ?? { visibility: "hidden" }}
+      tabIndex={-1} onKeyDown={e => {
+        if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+        const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
+        if (!buttons.length) return;
+        const index = buttons.indexOf(e.target as HTMLButtonElement);
+        e.preventDefault();
+        const start = index === -1 && e.key === "ArrowUp" ? 0 : index;
+        buttons[(start + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length].focus();
+      }}>
+      {children}
+    </div>
+  </>, document.body);
 }

@@ -1,13 +1,14 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  BookmarkPlus,
   Check,
-  FileX2,
-  MousePointerClick,
   ClipboardCheck,
+  FilePlus2,
   FileUp,
+  FileX2,
   History,
   Layers,
+  PanelLeft,
   RefreshCw,
   Search,
   Settings,
@@ -38,10 +39,14 @@ import { ProfilePopover } from "./components/ProfilePopover";
 import { GuardActions } from "./components/GuardActions";
 import { PendingTasks } from "./components/PendingTasks";
 import { GlassOptics } from "./components/GlassOptics";
+import { QuickSearch } from "./components/QuickSearch";
+import { WindowControls } from "./components/WindowControls";
 import { InterceptionStage } from "./components/InterceptionStage";
 import { LatchLedger, type LedgerView } from "./components/LatchLedger";
 import { FormatNavigator, filterAssociations, matchesSearch, type Category, type LatchFilter } from "./components/FormatNavigator";
 import type { AppGroupRef } from "./components/AppActionsSheet";
+
+const appIcon = new URL("./assets/app-icon.svg", import.meta.url).href;
 
 const LatchInspector = lazy(() =>
   import("./components/LatchInspector").then((m) => ({ default: m.LatchInspector }))
@@ -123,9 +128,6 @@ export default function App() {
     }
     return "glass";
   });
-  useEffect(() => {
-    document.documentElement.dataset.glass = glass;
-  }, [glass]);
   const [env, setEnv] = useState<SystemEnv | null>(null);
   const [settings, setSettings] = useState<AppSettings>({
     active_profile_id: null,
@@ -171,12 +173,16 @@ export default function App() {
   const [selectedCat, setSelectedCat] = useState<Category>("all");
   const [ledgerView, setLedgerView] = useState<LedgerView>("category");
   const [latchFilter, setLatchFilter] = useState<LatchFilter>("all");
+  const [showChanges, setShowChanges] = useState(false);
+  const [railHidden, setRailHidden] = useState(false);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [chooserAnchor, setChooserAnchor] = useState<HTMLButtonElement | null>(null);
   const [search, setSearch] = useState("");
   const [inspectorTarget, setInspectorTarget] = useState<string | null>(null);
   const [selectedApp, setSelectedApp] = useState<AppGroupRef | null>(null);
 
   // Recovery states
-  const [applyPreview, setApplyPreview] = useState<{ targets: string[]; label?: string } | null>(null);
+  const [applyPreview, setApplyPreview] = useState<{ targets: string[]; label?: string; keep?: boolean } | null>(null);
   const [missingScope, setMissingScope] = useState<string[] | null>(null);
   const [checkOpen, setCheckOpen] = useState(false);
   const [checkSaving, setCheckSaving] = useState(false);
@@ -194,7 +200,8 @@ export default function App() {
   const [dragPaths, setDragPaths] = useState<string[] | null>(null);
 
   // Secondary tool sheets
-  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchTargets, setBatchTargets] = useState<string[] | null>(null);
+  const batchOpen = batchTargets !== null;
   const [recordsOpen, setRecordsOpen] = useState(false);
   const [showAudit, setShowAudit] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
@@ -225,9 +232,13 @@ export default function App() {
   const [deleteOpen, setDeleteOpen] = useState(false);
 
   const searchRef = useRef<HTMLInputElement>(null);
-  const workspaceRef = useRef<HTMLElement>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (isTauriRuntime()) {
+      getCurrentWindow().setTheme(themeMode === "system" ? null : themeMode)
+        .catch((err) => console.error("无法同步 Windows 标题栏主题", err));
+    }
     try {
       localStorage.setItem(THEME_STORAGE_KEY, themeMode);
     } catch {
@@ -349,7 +360,8 @@ export default function App() {
             setImportPreviewProfile(null);
             importSeqRef.current += 1;
             healthFixSeqRef.current += 1;
-            setBatchOpen(false);
+            setBatchTargets(null);
+            setShowChanges(false);
             setSelectedApp(null);
             setProfileOpen(false);
             setRenameOpen(false);
@@ -442,12 +454,16 @@ export default function App() {
         else setRecordsOpen(true);
       } else if ((modifier && key === "k") || (key === "/" && !editing && !modifier)) {
         e.preventDefault();
-        searchRef.current?.select();
+        if (modifier || railHidden) setQuickOpen(true);
+        else {
+          setShowChanges(false);
+          searchRef.current?.select();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [refreshManually, recent, setReview]);
+  }, [refreshManually, recent, setReview, railHidden]);
 
   useEffect(() => {
     api.getSystemEnv().then(setEnv).catch((err) => toast.error(tr(`无法读取系统信息，${err}`, `Could not read system information. ${err}`)));
@@ -741,6 +757,8 @@ export default function App() {
         return;
       }
       const ext = base.slice(dotIdx).toLowerCase();
+      setQuickOpen(false);
+      setChooserAnchor(null);
       if (ext === ".exe") {
         setPortablePrefillExt(null);
         setPortablePrefillExe(first);
@@ -854,15 +872,33 @@ export default function App() {
     });
   }, [abnormalItems, assocByTarget, hasScope, activeDiff, latchFilter, selectedCat, search]);
   const singleResult = Boolean(search.trim() && filtered.length === 1 && !missingOnly);
-  const directDifference = singleResult && scopedAbnormal.length === 1 && scopedAbnormal[0].target === filtered[0].target;
-  const previewItems = useMemo(() => scopedAbnormal.filter((item) =>
-    applyPreview?.targets.includes(item.target)), [scopedAbnormal, applyPreview]);
+  const reviewing = Boolean(showChanges && activeDiff && activeProfile);
+  const previewItems = useMemo(() => abnormalItems.filter((item) =>
+    applyPreview?.targets.includes(item.target) && (!applyPreview.keep ||
+      (item.status === "drifted" && item.actual_prog_id && !item.actual_executable_missing))),
+    [abnormalItems, applyPreview]);
+
+  // Only a new difference should open the review. Rechecks, including refocus,
+  // must not take the user away from a category or an open editor.
+  const lastDifferences = useRef(new Set<string>());
+  useEffect(() => {
+    if (profileStatus !== "ready") return;
+    const next = new Set(abnormalItems.map(i => JSON.stringify([
+      activeProfile?.id, i.target, i.actual_prog_id, i.expected_prog_id, i.status,
+    ])));
+    const added = [...next].some(key => !lastDifferences.current.has(key));
+    lastDifferences.current = next;
+    if (!added || hasScope || ledgerView !== "category" || document.activeElement === searchRef.current ||
+      document.querySelector('[role="dialog"], [role="menu"], .das-popover, .lt-sections :focus')) return;
+    setShowChanges(true);
+  }, [abnormalItems, activeProfile?.id, profileStatus, hasScope, ledgerView]);
   const missingItems = useMemo(
     () => abnormalItems.filter((item) => item.status === "target_missing" &&
       (!missingScope || missingScope.includes(item.target))),
     [abnormalItems, missingScope]
   );
   const clearScope = () => {
+    setShowChanges(false);
     setSearch("");
     setSelectedCat("all");
     setLatchFilter("all");
@@ -875,15 +911,28 @@ export default function App() {
 
   useEffect(() => {
     workspaceRef.current?.scrollTo(0, 0);
-  }, [selectedCat, latchFilter, search, includeAllUser, ledgerView]);
+  }, [selectedCat, latchFilter, search, includeAllUser, ledgerView, reviewing]);
 
   // Recovery handlers
   const handleConfirmRestoreSelected = async (targets: string[]) => {
     if (!activeProfile || !activeDiff || restoringAll || restoringOne || targets.length === 0) return;
     setRestoringAll(true);
     try {
-      const expected = Object.fromEntries(targets.map((t) => [t, activeProfile.rules[t].prog_id]));
-      const rep = await api.applyProfileById(activeProfile.id, true, targets, expected);
+      const items = targets.map(t => diffMap.get(t)!);
+      const observed = items.every(i => i.actual_prog_id)
+        ? Object.fromEntries(items.map(i => [i.target, i.actual_prog_id!])) : undefined;
+      if (applyPreview?.keep) {
+        if (!observed) throw new Error(tr("当前应用已变化，请重新核对", "Defaults changed. Review again."));
+        const previous = Object.fromEntries(targets.map(t => [t, activeProfile.rules[t]]));
+        const updated = await api.keepDetectedDefaults(activeProfile.id, previous, observed);
+        noteRules(activeProfile, updated, targets, tr(`已更新「${updated.name}」中的 ${targets.length} 条规则`,
+          `Updated ${targets.length} rules in “${updated.name}”`));
+        setApplyPreview(null);
+        await syncFromSystem();
+        return;
+      }
+      const expected = Object.fromEntries(items.map(i => [i.target, i.expected_prog_id]));
+      const rep = await api.applyProfileById(activeProfile.id, true, targets, expected, observed);
       history.notePending(rep.items, activeProfile.id);
       setApplyPreview(null);
       const issues = applyIssueSummary(rep, tr);
@@ -897,7 +946,10 @@ export default function App() {
       }
       syncFromSystem();
     } catch (err) {
-      toast.error(tr(`未能按配置更改默认应用，${err}`, `Could not apply the profile. ${err}`));
+      toast.error(applyPreview?.keep
+        ? tr(`无法更新配置，${err}`, `Could not update the profile. ${err}`)
+        : tr(`未能按配置更改默认应用，${err}`, `Could not apply the profile. ${err}`));
+      void syncFromSystem();
     } finally {
       setRestoringAll(false);
     }
@@ -909,7 +961,7 @@ export default function App() {
     try {
       const rep = await api.applyProfileById(activeProfile.id, true, [item.target], {
         [item.target]: item.expected_prog_id,
-      });
+      }, item.actual_prog_id ? { [item.target]: item.actual_prog_id } : undefined);
       history.notePending(rep.items, activeProfile.id);
       if (rep.failed_count || rep.missing_target_count) {
         toast.warning(`${item.target} · ${applyIssueSummary(rep, tr)}`);
@@ -1285,19 +1337,11 @@ export default function App() {
   };
 
   const abnormalCount = abnormalItems.length;
-  const hasMissingRule = abnormalItems.some((item) => item.status === "target_missing");
   const latchedRuleCount = activeProfile ? Object.keys(activeProfile.rules).length : 0;
   const pausedCount = Object.keys(activeDiff?.paused_targets ?? {}).length;
   const snoozeMins = Math.ceil(snoozeSecs / 60);
 
-  const statusTone: "ok" | "alert" | "idle" =
-    abnormalCount > 0
-      ? "alert"
-      : snoozeSecs > 0
-      ? "idle"
-      : settings.watchdog_enabled && activeProfile && activeDiff
-      ? "ok"
-      : "idle";
+  const statusTone = snoozeSecs === 0 && settings.watchdog_enabled && activeProfile && activeDiff ? "ok" : "idle";
 
   const inspectorSummary = useMemo(
     () => associations.find((a) => a.target === inspectorTarget) ?? null,
@@ -1317,6 +1361,10 @@ export default function App() {
   const settingsEver = useEverOpened(settingsOpen);
   const healthEver = useEverOpened(healthOpen);
 
+  useEffect(() => {
+    if (showChanges && hasScope && !scopedAbnormal.length) setShowChanges(false);
+  }, [showChanges, hasScope, scopedAbnormal.length]);
+
   const hasVisibleUpdate = Boolean(
     availableUpdate?.has_update &&
     availableUpdate.latest_version !== settings.skipped_update_version
@@ -1324,143 +1372,41 @@ export default function App() {
 
   return (
     <ChangeProvider value={history}>
-    <div className="lt-shell">
-      <GlassOptics />
-      <header className="lt-topbar">
+    <div className={`lt-shell${railHidden ? " lt-rail-hidden" : ""}`}>
+      <GlassOptics mode={glass} />
+      <header className="lt-topbar" data-tauri-drag-region="deep">
         <div className="lt-topbar-inner">
-          <div className="lt-topbar-left">
-            <ProfilePopover
-              loading={profileStatus === "loading"}
-              profiles={profiles}
-              activeProfile={activeProfile}
-              statusTone={statusTone}
-              onSelectProfile={handleSelectProfile}
-              onOpenCapture={openCaptureModal}
-              onBackup={backupDefaults}
-              onOpenPreset={() => setPresetOpen(true)}
-              onOpenPortable={() => setPortableOpen(true)}
-              onOpenHealth={() => setHealthOpen(true)}
-              onImportJson={handleImportJson}
-              onManage={() => setProfileOpen(true)}
-            />
-
-            {!starting && <span className="lt-topbar-sep" aria-hidden="true" />}
-
-            {starting ? null : showingPreview ? (
-              <span className="lt-guard-summary" role="status">{tr("上次结果 · 核对中", "Checking saved view…")}</span>
-            ) : profileStatus === "failed" ? (
-              <button type="button" className="lt-guard-summary clickable" onClick={syncFromSystem}>
-                {tr("核对失败，重试", "Check failed. Retry")}
-              </button>
-            ) : profileStatus === "loading" || (activeProfile && !activeDiff) ? (
-              <span className="lt-guard-summary">{tr("正在核对…", "Checking…")}</span>
-            ) : !activeProfile ? (
-              <span className="lt-guard-summary">{tr("未启用配置", "No active profile")}</span>
-            ) : !settings.watchdog_enabled ? (
-              <button
-                type="button"
-                className="lt-guard-summary clickable"
-                onClick={() => handleUpdateSettings({ ...settings, watchdog_enabled: true }).catch((err) =>
-                  toast.error(tr(`无法开启后台保护，${err}`, `Could not turn on protection. ${err}`))
-                )}
-                title={tr("点击开启后台保护", "Click to turn on background protection")}
-              >
-                {tr("后台保护已关闭", "Protection off")}
-              </button>
-            ) : snoozeSecs > 0 ? (
-              <button
-                type="button"
-                className="lt-guard-summary clickable"
-                onClick={() => handleSnoozeChange(0)}
-                title={tr("结束临时暂停", "End pause")}
-              >
-                {tr(`已暂停 · 剩 ${snoozeMins} 分钟`, `Paused · ${snoozeMins}m left`)}
-              </button>
-            ) : (
-              <span className="lt-guard-summary">
-                {pausedCount > 0
-                  ? tr(`${pausedCount} 项暂停保护`, `${pausedCount} paused`)
-                  : tr("保护中", "Guarding")}
-                {!pausedCount && abnormalCount === 0 && tr(` · ${latchedRuleCount} 项一致`, ` · ${latchedRuleCount} matched`)}
-              </span>
-            )}
-
-            {abnormalCount > 0 && (
-              <button
-                type="button"
-                className="lt-guard-summary clickable alert"
-                onClick={() => {
-                  clearScope();
-                  workspaceRef.current?.scrollTo({ top: 0, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-                }}
-                title={hasScope ? tr("清除筛选，查看全部差异", "Clear filters to see all differences")
-                  : tr("查看与配置不同的默认应用", "Show defaults that differ from the profile")}
-              >
-                <span className="das-tabular">{abnormalCount}</span>{" "}
-                {hasMissingRule ? tr("项待处理", "to review") : tr("项不一致", abnormalCount === 1 ? "differs" : "differ")}
-              </button>
-            )}
+          <div className="lt-brand">
+            <img className="lt-app-mark" src={appIcon} alt="" draggable={false} />
+            Latch
           </div>
-
+          <div className="lt-pane-heading">
+            <Button size="sm" variant="ghost" icon={<PanelLeft size={17} />}
+              aria-label={railHidden ? tr("显示侧栏", "Show sidebar") : tr("隐藏侧栏", "Hide sidebar")}
+              title={railHidden ? tr("显示侧栏", "Show sidebar") : tr("隐藏侧栏", "Hide sidebar")}
+              onClick={() => setRailHidden(v => !v)} />
+            <h1>
+              {reviewing ? tr("打开方式变化", "Changes") : missingOnly ? tr("失效关联", "Missing apps")
+                : search.trim() ? tr("搜索结果", "Search results")
+                : selectedCat !== "all" ? categoryLabel(selectedCat)
+                : activeDiff && latchFilter === "latched" ? tr("已加入配置", "In profile")
+                : activeDiff && latchFilter === "free" ? tr("未加入配置", "Not in profile")
+                : tr("全部格式", "All formats")}
+              {hasScope && !reviewing && !listUnavailable && <span className="lt-result-count">{filtered.length}</span>}
+            </h1>
+            {reviewing && (railHidden || hasScope) && <Button size="sm" variant="ghost" onClick={() => setShowChanges(false)}>
+              {tr("返回列表", "Back to list")}
+            </Button>}
+          </div>
           <div className="lt-topbar-right">
-            <div className="das-search">
-              <span className="das-search-icon">
-                <Search size={13} />
-              </span>
-              <input
-                ref={searchRef}
-                type="text"
-                className="das-search-input"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                spellCheck={false}
-                placeholder={tr("搜索格式或应用", "Format or app")}
-                aria-label={tr("搜索格式或应用", "Search formats or apps")}
-                aria-keyshortcuts="Control+k /"
-                title={tr("Ctrl+K 搜索，↓ 选择格式，回车查看", "Ctrl+K to search, ↓ to select, Enter to open")}
-                onKeyDown={(e) => {
-                  if (showingPreview || e.nativeEvent.isComposing || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
-                  if (e.key === "Escape") setSearch("");
-                  if (e.key !== "ArrowDown" && e.key !== "Enter") return;
-                  e.preventDefault();
-                  const list = workspaceRef.current!;
-                  const keys = list.querySelectorAll<HTMLButtonElement>(".lt-sections .lt-key");
-                  const first = keys[0] ?? list.querySelector<HTMLButtonElement>(".lt-stage-ext, .lt-custom-entry button, .lt-outside");
-                  const q = search.trim().toLowerCase().replace(/:$/, "");
-                  const exact = q && Array.from(keys).find(({ dataset }) =>
-                    dataset.ledgerId === q || dataset.ledgerId === "." + q);
-                  const target = exact || first;
-                  target?.focus();
-                  if (e.key === "Enter" && !e.repeat && q && (exact || keys.length <= 1)) target?.click();
-                }}
-              />
-              {search ? (
-                <button
-                  type="button"
-                  className="das-search-clear"
-                  onClick={() => { setSearch(""); searchRef.current?.focus(); }}
-                  aria-label={tr("清空搜索", "Clear search")}
-                >
-                  <X size={12} />
-                </button>
-              ) : (
-                <span className="das-kbd">/</span>
-              )}
-            </div>
-
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<Layers size={13} />}
-              disabled={listUnavailable || (hasScope && !filtered.length)}
-              title={hasScope ? tr(`只修改当前筛选的 ${filtered.length} 种格式`, `Change ${filtered.length} filtered formats only`) : undefined}
-              onClick={() => setBatchOpen(true)}
-            >
-              {tr("批量修改", "Batch")}
+            {railHidden && !reviewing && abnormalCount > 0 && <Button size="sm" variant="ghost"
+              onClick={() => { clearScope(); setShowChanges(true); }}>
+              {tr(`变化 (${abnormalCount})`, `Changes (${abnormalCount})`)}
+            </Button>}
+            <Button size="sm" variant="ghost" className="lt-quick-trigger" icon={<Search size={14} />}
+              aria-keyshortcuts="Control+k" title={tr("快速查找 · Ctrl+K", "Quick search · Ctrl+K")} onClick={() => setQuickOpen(true)}>
+              {tr("快速查找", "Quick search")}<kbd>Ctrl K</kbd>
             </Button>
-
-            <span className="lt-topbar-sep" aria-hidden="true" />
-
             <div className="lt-topbar-group">
               <Button
                 size="sm"
@@ -1515,44 +1461,150 @@ export default function App() {
           </div>
         </div>
       </header>
+      <WindowControls />
 
       <div className="lt-workspace">
-        <FormatNavigator
-          counts={listUnavailable ? null : counts}
-          selectedCat={selectedCat}
-          onSelectCat={setSelectedCat}
-          hasMissing={hasMissing}
-          hasOther={associations.some((a) => a.category === "other")}
-          latchFilter={activeDiff ? latchFilter : null}
-          onLatchFilterChange={setLatchFilter}
-          includeAllUser={includeAllUser}
-          onToggleIncludeAllUser={(next) => {
-            setIncludeAllUser(next);
-            if (!next && selectedCat === "other") setSelectedCat("all");
-          }}
-        />
-        <main className="lt-canvas" ref={workspaceRef} {...(showingPreview ? { inert: "" } : {})}>
-          <div className="lt-results-head">
-            <h1>
-              {missingOnly ? tr("失效关联", "Missing apps")
-                : search.trim() ? tr("搜索结果", "Search results")
-                : selectedCat !== "all" ? categoryLabel(selectedCat)
-                : activeDiff && latchFilter === "latched" ? tr("已加入配置", "In profile")
-                : activeDiff && latchFilter === "free" ? tr("未加入配置", "Not in profile")
-                : tr("全部格式", "All formats")}
-              {!listUnavailable && <span className="lt-result-count">{filtered.length}</span>}
-            </h1>
-            {hasScope && (
-              <Button size="sm" variant="ghost" icon={<X size={12} />} onClick={clearScope}>
-                {tr("清除筛选", "Clear filters")}
-              </Button>
-            )}
-            <span className="lt-refresh-status" role="status">
-              {refreshState === "pending" && !loadingList ? tr("正在刷新…", "Refreshing…")
-                : refreshed ? tr("已刷新", "Refreshed") : ""}
+        <aside className="lt-nav">
+          <div className="das-search" data-tauri-drag-region="false">
+            <span className="das-search-icon">
+              <Search size={15} />
             </span>
-            {!missingOnly && <div className="lt-results-actions">
-              {!singleResult && <SegmentedControl<LedgerView>
+            <input
+              ref={searchRef}
+              type="text"
+              className="das-search-input"
+              value={search}
+              onChange={(e) => { setShowChanges(false); setSearch(e.target.value); }}
+              spellCheck={false}
+              placeholder={tr("筛选格式或应用", "Format or app")}
+              aria-label={tr("搜索格式或应用", "Search formats or apps")}
+              aria-keyshortcuts="/"
+              title={tr("/ 搜索，↓ 选择格式，回车查看", "/ to search, ↓ to select, Enter to open")}
+              onKeyDown={(e) => {
+                if (showingPreview || e.nativeEvent.isComposing || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
+                if (e.key === "Escape") setSearch("");
+                if (reviewing) return;
+                if (e.key !== "ArrowDown" && e.key !== "Enter") return;
+                e.preventDefault();
+                const list = workspaceRef.current!;
+                const keys = list.querySelectorAll<HTMLButtonElement>(".lt-sections .lt-key");
+                const first = keys[0] ?? list.querySelector<HTMLButtonElement>(".lt-stage-ext, .lt-custom-entry button, .lt-outside");
+                const q = search.trim().toLowerCase().replace(/:$/, "");
+                const exact = q && Array.from(keys).find(({ dataset }) =>
+                  dataset.ledgerId === q || dataset.ledgerId === "." + q);
+                const target = exact || first;
+                target?.focus();
+                if (e.key === "Enter" && !e.repeat && q && (exact || keys.length <= 1)) target?.click();
+              }}
+            />
+            {search ? (
+              <button
+                type="button"
+                className="das-search-clear"
+                onClick={() => { setSearch(""); searchRef.current?.focus(); }}
+                aria-label={tr("清空搜索", "Clear search")}
+              >
+                <X size={12} />
+              </button>
+            ) : (
+              <span className="das-kbd">/</span>
+            )}
+          </div>
+          <FormatNavigator
+            reviewing={reviewing}
+            changes={abnormalCount}
+            onReview={() => { clearScope(); setShowChanges(true); }}
+            counts={listUnavailable ? null : counts}
+            selectedCat={selectedCat}
+            onSelectCat={cat => {
+              if (reviewing) clearScope();
+              if (cat === "all") setLatchFilter("all");
+              setSelectedCat(cat);
+            }}
+            hasMissing={hasMissing}
+            hasOther={associations.some((a) => a.category === "other")}
+            latchFilter={activeDiff ? latchFilter : null}
+            onLatchFilterChange={filter => { setShowChanges(false); setLatchFilter(filter); }}
+            includeAllUser={includeAllUser}
+            onToggleIncludeAllUser={(next) => {
+              setIncludeAllUser(next);
+              if (!next && selectedCat === "other") setSelectedCat("all");
+            }}
+          />
+          <div className="lt-nav-profile">
+            {(() => {
+              const shieldOff = Boolean(
+                activeProfile && (!settings.watchdog_enabled || snoozeSecs > 0 || profileStatus === "failed")
+              );
+              const statusText = starting
+                ? null
+                : showingPreview
+                ? tr("上次结果 · 核对中", "Checking saved view…")
+                : profileStatus === "failed"
+                ? tr("核对失败 · 点击重试", "Check failed · Retry")
+                : profileStatus === "loading" || (activeProfile && !activeDiff)
+                ? tr("正在核对…", "Checking…")
+                : !activeProfile
+                ? tr("未启用配置", "No active profile")
+                : !settings.watchdog_enabled
+                ? tr(`提醒已暂停 · ${latchedRuleCount} 项`, `Protection off · ${latchedRuleCount}`)
+                : snoozeSecs > 0
+                ? tr(`已暂停 · 剩 ${snoozeMins} 分钟`, `Paused · ${snoozeMins}m left`)
+                : pausedCount > 0
+                ? tr(`${pausedCount} 项暂停 · ${latchedRuleCount} 项`, `${pausedCount} paused · ${latchedRuleCount}`)
+                : tr(`保护中 · ${latchedRuleCount} 项`, `Guarding · ${latchedRuleCount}`);
+              const quickAction = profileStatus === "failed"
+                ? { label: tr("重新核对系统配置", "Retry system check"), onClick: syncFromSystem }
+                : activeProfile && !settings.watchdog_enabled
+                ? {
+                    label: tr("开启后台保护", "Enable protection"),
+                    onClick: () => {
+                      void handleUpdateSettings({ ...settings, watchdog_enabled: true }).catch((err) =>
+                        toast.error(tr(`无法开启后台保护，${err}`, `Could not turn on protection. ${err}`))
+                      );
+                    },
+                  }
+                : activeProfile && snoozeSecs > 0
+                ? { label: tr("恢复后台保护", "Resume protection"), onClick: () => { void handleSnoozeChange(0); } }
+                : null;
+              return (
+                <>
+                  {quickAction && (
+                    <button
+                      type="button"
+                      className="lt-guard-summary clickable lt-guard-pill"
+                      onClick={quickAction.onClick}
+                      title={quickAction.label}
+                    >
+                      <span className={`lt-status-dot ${statusTone}`} aria-hidden="true" />
+                      {quickAction.label}
+                    </button>
+                  )}
+                  <ProfilePopover
+                    loading={profileStatus === "loading"}
+                    profiles={profiles}
+                    activeProfile={activeProfile}
+                    statusText={statusText}
+                    shieldOff={shieldOff}
+                    quickAction={quickAction}
+                    onSelectProfile={handleSelectProfile}
+                    onOpenCapture={openCaptureModal}
+                    onBackup={backupDefaults}
+                    onOpenPreset={() => setPresetOpen(true)}
+                    onOpenPortable={() => setPortableOpen(true)}
+                    onOpenHealth={() => setHealthOpen(true)}
+                    onImportJson={handleImportJson}
+                    onManage={() => setProfileOpen(true)}
+                  />
+                </>
+              );
+            })()}
+          </div>
+        </aside>
+        <main className={`lt-canvas${reviewing ? " is-review" : ""}`} {...(showingPreview ? { inert: "" } : {})}>
+          {!reviewing && <div className="lt-results-head">
+            <div className="lt-results-actions">
+              {!missingOnly && !singleResult && <SegmentedControl<LedgerView>
                 value={ledgerView}
                 onChange={setLedgerView}
                 ariaLabel={tr("分组方式", "Group formats")}
@@ -1561,15 +1613,41 @@ export default function App() {
                   { value: "app", label: tr("按应用", "By app") },
                 ]}
               />}
-              <Button size="sm" icon={<BookmarkPlus size={14} />} onClick={openCaptureModal}
-                disabled={!saveTargets.length || profileStatus !== "ready"}>
-                {hasScope && saveTargets.length
-                  ? tr(`保存打开方式 (${saveTargets.length})`, `Save defaults (${saveTargets.length})`)
-                  : tr("保存打开方式…", "Save defaults…")}
-              </Button>
-            </div>}
-          </div>
+              {hasScope && (
+                <Button size="sm" variant="ghost" className="lt-clear-scope" icon={<X size={12} />} onClick={clearScope}>
+                  {tr("清除筛选", "Clear filters")}
+                </Button>
+              )}
+              <span className="lt-refresh-status" role="status">
+                {refreshState === "pending" && !loadingList ? tr("正在刷新…", "Refreshing…")
+                  : refreshed ? tr("已刷新", "Refreshed") : ""}
+              </span>
+              {hasScope && scopedAbnormal.length > 1 && <Button variant="ghost" size="sm"
+                onClick={() => setShowChanges(true)}>
+                {tr(`核对变化 (${scopedAbnormal.length})`, `Changes (${scopedAbnormal.length})`)}
+              </Button>}
+              <div className="lt-list-commands">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon={<Layers size={15} />}
+                  disabled={listUnavailable || (hasScope && !filtered.length)}
+                  title={hasScope ? tr(`只修改当前筛选的 ${filtered.length} 种格式`, `Change ${filtered.length} filtered formats only`) : undefined}
+                  onClick={() => setBatchTargets(hasScope ? filtered.map(a => a.target) : [])}
+                >
+                  {tr("批量修改", "Batch")}
+                </Button>
+                {!missingOnly && <Button size="sm" variant="ghost" icon={<FilePlus2 size={15} />} onClick={openCaptureModal}
+                  disabled={!saveTargets.length || profileStatus !== "ready"}>
+                  {hasScope && saveTargets.length
+                    ? tr(`保存打开方式 (${saveTargets.length})`, `Save defaults (${saveTargets.length})`)
+                    : tr("保存打开方式…", "Save defaults…")}
+                </Button>}
+              </div>
+            </div>
+          </div>}
 
+          <div className={`lt-stream${reviewing ? " comparebody" : ""}`} ref={workspaceRef}>
           {scanError && (
             <div className="lt-read-error" role="alert">
               <details>
@@ -1585,34 +1663,23 @@ export default function App() {
           )}
 
           {showGuide && (
-            <section className="lt-guide" aria-label={tr("快速更换默认应用", "Quickly change a default")}>
-              <MousePointerClick size={20} aria-hidden />
-              <div>
-                <strong>{tr("更换默认应用", "Change a default app")}</strong>
-                <span>{tr("选一种格式，或直接拖入文件", "Pick a format or drop a file here")}</span>
-              </div>
-              <div className="lt-quick-formats">
-                {[".docx", ".pdf", ".mp4", ".jpg", ".zip"].filter((t) => assocByTarget.has(t)).map((t) => {
-                  const name = assocByTarget.get(t)?.display_name;
-                  return <button type="button" key={t} className="lt-key"
-                    title={name ? tr(`${t} · 当前使用 ${name}`, `${t} · Currently using ${name}`) : t}
-                    onClick={() => setInspectorTarget(t)}>{t}</button>;
-                })}
-              </div>
-              <Button size="sm" variant="soft" onClick={() => searchRef.current?.focus()} icon={<Search size={13} />}>
-                {tr("查找其他格式", "Find a format")}
+            <section className="lt-guide">
+              <span>{tr("保存常用的打开方式，以后可以一键改回。", "Save your defaults so you can restore them later.")}</span>
+              <Button size="sm" variant="ghost" onClick={() => setPresetOpen(true)}>
+                {tr("使用推荐配置…", "Use a preset…")}
               </Button>
             </section>
           )}
 
-          {!hasScope && missingCount > 0 && (
+          {!reviewing && !hasScope && missingCount > 0 && (
             <button className="lt-missing-summary" type="button" onClick={() => setSelectedCat("missing")}>
               <FileX2 size={16} aria-hidden />
-              <span>{tr(`${missingCount} 种格式的默认应用已找不到`, `Default apps missing for ${missingCount} formats`)}</span>
+              <span>{tr(`${missingCount} 种格式找不到对应的应用`,
+                missingCount === 1 ? "One format has a missing app" : `${missingCount} formats have missing apps`)}</span>
               <strong>{tr("查看并更换", "Review apps")}</strong>
             </button>
           )}
-          {searchOutsideScope > 0 && <button className="lt-outside" type="button" onClick={() => {
+          {!reviewing && searchOutsideScope > 0 && <button className="lt-outside" type="button" onClick={() => {
             setSelectedCat("all"); setLatchFilter("all"); searchRef.current?.focus();
           }}>
             {tr(`筛选外还有 ${searchOutsideScope} 项匹配，查看全部结果`, `${searchOutsideScope} more matches outside this filter. Show all results`)}
@@ -1623,15 +1690,14 @@ export default function App() {
             onAdjust={setInspectorTarget} onRefresh={syncFromSystem} />}
           <PendingTasks activeProfile={activeProfile} diff={activeDiff} associations={associations} stateVersion={stateVersion}
             ready={profileStatus === "ready" && !loadingAssoc && !scanError} onSelectTarget={setInspectorTarget} />
-          {scopedAbnormal.length > 0 && <InterceptionStage
-            key={JSON.stringify([activeProfile?.id, selectedCat, latchFilter, search.trim().toLowerCase(), directDifference])}
+          {reviewing && activeProfile && (!hasScope || scopedAbnormal.length > 0) && <InterceptionStage
+            key={JSON.stringify([activeProfile?.id, selectedCat, latchFilter, search.trim().toLowerCase()])}
             activeProfile={activeProfile}
             associations={associations}
             icons={icons}
             abnormalItems={abnormalItems}
             scopedItems={scopedAbnormal}
             filtered={hasScope}
-            direct={directDifference}
             pausedTargets={activeDiff?.paused_targets}
             restoringAll={restoringAll}
             restoringTarget={restoringOne}
@@ -1640,11 +1706,17 @@ export default function App() {
             onSelectTarget={(t) => setInspectorTarget(t)}
             onRestoreAll={(targets, label) => setApplyPreview({ targets, label })}
             onRestoreOne={handleRestoreOne}
-            onAcceptActual={handleAcceptActual}
+            onKeep={targets => setApplyPreview({ targets, keep: true })}
+            onBrowse={clearScope}
             onOpenMissingWizard={(targets) => { setMissingScope(targets); setMissingWizardOpen(true); }}
           />}
 
-          {!directDifference && (!scanError || associations.length > 0) && <LatchLedger
+          {!reviewing && (!scanError || associations.length > 0) && <LatchLedger
+            onChoose={(row, anchor) => { setChooserAnchor(anchor); setInspectorTarget(row.target); }}
+            onBatch={setBatchTargets}
+            busy={restoringAll || Boolean(restoringOne)}
+            onRestore={handleRestoreOne}
+            expandedTarget={chooserAnchor ? inspectorTarget : null}
             requestIcons={includeAllUser ? requestIcons : undefined}
             filtered={showingPreview ? previewRows : filtered}
             view={missingOnly ? "app" : ledgerView}
@@ -1661,8 +1733,13 @@ export default function App() {
             onSelectTarget={(t) => setInspectorTarget(t)}
             onSelectApp={(app) => setSelectedApp(hasScope ? { ...app, scope: filtered.map((a) => a.target) } : app)}
           />}
+          </div>
         </main>
       </div>
+
+      {quickOpen && <QuickSearch rows={associations} diffMap={diffMap} icons={icons} initial={search}
+        busy={restoringAll || Boolean(restoringOne)} onClose={() => setQuickOpen(false)}
+        onSelect={setInspectorTarget} onRestore={handleRestoreOne} />}
 
       {/* Drag & Drop File Overlay */}
       {dragPaths && (
@@ -1685,6 +1762,8 @@ export default function App() {
       {inspectorEver && (
         <Suspense fallback={null}>
           <LatchInspector
+            anchor={chooserAnchor}
+            onExpand={() => setChooserAnchor(null)}
             target={inspectorTarget}
             summary={inspectorSummary}
             background={!settings.watchdog_enabled ? "off" : snoozeSecs > 0 ? "paused" : "active"}
@@ -1696,7 +1775,7 @@ export default function App() {
             restoring={restoringOne !== null && restoringOne === inspectorTarget}
             onRestoreOne={handleRestoreOne}
             onAcceptActual={handleAcceptActual}
-            onClose={() => setInspectorTarget(null)}
+            onClose={() => { setInspectorTarget(null); setChooserAnchor(null); }}
             onChanged={syncFromSystem}
             onOpenPortableRegister={(ext) => {
               setPortablePrefillExe(null);
@@ -1777,6 +1856,7 @@ export default function App() {
             key={activeProfile.id}
             open={applyPreview !== null}
             scopeLabel={applyPreview?.label}
+            saveCurrent={applyPreview?.keep}
             profileName={activeProfile.name}
             items={previewItems}
             applying={restoringAll}
@@ -1824,12 +1904,12 @@ export default function App() {
         <Suspense fallback={null}>
           <CategoryBatchSheet
             open={batchOpen}
-            scopedTargets={hasScope ? filtered.map((a) => a.target) : undefined}
+            scopedTargets={batchTargets?.length ? batchTargets : undefined}
             initialCategory={selectedCat === "all" || selectedCat === "missing" ? "documents" : selectedCat}
             associations={associations}
             activeProfile={activeProfile}
             stateVersion={stateVersion}
-            onClose={() => setBatchOpen(false)}
+            onClose={() => setBatchTargets(null)}
             onApplied={syncFromSystem}
           />
         </Suspense>

@@ -2,29 +2,37 @@ import { useLayoutEffect, useMemo, useRef, type KeyboardEvent } from "react";
 import { ChevronRight, FileX2, Pause, Plus } from "lucide-react";
 import { useI18n } from "../i18n";
 import type {
-  AssocCategory,
   AssocProfile,
   AssocSummary,
   DiffItem,
 } from "../types";
 import { AppIcon } from "./AppIcon";
 import type { AppGroupRef } from "./AppActionsSheet";
+import { FormatRows, type FormatActions } from "./FormatRows";
 import { Button } from "./ui";
 
 export type LedgerView = "category" | "app";
 
 // Both columns and wrapped lines can change when the window is resized.
 function verticalNeighbor(list: HTMLElement, current: HTMLButtonElement, step: number) {
+  const row = current.closest(".lt-format-row");
+  if (row) {
+    const rows = [...list.querySelectorAll(".lt-format-row")];
+    const next = rows[rows.indexOf(row) + step];
+    return next?.querySelector<HTMLButtonElement>(current.classList.contains("lt-app-pull") ? ".lt-app-pull" : ".lt-key");
+  }
   const cells = Array.from(list.querySelectorAll<HTMLElement>(".lt-app-cell"));
   const cell = current.closest<HTMLElement>(".lt-app-cell")!;
   const from = current.getBoundingClientRect();
   const x = from.left + from.width / 2;
+  // A format in a full-width row can sit over the gap in the next row.
+  const halfGap = parseFloat(getComputedStyle(cell.parentElement!).columnGap) / 2;
   const onApp = current.classList.contains("lt-app-trigger");
   for (let i = cells.indexOf(cell); cells[i]; i += step) {
     const next = cells[i];
     if (next !== cell) {
       const rect = next.getBoundingClientRect();
-      if (x < rect.left - 1 || x > rect.right + 1) continue;
+      if (x < rect.left - halfGap || x > rect.right + halfGap) continue;
       if (onApp) return next.querySelector("button");
     } else if (onApp) continue;
 
@@ -54,7 +62,7 @@ function navigateLedger(event: KeyboardEvent<HTMLDivElement>) {
   if (key === "ArrowUp" || key === "ArrowDown") {
     next = verticalNeighbor(list, target, key === "ArrowUp" ? -1 : 1);
   } else if (key === "ArrowLeft" || key === "ArrowRight") {
-    const buttons = Array.from(list.querySelectorAll("button"));
+    const buttons = Array.from(list.querySelectorAll<HTMLButtonElement>("button:enabled"));
     next = buttons[buttons.indexOf(target) + (key === "ArrowLeft" ? -1 : 1)];
   } else if (key === "Home" || key === "End") {
     const formats = list.querySelectorAll<HTMLButtonElement>(".lt-key");
@@ -64,7 +72,7 @@ function navigateLedger(event: KeyboardEvent<HTMLDivElement>) {
   next?.focus();
 }
 
-function parseCustomTargetQuery(raw: string, allowBareExtension: boolean): string | null {
+export function parseCustomTargetQuery(raw: string, allowBareExtension: boolean): string | null {
   const q = raw.trim().toLowerCase();
   if (!q) return null;
   // Explicit extension e.g. ".toml", ".dwg", ".c++"
@@ -76,7 +84,7 @@ function parseCustomTargetQuery(raw: string, allowBareExtension: boolean): strin
   return null;
 }
 
-interface LatchLedgerProps {
+interface LatchLedgerProps extends FormatActions {
   associations: AssocSummary[];
   filtered: AssocSummary[];
   pausedTargets?: Record<string, number>;
@@ -110,8 +118,9 @@ export function LatchLedger({
   selectedTarget,
   onSelectTarget,
   onSelectApp,
+  ...formatActions
 }: LatchLedgerProps) {
-  const { tr, categoryLabel } = useI18n();
+  const { tr } = useI18n();
   const customTargetOffer = useMemo(() => {
     if (missingOnly) return null;
     const parsed = parseCustomTargetQuery(search, filtered.length === 0);
@@ -120,28 +129,20 @@ export function LatchLedger({
     return alreadyExists ? null : parsed;
   }, [search, associations, filtered.length, missingOnly]);
 
-  const sections = useMemo(() => {
-    const grouped = new Map<AssocCategory | "all", Map<string, AssocSummary[]>>();
+  const entries = useMemo(() => {
+    const apps = new Map<string, AssocSummary[]>();
+    if (view !== "app") return [];
     for (const row of filtered) {
-      const section = view === "app" ? "all" : row.category;
-      const apps = grouped.get(section) ?? new Map<string, AssocSummary[]>();
       const key = row.executable?.toLowerCase() ?? row.display_name ?? row.effective_prog_id ?? "__unset__";
       const list = apps.get(key) ?? [];
       list.push(row);
       apps.set(key, list);
-      grouped.set(section, apps);
     }
-    return Array.from(grouped, ([category, apps]) => {
-      const entries = Array.from(apps);
-      if (view === "app") {
-        entries.sort(([, a], [, b]) =>
-          Number(!a[0].effective_prog_id) - Number(!b[0].effective_prog_id) ||
-          b.length - a.length ||
-          (a[0].display_name ?? "").localeCompare(b[0].display_name ?? "")
-        );
-      }
-      return { category, entries, total: entries.reduce((n, [, rows]) => n + rows.length, 0) };
-    });
+    return Array.from(apps).sort(([, a], [, b]) =>
+      Number(!a[0].effective_prog_id) - Number(!b[0].effective_prog_id) ||
+      b.length - a.length ||
+      (a[0].display_name ?? "").localeCompare(b[0].display_name ?? "")
+    );
   }, [filtered, view]);
 
   // Keep one Tab stop without re-rendering the whole list on each arrow press.
@@ -159,10 +160,10 @@ export function LatchLedger({
         batch.push((entry.target as HTMLElement).dataset.iconSpec!);
       }
       requestIcons(batch);
-    }, { root: list.closest(".lt-canvas"), rootMargin: "480px 0px" });
+    }, { root: list.closest(".lt-stream, .lt-canvas"), rootMargin: "480px 0px" });
     list.querySelectorAll("[data-icon-spec]").forEach((el) => observer.observe(el));
     return () => observer.disconnect();
-  }, [sections, requestIcons, loading]);
+  }, [entries, requestIcons, loading, filtered, diffMap]);
   const cursor = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -171,7 +172,7 @@ export function LatchLedger({
     cursor.current = (id && list?.querySelector<HTMLButtonElement>(`[data-ledger-id="${CSS.escape(id)}"]`))
       || list?.querySelector<HTMLButtonElement>(".lt-key") || null;
     if (cursor.current) cursor.current.tabIndex = 0;
-  }, [sections]);
+  }, [entries, filtered, diffMap, loading]);
 
   // Compare owners instead of positions so filtering and resizing never replay a change.
   const previousOwners = useRef(new Map<string, string | null>());
@@ -211,7 +212,7 @@ export function LatchLedger({
     );
   }
 
-  if (search.trim() && filtered.length === 1 && !missingOnly) {
+  if (view === "app" && search.trim() && filtered.length === 1 && !missingOnly) {
     const row = filtered[0];
     const name = row.display_name ?? row.effective_prog_id ?? tr("未设置", "Not set");
     return (
@@ -225,6 +226,14 @@ export function LatchLedger({
         </button>
       </div>
     );
+  }
+
+  const legend = new Set<DiffItem["status"] | "paused">();
+  if (view === "app" && activeProfile && !missingOnly) {
+    for (const { target } of filtered) {
+      const diff = diffMap.get(target);
+      if (diff) legend.add(pausedTargets[target] > 0 ? "paused" : diff.status);
+    }
   }
 
   return (
@@ -282,24 +291,28 @@ export function LatchLedger({
             target.tabIndex = 0;
           }}
         >
-          {sections.map(({ category: section, entries, total }, index) => (
-            <section key={section} className="lt-section">
+          {view === "category" && <FormatRows filtered={filtered} icons={icons} diffMap={diffMap}
+            pausedTargets={pausedTargets} onSelectTarget={onSelectTarget} {...formatActions} />}
+          {view === "app" && (
+            <section className="lt-section">
               <div className="lt-section-head">
                 <h2 className="lt-section-title">
                   {missingOnly ? tr("找不到以下程序文件", "Program files not found")
-                    : section === "all" || sections.length === 1 ? tr("当前默认应用", "Current default apps") : categoryLabel(section)}
-                  {sections.length > 1 && <span className="lt-section-count">{total}</span>}
+                    : tr("当前默认应用", "Current default apps")}
                 </h2>
                 {missingOnly && <span className="lt-guide-tip">{tr("点击格式可单独更换", "Select a format to change it individually")}</span>}
-                {!missingOnly && index === 0 && activeProfile && (
+                {legend.size > 0 && (
                   <div className="lt-legend-items" aria-label={tr("状态说明", "Legend")}>
-                    <span className="lt-legend-item">
+                    {legend.has("matched") && <span className="lt-legend-item">
                       <span className="lt-clasp protected" /> {tr("与配置一致", "Matches profile")}
-                    </span>
-                    <span className="lt-legend-item">
+                    </span>}
+                    {(legend.has("drifted") || legend.has("unset")) && <span className="lt-legend-item">
                       <span className="lt-clasp broken" /> {tr("与配置不同", "Differs from profile")}
-                    </span>
-                    {filtered.some((row) => diffMap.has(row.target) && pausedTargets[row.target] > 0) && (
+                    </span>}
+                    {legend.has("target_missing") && <span className="lt-legend-item">
+                      <span className="lt-clasp missing" /> {tr("找不到配置中的应用", "Saved app unavailable")}
+                    </span>}
+                    {legend.has("paused") && (
                       <span className="lt-legend-item">
                         <Pause size={11} fill="currentColor" aria-hidden="true" /> {tr("已暂停保护", "Protection paused")}
                       </span>
@@ -307,21 +320,35 @@ export function LatchLedger({
                   </div>
                 )}
               </div>
-              <div className={view === "app" ? "lt-ledger by-app" : "lt-ledger"}>
+              <div className="lt-ledger by-app">
                 {entries.map(([key, rows]) => {
                   const first = rows[0];
                   const isUnset = !first.effective_prog_id;
                   const missing = first.executable_missing;
                   const name = first.display_name ?? first.effective_prog_id ?? tr("未设置", "Not set");
                   const category = rows.every((r) => r.category === first.category) ? first.category : "all";
-                  const wide = !missingOnly && rows.length >= 5;
+                  const wide = !missingOnly && (rows.length >= 5 || entries.length <= 3);
+                  const appLabel = first.executable ? `${name}\n${first.executable}` : name;
+                  const openAppSheet = () => (missing || search.trim()) && rows.length === 1
+                    ? onSelectTarget(first.target)
+                    : onSelectApp({
+                      key,
+                      displayName: name,
+                      executable: first.executable,
+                      resolvedIcon: first.resolved_icon,
+                      category,
+                      currentTargets: rows.map((r) => r.target),
+                    });
                   return (
-                    <div key={key} className={`lt-app-cell${wide ? " wide" : ""}`}
+                    <div key={key} className={wide ? "lt-app-cell wide" : "lt-app-cell"}
                       data-icon-spec={requestIcons && !missing ? first.resolved_icon ?? undefined : undefined}>
                       {isUnset ? (
                         <div className="lt-app-meta" title={name}>
-                          <AppIcon size={24} alt="" />
-                          <span className="lt-app-title unset">{name}</span>
+                          <AppIcon size={28} alt="" />
+                          <span className="lt-owner-name">
+                            <span className="lt-app-title unset">{name}</span>
+                            <small>{tr(`${rows.length} 种格式`, `${rows.length} ${rows.length === 1 ? "format" : "formats"}`)}</small>
+                          </span>
                         </div>
                       ) : (
                         <button
@@ -329,25 +356,15 @@ export function LatchLedger({
                           className="lt-app-meta lt-app-trigger"
                           data-ledger-id={`app:${first.target}`}
                           tabIndex={-1}
-                          title={missing ? tr("找不到程序文件，点击更换默认应用", "Program file missing. Choose another app")
+                          title={missing ? tr(`${name}\n找不到程序文件，点击更换默认应用`, `${name}\nProgram file missing. Choose another app`)
                             : category === "all"
-                            ? tr(`${first.executable ?? name}\n为这组格式更换默认应用`, `${first.executable ?? name}\nSwitch apps for this group`)
-                            : tr(`${first.executable ?? name}\n更换默认应用，或让更多格式用「${name}」打开`, `${first.executable ?? name}\nSwitch apps or use ${name} for more formats`)}
-                          onClick={() => (missing || search.trim()) && rows.length === 1
-                            ? onSelectTarget(first.target)
-                            : onSelectApp({
-                              key,
-                              displayName: name,
-                              executable: first.executable,
-                              resolvedIcon: first.resolved_icon,
-                              category,
-                              currentTargets: rows.map((r) => r.target),
-                            })
-                          }
+                            ? tr(`${appLabel}\n为这组格式更换默认应用`, `${appLabel}\nSwitch apps for this group`)
+                            : tr(`${appLabel}\n更换默认应用，或让更多格式用「${name}」打开`, `${appLabel}\nSwitch apps or use ${name} for more formats`)}
+                          onClick={openAppSheet}
                         >
                           {missing ? (
                             <>
-                              <FileX2 size={21} className="lt-missing-icon" aria-hidden="true" />
+                              <FileX2 size={20} className="lt-missing-icon" aria-hidden="true" />
                               <span className="lt-missing-name">
                                 <span className="lt-app-title">{name}</span>
                                 <span className="lt-missing-path" title={first.executable ?? undefined}>
@@ -361,12 +378,13 @@ export function LatchLedger({
                             </>
                           ) : (
                             <>
-                              <AppIcon size={24} name={name} dataUrl={first.resolved_icon ? icons[first.resolved_icon] : undefined} />
-                              <span className="lt-app-title">{name}</span>
+                              <AppIcon size={28} name={name} dataUrl={first.resolved_icon ? icons[first.resolved_icon] : undefined} />
+                              <span className="lt-owner-name">
+                                <span className="lt-app-title">{name}</span>
+                                <small>{tr(`${rows.length} 种格式`, `${rows.length} ${rows.length === 1 ? "format" : "formats"}`)}</small>
+                              </span>
                             </>
                           )}
-                          {!missingOnly && view === "app" && <span className="lt-app-count">{rows.length}</span>}
-                          <ChevronRight size={13} className="lt-app-chevron" />
                         </button>
                       )}
 
@@ -421,21 +439,26 @@ export function LatchLedger({
                           const pausedLabel = tr(`保护已暂停，约剩 ${pausedMinutes} 分钟`, `Protection paused · ${pausedMinutes}m left`);
                           if (pausedMinutes) tipLines.push(pausedLabel);
 
+                          const keyClass = [
+                            "lt-key",
+                            keyStateClass,
+                            pausedMinutes > 0 ? "paused" : "",
+                            selectedTarget === row.target ? "selected" : "",
+                          ].filter(Boolean).join(" ");
+
                           return (
                             <button
                               key={row.target}
                               type="button"
                               data-ledger-id={row.target}
                               tabIndex={-1}
-                              className={`lt-key ${keyStateClass} ${
-                                selectedTarget === row.target ? "selected" : ""
-                              }`}
+                              className={keyClass}
                               title={tipLines.join("\n")}
                               aria-label={pausedMinutes ? `${row.target} · ${pausedLabel}` : undefined}
                               onClick={() => onSelectTarget(row.target)}
                             >
                               {pausedMinutes > 0 ? (
-                                <Pause size={11} fill="currentColor" aria-hidden="true" />
+                                <Pause size={10} fill="currentColor" aria-hidden="true" />
                               ) : claspClass && (
                                 <span
                                   className={`lt-clasp ${claspClass}`}
@@ -447,12 +470,25 @@ export function LatchLedger({
                           );
                         })}
                       </div>
+
+                      {!isUnset && !missingOnly && (
+                        <button
+                          type="button"
+                          className="lt-owner-more"
+                          tabIndex={-1}
+                          aria-label={tr(`更换 ${name} 这组格式的默认应用`, `Change defaults for ${name}`)}
+                          title={tr(`更换 ${name} 这组格式的默认应用`, `Change defaults for ${name}`)}
+                          onClick={openAppSheet}
+                        >
+                          <ChevronRight size={16} aria-hidden="true" />
+                        </button>
+                      )}
                     </div>
                   );
                 })}
               </div>
             </section>
-          ))}
+          )}
         </div>
       )}
     </>

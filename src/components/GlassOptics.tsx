@@ -1,68 +1,90 @@
-import { memo, useEffect } from "react";
+import { memo, useLayoutEffect } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { isTauriRuntime } from "../api";
+import type { GlassMode } from "../App";
 
-// Red and green are the horizontal and vertical sampling offsets. The flat
-// centre stays neutral. Only the curved rim pulls the backdrop inwards.
-function edgeMap(width: number, height: number) {
-  const ramps = ["x", "y"].map((axis, i) => {
-    const size = i ? height : width;
-    return `<linearGradient id="${axis}" x2="${1 - i}" y2="${i}">
-      <stop stop-color="${i ? "#80ff00" : "#ff8000"}"/>
-      <stop offset="${3 / size}" stop-color="${i ? "#80a800" : "#a88000"}"/>
-      <stop offset="${9 / size}" stop-color="#808000"/>
-      <stop offset="${1 - 9 / size}" stop-color="#808000"/>
-      <stop offset="${1 - 3 / size}" stop-color="${i ? "#805800" : "#588000"}"/>
-      <stop offset="1" stop-color="${i ? "#800000" : "#008000"}"/>
-    </linearGradient>`;
-  }).join("");
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">
-    <defs>${ramps}</defs>
-    <rect width="100%" height="100%" fill="url(#x)"/>
-    <rect x="9" width="${width - 18}" height="100%" fill="url(#y)"/>
-  </svg>`;
-  return "data:image/svg+xml," + encodeURIComponent(svg);
-}
-
-const lenses = [
-  { id: "rail", map: edgeMap(190, 645) },
-  { id: "bar", map: edgeMap(1080, 50) },
-];
-
-export const GlassOptics = memo(function GlassOptics() {
-  useEffect(() => {
-    const motion = window.matchMedia("(prefers-reduced-motion: reduce), (forced-colors: active)");
-    const surfaces = document.querySelectorAll<HTMLElement>(".lt-topbar, .lt-nav");
+export const GlassOptics = memo(function GlassOptics({ mode }: { mode: GlassMode }) {
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.dataset.glass = mode;
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const reducedTransparency = window.matchMedia("(prefers-reduced-transparency: reduce)");
+    const highContrast = window.matchMedia("(forced-colors: active), (prefers-contrast: more)");
+    const shell = document.querySelector<HTMLElement>(".lt-shell");
     let frame = 0;
-    let pending: { surface: HTMLElement; x: number; y: number } | undefined;
+    let pending: PointerEvent | null = null;
+
     const reflect = (event: PointerEvent) => {
-      if (motion.matches || event.pointerType !== "mouse" || document.documentElement.dataset.glass === "solid") return;
-      pending = { surface: event.currentTarget as HTMLElement, x: event.clientX, y: event.clientY };
+      if (event.pointerType === "touch") return;
+      pending = event;
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
-        const { surface, x, y } = pending!;
-        const bounds = surface.getBoundingClientRect();
-        const position = `${Math.round(x - bounds.left)}px ${Math.round(y - bounds.top + surface.scrollTop)}px`;
-        if (surface.style.getPropertyValue("--glint") !== position) surface.style.setProperty("--glint", position);
+        const pos = pending;
+        if (!pos || !shell) return;
+        const bounds = shell.getBoundingClientRect();
+        const px = `${Math.round(pos.clientX - bounds.left)}px`;
+        const py = `${Math.round(pos.clientY - bounds.top)}px`;
+        if (shell.style.getPropertyValue("--px") !== px) shell.style.setProperty("--px", px);
+        if (shell.style.getPropertyValue("--py") !== py) shell.style.setProperty("--py", py);
+        const target = pos.target instanceof Element ? pos.target : null;
+        const track = target?.closest<HTMLElement>(".lt-navrows, .das-seg");
+        const lens = track?.querySelector<HTMLElement>(".lt-lens, .das-seg-thumb");
+        if (lens) {
+          const lx = `${Math.round(pos.clientX - lens.getBoundingClientRect().left)}px`;
+          if (lens.style.getPropertyValue("--lx") !== lx) lens.style.setProperty("--lx", lx);
+        }
       });
     };
-    surfaces.forEach((surface) => surface.addEventListener("pointermove", reflect));
-    return () => {
-      cancelAnimationFrame(frame);
-      surfaces.forEach((surface) => surface.removeEventListener("pointermove", reflect));
-    };
-  }, []);
 
-  return (
-    <svg aria-hidden="true" width="0" height="0" style={{ position: "absolute" }}>
-      <defs>
-        {lenses.map(({ id, map }) => (
-          <filter key={id} id={`glass-${id}`} colorInterpolationFilters="sRGB" x="0" y="0" width="100%" height="100%">
-            {/* Use the filter bounds. Percentage sizes resolve against the zero-size SVG in WebView. */}
-            <feImage href={map} preserveAspectRatio="none" result="rim" />
-            <feDisplacementMap in="SourceGraphic" in2="rim" xChannelSelector="R" yChannelSelector="G" scale="42" />
-          </filter>
-        ))}
-      </defs>
-    </svg>
-  );
+    const leave = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      pending = null;
+      shell?.style.removeProperty("--px");
+      shell?.style.removeProperty("--py");
+    };
+
+    const stop = () => {
+      leave();
+      shell?.removeEventListener("pointermove", reflect);
+      shell?.removeEventListener("pointerleave", leave);
+    };
+
+    let nativeRequest = 0;
+    let requested: boolean | undefined;
+    const sync = () => {
+      const liquid = !highContrast.matches &&
+        (mode === "glass" || (mode === "system" && !reducedTransparency.matches));
+      root.toggleAttribute("data-liquid", liquid);
+      // Keep the opaque glass palette until the OS has accepted the backdrop.
+      const native = liquid && !reducedTransparency.matches;
+      if (isTauriRuntime() && requested !== native) {
+        requested = native;
+        const request = ++nativeRequest;
+        root.removeAttribute("data-main-backdrop");
+        invoke<boolean>("set_main_glass", { enabled: native }).then((applied) => {
+          if (request === nativeRequest) root.toggleAttribute("data-main-backdrop", applied);
+        }).catch((error) => console.warn("系统背景效果不可用，已保留窗口底色", error));
+      }
+      if (!liquid || motion.matches || !shell) return stop();
+      shell.addEventListener("pointermove", reflect);
+      shell.addEventListener("pointerleave", leave);
+    };
+
+    sync();
+    motion.addEventListener("change", sync);
+    reducedTransparency.addEventListener("change", sync);
+    highContrast.addEventListener("change", sync);
+    return () => {
+      ++nativeRequest;
+      root.removeAttribute("data-main-backdrop");
+      motion.removeEventListener("change", sync);
+      reducedTransparency.removeEventListener("change", sync);
+      highContrast.removeEventListener("change", sync);
+      stop();
+    };
+  }, [mode]);
+
+  return null;
 });

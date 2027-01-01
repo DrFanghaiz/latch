@@ -1,22 +1,25 @@
-import { Fragment, useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import {
+  ArrowLeftRight,
   ArrowRight,
-  ChevronDown,
-  ChevronUp,
   ExternalLink,
   Pause,
   RotateCcw,
+  ShieldCheck,
   Wrench,
 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import type { AssocProfile, AssocSummary, DiffItem, RestoreIssue } from "../types";
+import { compactAppName, FileMark } from "./FormatRows";
 import { AppIcon } from "./AppIcon";
 import { useChanges } from "./ChangeHistory";
 import { Button, SegmentedControl, toast } from "./ui";
 import "./RecoveryScope.css";
 
 const canRestore = (item: DiffItem) => item.status === "drifted" || item.status === "unset";
+
+const identity = (item: DiffItem) => JSON.stringify([item.target, item.expected_prog_id, item.actual_prog_id]);
 
 interface InterceptionStageProps {
   activeProfile: AssocProfile | null;
@@ -25,7 +28,6 @@ interface InterceptionStageProps {
   abnormalItems: DiffItem[];
   scopedItems: DiffItem[];
   filtered: boolean;
-  direct: boolean;
   pausedTargets?: Record<string, number>;
   restoringAll: boolean;
   restoringTarget: string | null;
@@ -34,7 +36,8 @@ interface InterceptionStageProps {
   onSelectTarget: (target: string) => void;
   onRestoreAll: (targets: string[], scopeLabel?: string) => void;
   onRestoreOne: (item: DiffItem) => void;
-  onAcceptActual: (item: DiffItem) => void;
+  onKeep: (targets: string[]) => void;
+  onBrowse: () => void;
   onOpenMissingWizard: (targets: string[]) => void;
 }
 
@@ -45,7 +48,6 @@ export function InterceptionStage({
   abnormalItems,
   scopedItems,
   filtered,
-  direct,
   pausedTargets = {},
   restoringAll,
   restoringTarget,
@@ -54,13 +56,12 @@ export function InterceptionStage({
   onSelectTarget,
   onRestoreAll,
   onRestoreOne,
-  onAcceptActual,
+  onKeep,
+  onBrowse,
   onOpenMissingWizard,
 }: InterceptionStageProps) {
   const { tr } = useI18n();
   const { progress } = useChanges();
-  const [collapsed, setCollapsed] = useState(false);
-
   const [showAll, setShowAll] = useState(false);
   const pending = { ...livePending };
   if (progress && progress.profileId === activeProfile?.id) {
@@ -80,8 +81,15 @@ export function InterceptionStage({
 
   useEffect(() => {
     if (unfinished.length === 0) setShowAll(false);
-    else setCollapsed(false);
   }, [unfinished.length]);
+
+  // Never extend a selection to apps added or replaced while the review is open.
+  const selectable = visibleItems.filter(item => canRestore(item) && pending[item.target]?.action !== "settings");
+  const [selection, setSelection] = useState(() => new Set(selectable.map(identity)));
+  const selected = selectable.filter(item => selection.has(identity(item)));
+  useLayoutEffect(() => {
+    if (selection.size !== selected.length) setSelection(new Set(selected.map(identity)));
+  }, [selection, selected]);
 
   const openSettings = async (item: DiffItem) => {
     try {
@@ -122,276 +130,142 @@ export function InterceptionStage({
     return url;
   };
 
+  if (!activeProfile) return null;
+  if (!abnormalItems.length) return <section className="lt-aligned">
+    <ShieldCheck size={44} />
+    <h2>{tr("打开方式与配置一致", "Defaults match your profile")}</h2>
+    <p>{tr(`已核对「${activeProfile.name}」中的 ${Object.keys(activeProfile.rules).length} 种格式`, `Verified ${Object.keys(activeProfile.rules).length} formats in “${activeProfile.name}”`)}</p>
+    <Button variant="secondary" onClick={onBrowse}>{tr("浏览全部格式", "Browse all formats")}</Button>
+  </section>;
+
+  const allSelected = selected.length > 0 && selected.length === selectable.length;
+  const choose = (item: DiffItem) => {
+    const next = new Set(selected.map(identity));
+    if (!next.delete(identity(item))) next.add(identity(item));
+    setSelection(next);
+  };
+  const keep = selected.filter(item => item.status === "drifted" && item.actual_prog_id &&
+    !(item.actual_executable_missing ?? byTarget.get(item.target)?.executable_missing));
+  const missing = visibleItems.filter(item => item.status === "target_missing");
   const groups = new Map<string, DiffItem[]>();
   for (const item of visibleItems) {
-    const row = byTarget.get(item.target);
-    // A scan and a profile comparison can finish at different times.
-    const app = row?.effective_prog_id === item.actual_prog_id ? row.executable : null;
-    const key = item.actual_prog_id
-      ? (app || item.actual_display_name || item.actual_prog_id).toLowerCase()
-      : `unset:${item.target}`;
+    const assoc = byTarget.get(item.target);
+    const app = assoc?.effective_prog_id === item.actual_prog_id ? assoc.executable : null;
+    const key = (app || item.actual_prog_id || item.target).toLowerCase();
     const group = groups.get(key) ?? [];
     group.push(item);
     groups.set(key, group);
   }
-  const restorable = visibleItems.filter(canRestore).map((item) => item.target);
-  const missing = visibleItems.filter((item) => item.status === "target_missing").map((item) => item.target);
-  const hasAnyUcpdInStage = visibleItems.some((i) => i.status !== "target_missing" && i.likely_ucpd_protected);
-
-  return (
-    <>
-      {activeProfile && abnormalItems.length > 0 && (
-        <section
-          className={`lt-stage ${collapsed || !scopedItems.length ? "collapsed" : ""}`}
-          aria-label={tr("与当前配置不一致的默认应用", "Defaults that differ from the active profile")}
-        >
-          <div className="lt-stage-head">
-            {direct ? (
-              <div className="lt-stage-title">{tr("当前默认应用 → 配置中的应用", "Current app → Saved app")}</div>
-            ) : unfinished.length ? (
-              <SegmentedControl<"pending" | "all">
-                ariaLabel={tr("显示哪些差异", "Filter differences")}
-                value={focusPending ? "pending" : "all"}
-                onChange={(v) => setShowAll(v === "all")}
-                options={[
-                  { value: "pending", label: tr("待处理", "Pending"), count: unfinished.length },
-                  { value: "all", label: filtered ? tr("筛选内差异", "Filtered") : tr("全部差异", "All differences"), count: scopedItems.length },
-                ]}
-              />
-            ) : (
-              <div className="lt-stage-title">
-                {scopedItems.length > 0 && <span className="lt-status-dot alert" aria-hidden="true" />}
-                {missing.length > 0
-                  ? tr(scopedItems.length + " 项待处理", scopedItems.length + " to review")
-                  : filtered
-                  ? scopedItems.length > 0
-                    ? tr(`筛选内 ${scopedItems.length} 项不一致`, scopedItems.length === 1 ? "1 filtered difference" : `${scopedItems.length} filtered differences`)
-                    : tr("筛选内没有差异", "No differences in this filter")
-                  : tr(`${scopedItems.length} 项与配置不一致`, scopedItems.length === 1 ? "1 differs from profile" : `${scopedItems.length} differ from profile`)}
+  const n = visibleItems.length;
+  return <section className="lt-review" aria-label={tr("打开方式变化", "Changes")}>
+    <header className="lt-review-intro">
+      <div className={`lt-file-stack stack${Math.min(3, visibleItems.length)}`} aria-hidden>
+        {visibleItems.slice(0, 3).reverse().map((item, i, arr) => (
+          <FileMark key={item.target} target={item.target} size={[54, 48, 45][arr.length - i - 1] ?? 48} />
+        ))}
+        <span><ArrowLeftRight size={16}/></span>
+      </div>
+      <div>
+        <h2>{tr(`${n} 项打开方式有变化`, `${n} ${n === 1 ? "default" : "defaults"} changed`)}</h2>
+        <p>{filtered && tr("当前筛选 · ", "Filtered · ")}{tr(`与「${activeProfile.name}」中的设置对比`, `Compared with “${activeProfile.name}”`)}</p>
+      </div>
+    </header>
+    {unfinished.length > 0 && <div className="lt-review-tabs">
+      <SegmentedControl<"pending" | "all">
+        ariaLabel={tr("显示哪些差异", "Filter differences")} value={focusPending ? "pending" : "all"}
+        onChange={v => { setShowAll(v === "all"); setSelection(new Set()); }}
+        options={[
+          { value: "pending", label: tr("待处理", "Pending"), count: unfinished.length },
+          { value: "all", label: filtered ? tr("筛选内变化", "Filtered") : tr("全部变化", "All changes"), count: scopedItems.length },
+        ]} />
+      {focusPending && retry.length > 1 &&
+        <Button size="sm" variant="secondary" disabled={busyRestoring} onClick={() => onRetry(retry)}>
+          {tr(`重试失败项 (${retry.length})`, `Retry failed (${retry.length})`)}
+        </Button>}
+    </div>}
+    <div className="lt-review-table">
+      <div className="lt-compare-row lt-compare-head">
+        <input type="checkbox" checked={allSelected} disabled={!selectable.length || busyRestoring}
+          ref={el => { if (el) el.indeterminate = !allSelected && selected.length > 0; }}
+          aria-label={tr("全选可改回的格式", "Select all restorable formats")}
+          onChange={() => setSelection(allSelected ? new Set() : new Set(selectable.map(identity)))} />
+        <span>{tr("格式", "Format")}</span><span>{tr("当前使用", "Current app")}</span><span />
+        <span>{tr("配置中的应用", "Saved app")}</span><span />
+      </div>
+      {Array.from(groups, ([key, group]) => {
+        const inGroup = group.filter(item => selectable.includes(item));
+        const appName = group[0].actual_display_name ?? group[0].actual_prog_id;
+        return <div key={key}>
+          {appName && inGroup.length > 1 && groups.size > 1 && <div className="lt-compare-group">
+            <span>{appName}</span>
+            <Button variant="ghost" size="sm" disabled={busyRestoring}
+              onClick={() => onRestoreAll(inGroup.map(i => i.target), tr(`当前使用 ${appName}`, `Currently using ${appName}`))}>
+              {tr(`只改回这组 (${inGroup.length})…`, `Restore group (${inGroup.length})…`)}
+            </Button>
+          </div>}
+          {group.map(item => {
+            const row = byTarget.get(item.target);
+            const current = item.actual_display_name ?? item.actual_prog_id ?? tr("未设置", "Not set");
+            const hasMissing = item.actual_executable_missing ?? row?.executable_missing;
+            const currentIcon = row?.effective_prog_id === item.actual_prog_id && row.resolved_icon ? icons[row.resolved_icon] : undefined;
+            const issue = pending[item.target];
+            const paused = pausedTargets[item.target] > 0;
+            const needsSettings = issue?.action === "settings";
+            const broken = item.status === "target_missing";
+            const note = broken ? tr("找不到应用", "App missing")
+              : needsSettings ? tr("需在 Windows 确认", "Confirm in Windows")
+              : issue?.action === "retry" ? tr("更改未生效", "Not applied")
+              : item.likely_ucpd_protected ? tr("可能需确认", "May need confirmation") : "";
+            return <div className="lt-compare-row" key={item.target}>
+              <input type="checkbox" checked={selection.has(identity(item)) && !broken && !needsSettings} disabled={broken || needsSettings || busyRestoring}
+                aria-label={item.target} onChange={() => choose(item)} />
+              <button type="button" className="lt-compare-target" onClick={() => onSelectTarget(item.target)}
+                title={paused ? tr("保护已暂停", "Protection paused") : item.target}>
+                <FileMark target={item.target} size={26}/><b>{item.target}</b>{paused && <Pause size={11}/>}
+              </button>
+              <button type="button" className="lt-compare-app" onClick={() => onSelectTarget(item.target)}
+                title={tr(`当前使用 ${current}，点击更换`, `Currently using ${current}. Click to change`)}>
+                {item.actual_prog_id && <AppIcon size={21} name={current} dataUrl={currentIcon}/>}
+                <span>{compactAppName(current)}{hasMissing && <small>{tr("程序缺失", "Program missing")}</small>}</span>
+              </button>
+              <ArrowRight size={15}/>
+              <div className="lt-compare-app" title={issue?.error || item.expected_display_name}>
+                <AppIcon size={21} name={item.expected_display_name} dataUrl={savedIcon(item)} />
+                <span>{compactAppName(item.expected_display_name)}{note && <small>{note}</small>}</span>
               </div>
-            )}
-            {!direct && !collapsed && restorable.length > 0 && (
-              <span className="lt-stage-sub">{tr("当前默认应用 → 配置中的应用", "Current app → Saved app")}</span>
-            )}
-            {scopedItems.length > 0 && (
-              <div className="lt-stage-actions">
-                {direct ? (
-                  <Button size="sm" onClick={() => onSelectTarget(scopedItems[0].target)}>
-                    {tr("选择其他应用…", "Choose another app…")}
-                  </Button>
-                ) : <Button
-                  size="sm"
-                  variant="ghost"
-                  icon={collapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
-                  onClick={() => setCollapsed((v) => !v)}
-                >
-                  {collapsed ? tr("展开", "Expand") : tr("收起", "Collapse")}
-                </Button>}
-                {missing.length > 0 && !focusPending && (!direct || scopedItems[0].actual_executable_missing) && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    icon={<Wrench size={12} />}
-                    onClick={() => onOpenMissingWizard(missing)}
-                  >
-                    {tr(`替换配置中的应用 (${missing.length})`, `Replace missing (${missing.length})`)}
-                  </Button>
-                )}
-                {focusPending && retry.length > 1 && (
-                  <Button size="sm" variant="primary" icon={<RotateCcw size={12} />}
-                    loading={restoringAll} disabled={busyRestoring} onClick={() => onRetry(retry)}>
-                    {tr(`按配置重试 (${retry.length})`, `Retry failed (${retry.length})`)}
-                  </Button>
-                )}
-                {!focusPending && restorable.length > 1 && (
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    loading={restoringAll}
-                    disabled={busyRestoring}
-                    icon={<RotateCcw size={12} />}
-                    title={tr(`选择哪些格式要使用「${activeProfile.name}」中的应用`, `Review defaults before applying “${activeProfile.name}”`)}
-                    onClick={() => onRestoreAll(restorable, filtered ? tr("当前筛选", "Current filter") : tr("全部差异", "All differences"))}
-                  >
-                    {tr(`批量改回 (${restorable.length})…`, `Restore (${restorable.length})…`)}
-                  </Button>
-                )}
+              <div className="lt-compare-action">
+                {broken ? <Button size="sm" variant="ghost" icon={<Wrench size={13}/>}
+                  onClick={() => onOpenMissingWizard([item.target])}>{tr("替换…", "Replace…")}</Button>
+                  : needsSettings ? <Button size="sm" variant="ghost" icon={<ExternalLink size={13}/>}
+                    onClick={() => openSettings(item)}>{tr("打开设置", "Settings")}</Button>
+                  : <>
+                    <Button size="sm" variant="ghost" disabled={busyRestoring} loading={restoringTarget === item.target}
+                      title={tr(`将 ${item.target} 改回 ${item.expected_display_name}`, `Restore ${item.target} to ${item.expected_display_name}`)}
+                      onClick={() => onRestoreOne(item)}>
+                      {issue ? tr("重试", "Retry") : tr("改回", "Restore")}
+                    </Button>
+                    {item.likely_ucpd_protected && <Button size="sm" variant="ghost"
+                      aria-label={tr(`在 Windows 设置中打开 ${item.target}`, `Open ${item.target} in Settings`)}
+                      icon={<ExternalLink size={13}/>} onClick={() => openSettings(item)} />}
+                  </>}
               </div>
-            )}
-          </div>
-
-          {!collapsed && scopedItems.length > 0 && (
-            <div className={visibleItems.length > 5 ? "lt-stage-list scrollable" : "lt-stage-list"}>
-              {Array.from(groups, ([key, group]) => {
-                const appName = group[0].actual_display_name ?? group[0].actual_prog_id;
-                const targets = group.filter((item) =>
-                  focusPending ? pending[item.target]?.action === "retry" : canRestore(item)
-                ).map((item) => item.target);
-                return (
-                  <Fragment key={key}>
-                    {group.length > 1 && appName && (
-                      <div className="lt-stage-group">
-                        <span className="lt-stage-group-name" title={appName}>{appName}</span>
-                        <span>{group.some((i) => i.status === "target_missing")
-                          ? tr(group.length + " 项待处理", group.length + " to review")
-                          : tr(`${group.length} 项不同`, `${group.length} differences`)}</span>
-                        {groups.size > 1 && targets.length > 0 && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={busyRestoring}
-                            onClick={() => focusPending
-                              ? onRetry(targets)
-                              : onRestoreAll(targets, tr(`当前使用 ${appName}`, `Currently using ${appName}`))}
-                          >
-                            {focusPending
-                              ? tr(`重试这组 (${targets.length})`, `Retry group (${targets.length})`)
-                              : tr(`仅恢复这组 (${targets.length})…`, `Apply to group (${targets.length})…`)}
-                          </Button>
-                        )}
-                      </div>
-                    )}
-                    {group.map((item) => {
-                      const issue = pending[item.target];
-                      const requiresSettings = issue?.action === "settings";
-                      const isDrifted = item.status === "drifted";
-                      const isUnset = item.status === "unset";
-                      const isMissing = item.status === "target_missing";
-                      const busy = restoringTarget === item.target;
-                      const savedName = item.expected_display_name.replace(/^Microsoft (Word|Excel|PowerPoint)$/, "$1");
-                      const restoreLabel = isUnset ? tr(`设为 ${savedName}`, `Use ${savedName}`) : tr(`改回 ${savedName}`, `Use ${savedName}`);
-                      const actualName = item.actual_display_name ?? item.actual_prog_id ?? tr("未设置", "Not set");
-                      const assoc = byTarget.get(item.target);
-                      const currentMissing = item.actual_executable_missing ?? assoc?.executable_missing;
-                      const sameMissing = isMissing && currentMissing &&
-                        item.actual_prog_id?.toLowerCase() === item.expected_prog_id.toLowerCase();
-                      const actualIcon = assoc?.effective_prog_id === item.actual_prog_id && assoc.resolved_icon
-                        ? icons[assoc.resolved_icon] : undefined;
-                      const expectedIcon = savedIcon(item);
-                      const mins = pausedTargets[item.target] > 0 ? Math.ceil(pausedTargets[item.target] / 60) : 0;
-                      const paused = mins > 0 ? tr(`保护已暂停，约剩 ${mins} 分钟`, `Protection paused · ${mins}m left`) : "";
-
-                      return (
-                        <div key={item.target} className="lt-stage-row">
-                          <button
-                            type="button"
-                            className="lt-stage-ext"
-                            onClick={() => onSelectTarget(item.target)}
-                            title={paused || tr("点击查看所有可选应用", "Inspect available apps")}
-                            aria-label={paused ? `${item.target} · ${paused}` : undefined}
-                          >
-                            <span>{item.target}</span>
-                            {paused && <Pause size={11} fill="currentColor" aria-hidden="true" />}
-                          </button>
-
-                          {sameMissing ? (
-                            <div className="lt-stage-owner-wrap">
-                              <span className="lt-stage-side owner" title={actualName}><span>{actualName}</span></span>
-                              <span className="lt-stage-note">{tr("程序文件缺失", "Program file missing")}</span>
-                            </div>
-                          ) : <div className="lt-stage-flow">
-                            <span className="lt-stage-side current" title={actualName}>
-                              {item.actual_prog_id && (
-                                <AppIcon name={actualName} dataUrl={actualIcon} size={18} />
-                              )}
-                              <span>{currentMissing ? tr("程序缺失", "Missing") + " · " + actualName : actualName}</span>
-                            </span>
-
-                            <span className="lt-stage-arrow" aria-hidden="true">
-                              <ArrowRight size={13} />
-                            </span>
-
-                            <div className="lt-stage-owner-wrap">
-                              <span
-                                className="lt-stage-side owner"
-                                title={item.expected_display_name}
-                              >
-                                <AppIcon name={item.expected_display_name} dataUrl={expectedIcon} size={18} />
-                                <span>{item.expected_display_name}</span>
-                              </span>
-
-                              {isMissing ? (
-                                <span className="lt-stage-note">{tr("找不到应用", "App unavailable")}</span>
-                              ) : issue?.action === "retry" ? (
-                                <span className="lt-stage-note" title={issue.error ?? undefined}>
-                                  {issue.error ? tr("更改失败", "Failed") : tr("未确认生效", "Not verified")}
-                                </span>
-                              ) : (requiresSettings || item.likely_ucpd_protected) && (
-                                <span className="lt-stage-note">
-                                  {requiresSettings ? tr("需在 Windows 确认", "Confirm in Windows") : tr("可能需确认", "May prompt")}
-                                </span>
-                              )}
-                            </div>
-                          </div>}
-
-                          <div className="lt-stage-ops">
-                            {requiresSettings ? (
-                              <Button size="sm" variant="soft" icon={<ExternalLink size={12} />}
-                                onClick={() => openSettings(item)} disabled={busyRestoring}>
-                                {tr("打开设置", "Open Settings")}
-                              </Button>
-                            ) : (isDrifted || isUnset) && (
-                              <Button
-                                size="sm"
-                                variant={restorable.length === 1 ? "primary" : "soft"}
-                                className="lt-revert-app"
-                                loading={busy}
-                                disabled={busyRestoring}
-                                icon={<RotateCcw size={12} />}
-                                title={tr(`按「${activeProfile.name}」将 ${item.target} 的默认应用改为 ${item.expected_display_name}`, `Set ${item.target} to ${item.expected_display_name} from “${activeProfile.name}”`)}
-                                onClick={() => onRestoreOne(item)}
-                              >
-                                <span>{issue?.action === "retry" ? tr("按配置重试", "Retry") : restoreLabel}</span>
-                              </Button>
-                            )}
-
-                            {isDrifted && item.actual_prog_id && !currentMissing && (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                disabled={busyRestoring}
-                                aria-label={tr(`保留 ${actualName} 并更新配置`, `Keep ${actualName} and update the profile`)}
-                                onClick={() => onAcceptActual(item)}
-                                title={tr(`把 ${item.target} 当前使用的 ${actualName} 存入「${activeProfile.name}」，不改 Windows 默认应用`, `Save ${actualName} for ${item.target} in “${activeProfile.name}”. Windows defaults stay unchanged.`)}
-                              >
-                                {tr("将当前存入配置", "Save current")}
-                              </Button>
-                            )}
-
-                            {isMissing && (
-                              <Button
-                                size="sm"
-                                variant="soft"
-                                onClick={() => currentMissing ? onSelectTarget(item.target) : onOpenMissingWizard(missing)}
-                              >
-                                {currentMissing ? tr("更换默认应用…", "Change default…") : tr("查看替代应用…", "Review alternatives…")}
-                              </Button>
-                            )}
-
-                            {!isMissing && item.likely_ucpd_protected && !requiresSettings ? (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                icon={<ExternalLink size={13} />}
-                                onClick={() => openSettings(item)}
-                                title={tr("在 Windows 设置中打开", "Open Windows Settings")}
-                                aria-label={tr(`在 Windows 设置中打开 ${item.target}`, `Open Windows Settings for ${item.target}`)}
-                              />
-                            ) : hasAnyUcpdInStage ? (
-                              <span style={{ width: 27, display: "inline-block" }} aria-hidden="true" />
-                            ) : null}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </Fragment>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
-
-    </>
-  );
+            </div>;
+          })}
+        </div>;
+      })}
+    </div>
+    <footer className="lt-review-actions">
+      <span>{selectable.length > 0 && tr(`已选 ${selected.length} 项`, `${selected.length} selected`)}</span>
+      {missing.length > 1 && <Button size="sm" variant="ghost" onClick={() => onOpenMissingWizard(missing.map(i => i.target))}>
+        {tr("替换缺失应用…", "Replace missing…")}</Button>}
+      {selectable.length > 0 && <><Button variant="secondary" disabled={!keep.length || busyRestoring}
+        onClick={() => onKeep(keep.map(i => i.target))}>
+        {tr("保留当前应用", "Keep current")}{keep.length !== selected.length && ` (${keep.length})`}…
+      </Button>
+      <Button variant="primary" icon={<RotateCcw size={14}/>} disabled={!selected.length || busyRestoring}
+        loading={restoringAll} onClick={() => selected.length === 1 ? onRestoreOne(selected[0]) : onRetry(selected.map(i => i.target))}>
+        {tr(`按配置改回 ${selected.length} 项`, `Restore selected (${selected.length})`)}
+      </Button></>}
+    </footer>
+  </section>;
 }

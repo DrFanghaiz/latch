@@ -214,9 +214,21 @@ export function SegmentedControl<T extends string>({
   ariaLabel,
 }: SegmentedControlProps<T>) {
   const wrapRef = useRef<HTMLDivElement>(null);
+  const thumbRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [thumb, setThumb] = useState<{ left: number; width: number } | null>(null);
-  const drag = useRef<{ pointer: number; start: number; offset: number } | null>(null);
+  const prevThumb = useRef<{ left: number; width: number; value: T } | null>(null);
+  const drag = useRef<{
+    pointer: number;
+    startX: number;
+    mid: number;
+    baseLeft: number;
+    visualLeft: number;
+    active: boolean;
+    choice: T;
+    points: Array<{ value: T; mid: number; left: number; width: number }>;
+  } | null>(null);
+  const swallowClick = useRef(false);
 
   const measure = () => {
     const wrap = wrapRef.current;
@@ -228,8 +240,69 @@ export function SegmentedControl<T extends string>({
     });
   };
 
+  const resetDrag = () => {
+    const grip = drag.current;
+    if (!grip) return;
+    drag.current = null;
+    const track = wrapRef.current;
+    if (track?.hasPointerCapture(grip.pointer)) track.releasePointerCapture(grip.pointer);
+    if (!grip.active) return;
+    if (track) delete track.dataset.dragging;
+    const activeEl = itemRefs.current[value];
+    if (thumbRef.current) {
+      thumbRef.current.getAnimations().forEach((a) => a.cancel());
+      const left = activeEl?.offsetLeft ?? grip.baseLeft;
+      thumbRef.current.style.transform = `translateX(${left}px)`;
+    }
+  };
+
+  useEffect(() => {
+    const cancelOnGlobalEnd = (e: Event) => {
+      const grip = drag.current;
+      if (!grip) return;
+      if (e instanceof PointerEvent && e.pointerId !== grip.pointer) return;
+      resetDrag();
+    };
+    window.addEventListener("pointerup", cancelOnGlobalEnd);
+    window.addEventListener("pointercancel", cancelOnGlobalEnd);
+    window.addEventListener("blur", cancelOnGlobalEnd);
+    return () => {
+      window.removeEventListener("pointerup", cancelOnGlobalEnd);
+      window.removeEventListener("pointercancel", cancelOnGlobalEnd);
+      window.removeEventListener("blur", cancelOnGlobalEnd);
+      resetDrag();
+    };
+  }, [value]);
+
   useLayoutEffect(() => {
-    measure();
+    const wrap = wrapRef.current;
+    const activeEl = itemRefs.current[value];
+    if (!wrap || !activeEl) return;
+    const next = { left: activeEl.offsetLeft, width: activeEl.offsetWidth };
+    const prev = prevThumb.current;
+    prevThumb.current = { ...next, value };
+    setThumb(next);
+
+    const thumbEl = thumbRef.current;
+    if (thumbEl) thumbEl.style.transform = `translateX(${next.left}px)`;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const isLiquid = document.documentElement.hasAttribute("data-liquid");
+    if (!thumbEl || !prev || prev.value === value || !isLiquid || reduced) return;
+    const delta = prev.left - next.left;
+    if (Math.abs(delta) < 0.5) return;
+    thumbEl.getAnimations().forEach((a) => a.cancel());
+    const stretch = Math.min(0.23, Math.abs(delta) / 430);
+    const pose = (d: number, z: number) =>
+      `translateX(${next.left + d}px) scale(${1 + z}, ${1 - z * 0.34})`;
+    thumbEl.animate(
+      [
+        { transform: pose(delta, 0), easing: "ease-in" },
+        { offset: 0.22, transform: pose(delta * 0.65, stretch), easing: "cubic-bezier(.15,.66,.29,1)" },
+        { offset: 0.72, transform: pose(-Math.sign(delta) * Math.min(3, Math.abs(delta) * 0.045), -0.02), easing: "ease-out" },
+        { transform: pose(0, 0) },
+      ],
+      { duration: Math.min(365, 230 + Math.abs(delta) * 0.52) }
+    );
   }, [value, options.length]);
 
   useEffect(() => {
@@ -242,38 +315,105 @@ export function SegmentedControl<T extends string>({
 
   return (
     <div ref={wrapRef} className="das-seg" role="tablist" aria-label={ariaLabel} onKeyDown={navigateTabs}
+      onClickCapture={(e) => {
+        if (swallowClick.current && e.detail) {
+          e.stopPropagation();
+          e.preventDefault();
+          swallowClick.current = false;
+        }
+      }}
       onPointerDown={(e) => {
         if (!e.isPrimary || e.button !== 0 || !thumb || !itemRefs.current[value]?.contains(e.target as Node)) return;
-        const x = e.clientX - e.currentTarget.getBoundingClientRect().left;
-        drag.current = { pointer: e.pointerId, start: x, offset: x - thumb.left };
-        e.currentTarget.setPointerCapture(e.pointerId);
+        const points = options
+          .map((opt) => {
+            const el = itemRefs.current[opt.value];
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return { value: opt.value, mid: r.left + r.width / 2, left: el.offsetLeft, width: el.offsetWidth };
+          })
+          .filter((p): p is NonNullable<typeof p> => p !== null);
+        const current = points.find((p) => p.value === value);
+        if (!current || points.length < 2) return;
+        drag.current = {
+          pointer: e.pointerId,
+          startX: e.clientX,
+          mid: current.mid,
+          baseLeft: current.left,
+          visualLeft: current.left,
+          active: false,
+          choice: value,
+          points,
+        };
       }}
       onPointerMove={(e) => {
         const grip = drag.current;
         if (!grip || grip.pointer !== e.pointerId || !thumb) return;
+        if (e.pointerType === "mouse" && (e.buttons & 1) === 0) {
+          resetDrag();
+          return;
+        }
         const track = e.currentTarget;
-        const x = e.clientX - track.getBoundingClientRect().left;
-        if (!track.dataset.dragging && Math.abs(x - grip.start) < 4) return;
-        track.dataset.dragging = "true";
-        setThumb({ width: thumb.width, left: Math.max(2, Math.min(x - grip.offset, track.clientWidth - thumb.width - 2)) });
+        const delta = e.clientX - grip.startX;
+        if (!grip.active) {
+          if (Math.abs(delta) < 4) return;
+          grip.active = true;
+          track.setPointerCapture(e.pointerId);
+          thumbRef.current?.getAnimations().forEach((a) => a.cancel());
+          track.dataset.dragging = "true";
+        }
+        const firstMid = grip.points[0].mid;
+        const lastMid = grip.points[grip.points.length - 1].mid;
+        const pos = Math.max(firstMid, Math.min(grip.mid + delta, lastMid));
+        const target = grip.points.reduce((a, b) =>
+          Math.abs(a.mid - pos) < Math.abs(b.mid - pos) ? a : b
+        );
+        grip.choice = target.value;
+        const tx = grip.baseLeft + (pos - grip.mid);
+        grip.visualLeft = tx;
+        const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (thumbRef.current) {
+          if (reduced) {
+            thumbRef.current.style.transform = `translateX(${tx}px)`;
+          } else {
+            const scale = 1 + Math.min(0.15, Math.abs(target.mid - pos) * 0.005);
+            thumbRef.current.style.transform = `translateX(${tx}px) scale(${scale}, 1.06)`;
+          }
+        }
       }}
       onPointerUp={(e) => {
-        if (drag.current?.pointer !== e.pointerId || !e.currentTarget.dataset.dragging) return;
-        const target = document.elementFromPoint(e.clientX, e.clientY)?.closest("button");
-        const next = options.find((opt) => itemRefs.current[opt.value] === target);
-        if (next && next.value !== value) {
-          itemRefs.current[next.value]?.focus({ preventScroll: true });
-          onChange(next.value);
+        const grip = drag.current;
+        if (!grip || grip.pointer !== e.pointerId) return;
+        const wasActive = grip.active;
+        const { choice, visualLeft } = grip;
+        resetDrag();
+        if (!wasActive) return;
+        swallowClick.current = true;
+        window.setTimeout(() => { swallowClick.current = false; }, 0);
+        if (choice !== value) {
+          prevThumb.current = {
+            left: visualLeft,
+            width: thumb?.width ?? 0,
+            value,
+          };
+          itemRefs.current[choice]?.focus({ preventScroll: true });
+          onChange(choice);
+        } else {
+          measure();
         }
+      }}
+      onPointerCancel={(e) => {
+        if (drag.current?.pointer !== e.pointerId) return;
+        resetDrag();
+        measure();
       }}
       onLostPointerCapture={(e) => {
         if (drag.current?.pointer !== e.pointerId) return;
-        drag.current = null;
-        delete e.currentTarget.dataset.dragging;
+        resetDrag();
         measure();
       }}>
       {thumb && (
         <div
+          ref={thumbRef}
           className="das-seg-thumb"
           style={{
             width: thumb.width,
@@ -341,7 +481,7 @@ function tabStops(dialog: HTMLElement) {
   )).filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length);
 }
 
-function useDialog(open: boolean, onClose: () => void, kind: "sheet" | "modal") {
+export function useDialog(open: boolean, onClose: () => void, kind: "sheet" | "modal") {
   const dialogRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!open) return;
@@ -352,7 +492,7 @@ function useDialog(open: boolean, onClose: () => void, kind: "sheet" | "modal") 
     );
     behind.forEach((el) => { el.inert = true; });
     dialog.inert = false;
-    const initial = kind === "modal" ? dialog.querySelector("button") : dialog;
+    const initial = kind === "modal" ? dialog.querySelector<HTMLElement>("[data-initial-focus],button") : dialog;
     initial?.focus({ preventScroll: true });
     return () => {
       // The closing dialog remains mounted during its exit transition.

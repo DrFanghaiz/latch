@@ -1,7 +1,17 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
-  BookmarkPlus, Check, ChevronDown, FolderPlus, HeartPulse, ListFilter, SlidersHorizontal, Upload, Archive,
+  Archive,
+  BookmarkPlus,
+  Check,
+  ChevronsUpDown,
+  FolderPlus,
+  HeartPulse,
+  ListFilter,
+  ShieldCheck,
+  ShieldOff,
+  SlidersHorizontal,
+  Upload,
   type LucideIcon,
 } from "lucide-react";
 import { useI18n } from "../i18n";
@@ -13,7 +23,9 @@ export interface ProfilePopoverProps {
   loading: boolean;
   profiles: AssocProfile[];
   activeProfile: AssocProfile | null;
-  statusTone: "ok" | "alert" | "idle";
+  statusText?: ReactNode;
+  shieldOff?: boolean;
+  quickAction?: { label: string; onClick: () => void } | null;
   onSelectProfile: (id: string) => void;
   onManage: () => void;
   onOpenCapture: () => void;
@@ -25,8 +37,20 @@ export interface ProfilePopoverProps {
 }
 
 export function ProfilePopover({
-  loading, profiles, activeProfile, statusTone, onSelectProfile, onManage, onOpenCapture,
-  onOpenPreset, onImportJson, onOpenPortable, onOpenHealth, onBackup,
+  loading,
+  profiles,
+  activeProfile,
+  statusText,
+  shieldOff = false,
+  quickAction = null,
+  onSelectProfile,
+  onManage,
+  onOpenCapture,
+  onOpenPreset,
+  onImportJson,
+  onOpenPortable,
+  onOpenHealth,
+  onBackup,
 }: ProfilePopoverProps) {
   const { tr } = useI18n();
   const [open, setOpen] = useState(false);
@@ -41,7 +65,7 @@ export function ProfilePopover({
     const anchor = trigger.current!;
     const panel = menu.current!;
     const items = panel.querySelectorAll("button");
-    items[focusLast.current ? items.length - 1 : 0].focus();
+    items[focusLast.current ? items.length - 1 : 0]?.focus();
     const dismiss = (e: PointerEvent) => {
       if (!panel.contains(e.target as Node) && !anchor.contains(e.target as Node)) setOpen(false);
     };
@@ -54,18 +78,25 @@ export function ProfilePopover({
     trigger.current?.focus({ preventScroll: true });
   };
   const action = (Icon: LucideIcon, label: string, onClick: () => void) => (
-    <button type="button" role="menuitem" tabIndex={-1} className="das-menu-item"
-      onClick={() => { close(); onClick(); }}>
+    <button
+      type="button"
+      role="menuitem"
+      tabIndex={-1}
+      className="das-menu-item"
+      onClick={() => { close(); onClick(); }}
+    >
       <Icon size={15} aria-hidden />{label}
     </button>
   );
+
+  const ShieldIcon = shieldOff ? ShieldOff : ShieldCheck;
 
   return (
     <>
       <button
         ref={trigger}
         type="button"
-        className="lt-profile-trigger"
+        className="lt-profile-trigger lt-profile-card"
         disabled={loading}
         aria-busy={loading}
         onClick={() => { focusLast.current = false; setOpen(!open); }}
@@ -81,9 +112,12 @@ export function ProfilePopover({
           ? tr(`当前配置 · ${activeProfile.name}`, `Active profile · ${activeProfile.name}`)
           : tr("选择或新建配置", "Choose or create a profile")}
       >
-        <span className={`lt-status-dot ${statusTone}`} />
-        <span className="lt-profile-name">{activeProfile?.name ?? tr("我的配置", "Profiles")}</span>
-        <ChevronDown size={14} aria-hidden />
+        <ShieldIcon size={20} className="lt-profile-shield-ic" aria-hidden="true" />
+        <span className="lt-profile-meta">
+          <b className="lt-profile-name">{activeProfile?.name ?? tr("我的配置", "Profiles")}</b>
+          {statusText && <small className="lt-profile-sub">{statusText}</small>}
+        </span>
+        <ChevronsUpDown size={13} className="lt-profile-caret" aria-hidden="true" />
       </button>
       {visible && createPortal(
         <div
@@ -109,6 +143,12 @@ export function ProfilePopover({
             items[next].focus();
           }}
         >
+          {quickAction && (
+            <>
+              {action(ShieldCheck, quickAction.label, quickAction.onClick)}
+              <div className="das-menu-sep" role="separator" />
+            </>
+          )}
           {profiles.length > 0 && (
             <>
               {(profiles.length > 1 || !activeProfile) && (

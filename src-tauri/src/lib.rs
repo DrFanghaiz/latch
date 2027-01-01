@@ -2,10 +2,12 @@ mod guard_actions;
 mod health;
 mod history;
 mod icons;
+mod main_window;
 mod memory;
 mod native_alert;
 mod pauses;
 mod pending;
+mod snap;
 mod storage;
 mod updater;
 mod workspace;
@@ -3036,9 +3038,10 @@ pub fn run() {
     // A sign-in launch has no main window to close and must not load WebView2.
     // Keep its configuration available for the first explicit open from the tray.
     let mut context = tauri::generate_context!();
-    if start_minimized {
-        for window in &mut context.config_mut().app.windows {
-            if window.label == "main" {
+    for window in &mut context.config_mut().app.windows {
+        if window.label == "main" {
+            window.transparent = main_window::supports_backdrop();
+            if start_minimized {
                 window.create = false;
             }
         }
@@ -3058,7 +3061,16 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .manage(shared_state)
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main"
+                && payload.event() == tauri::webview::PageLoadEvent::Finished
+            {
+                main_window::fit_work_area(&webview.window());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
+            main_window::set_main_glass,
+            snap::position_maximize_button,
             get_system_env,
             scan_associations,
             workspace::scan_workspace,
@@ -3352,6 +3364,7 @@ pub fn run() {
         .on_window_event(move |window, event| {
             if window.label() == "main" {
                 match event {
+                    WindowEvent::ScaleFactorChanged { .. } => main_window::fit_work_area(window),
                     WindowEvent::Focused(false) => {
                         state_for_win
                             .window_was_unfocused
