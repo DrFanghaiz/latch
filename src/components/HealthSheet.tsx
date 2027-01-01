@@ -223,6 +223,7 @@ export function HealthSheet({
     <Sheet
       open={open}
       wide
+      className="lt-health"
       onClose={onClose}
       title={
         <>

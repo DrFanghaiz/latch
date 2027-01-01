@@ -667,7 +667,7 @@
 
   [data-liquid] .lt-quick-detail {
     background: linear-gradient(137deg, var(--lg-button), var(--lg-inner));
-    margin: 5px 9px 5px 0;
+    margin: 8px 12px 12px 0;
     border-radius: 18px;
     box-shadow: var(--lg-bevel), var(--lg-edge);
   }

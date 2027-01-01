@@ -301,106 +301,107 @@ export function FormatNavigator({
   const allActive = !reviewing && selectedCat === "all" && (!latchFilter || latchFilter === "all");
 
   return (
-    <nav className="lt-filters" aria-label={tr("筛选格式", "Filter formats")}>
-      <div
-        ref={trackRef}
-        className="lt-nav-group lt-categories lt-navrows"
-        role="group"
-        aria-label={tr("文件分类", "Categories")}
-        onClickCapture={(e) => {
-          if (swallowClick.current && e.detail) {
-            e.stopPropagation();
-            e.preventDefault();
-            swallowClick.current = false;
-          }
-        }}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={(e) => finishDrag(e, true)}
-        onPointerCancel={(e) => finishDrag(e, false)}
-        onLostPointerCapture={(e) => finishDrag(e, false)}
-      >
-        <i ref={lensRef} className="lt-lens" aria-hidden="true" />
-        {(Object.keys(categories) as Category[]).map((cat) => {
-          if (cat === "other" && !hasOther && selectedCat !== cat) return null;
-          if (cat === "missing" && !hasMissing && selectedCat !== cat) return null;
-          const Icon = categories[cat];
-          const label = cat === "all"
-            ? tr("全部格式", "All formats")
-            : cat === "missing"
-            ? tr("失效关联", "Missing apps")
-            : categoryLabel(cat);
-          const isActive = cat === "all" ? allActive : !reviewing && cat === selectedCat;
-          const holdsLens = lensKey === `cat:${cat}`;
-          return (
-            <Fragment key={cat}>
-              <button
-                type="button"
-                className={`lt-navrow${isActive ? " chosen" : ""}`}
-                data-nav-scope={`cat:${cat}`}
-                data-lens-active={holdsLens ? "true" : undefined}
-                aria-label={label}
-                aria-pressed={isActive}
-                title={cat === "missing" ? tr("默认应用的程序文件已找不到，按格式计数", "Formats whose default program file is missing") : undefined}
-                onClick={() => onSelectCat(cat)}
-              >
-                <Icon size={17} aria-hidden="true" />
-                <span className="lt-navrow-label">{label}</span>
-                <small className="lt-navrow-count">{counts ? counts.get(cat) ?? 0 : "—"}</small>
-              </button>
-              {cat === "all" && (
-                <>
-                  {latchFilter !== null && (
-                    <button
-                      type="button"
-                      className={`lt-navrow${reviewing ? " chosen" : ""}`}
-                      data-nav-scope="diff"
-                      data-lens-active={lensKey === "diff" ? "true" : undefined}
-                      aria-pressed={reviewing}
-                      onClick={onReview}
-                    >
-                      <ArrowLeftRight size={17} aria-hidden="true" />
-                      <span className="lt-navrow-label">{tr("打开方式变化", "Changes")}</span>
-                      <small className="lt-navrow-count">{changes}</small>
-                    </button>
-                  )}
-                  <h2 className="lt-nav-caption">{tr("文件类型", "File types")}</h2>
-                </>
-              )}
-            </Fragment>
-          );
-        })}
-
-        {latchFilter !== null && (
-          <>
-            <hr className="lt-nav-sep" />
-            {(["latched", "free"] as const).map((filter) => {
-              const active = !reviewing && latchFilter === filter;
-              const holdsLens = lensKey === `filter:${filter}`;
-              const combined = active && !holdsLens;
-              const Icon = combined ? Check : filter === "latched" ? Bookmark : FolderHeart;
-              const label = filter === "latched" ? tr("已加入配置", "In profile") : tr("未加入配置", "Not in profile");
-              return (
+    <>
+      <nav className="lt-filters" aria-label={tr("筛选格式", "Filter formats")}>
+        <div
+          ref={trackRef}
+          className="lt-nav-group lt-categories lt-navrows"
+          role="group"
+          aria-label={tr("文件分类", "Categories")}
+          onClickCapture={(e) => {
+            if (swallowClick.current && e.detail) {
+              e.stopPropagation();
+              e.preventDefault();
+              swallowClick.current = false;
+            }
+          }}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={(e) => finishDrag(e, true)}
+          onPointerCancel={(e) => finishDrag(e, false)}
+          onLostPointerCapture={(e) => finishDrag(e, false)}
+        >
+          <i ref={lensRef} className="lt-lens" aria-hidden="true" />
+          {(Object.keys(categories) as Category[]).map((cat) => {
+            if (cat === "other" && !hasOther && selectedCat !== cat) return null;
+            if (cat === "missing" && !hasMissing && selectedCat !== cat) return null;
+            const Icon = categories[cat];
+            const label = cat === "all"
+              ? tr("全部格式", "All formats")
+              : cat === "missing"
+              ? tr("失效关联", "Missing apps")
+              : categoryLabel(cat);
+            const isActive = cat === "all" ? allActive : !reviewing && cat === selectedCat;
+            const holdsLens = lensKey === `cat:${cat}`;
+            return (
+              <Fragment key={cat}>
                 <button
                   type="button"
-                  key={filter}
-                  className={`lt-navrow${holdsLens ? " chosen" : combined ? " sub-chosen" : ""}`}
-                  data-nav-scope={`filter:${filter}`}
+                  className={`lt-navrow${isActive ? " chosen" : ""}`}
+                  data-nav-scope={`cat:${cat}`}
                   data-lens-active={holdsLens ? "true" : undefined}
                   aria-label={label}
-                  aria-pressed={active}
-                  onClick={() => onLatchFilterChange(latchFilter === filter ? "all" : filter)}
+                  aria-pressed={isActive}
+                  title={cat === "missing" ? tr("默认应用的程序文件已找不到，按格式计数", "Formats whose default program file is missing") : undefined}
+                  onClick={() => onSelectCat(cat)}
                 >
                   <Icon size={17} aria-hidden="true" />
                   <span className="lt-navrow-label">{label}</span>
-                  <small className="lt-navrow-count">{counts ? counts.get(filter) ?? 0 : "—"}</small>
+                  <small className="lt-navrow-count">{counts ? counts.get(cat) ?? 0 : "—"}</small>
                 </button>
-              );
-            })}
-          </>
-        )}
-      </div>
+                {cat === "all" && (
+                  <>
+                    {latchFilter !== null && (
+                      <button
+                        type="button"
+                        className={`lt-navrow${reviewing ? " chosen" : ""}`}
+                        data-nav-scope="diff"
+                        data-lens-active={lensKey === "diff" ? "true" : undefined}
+                        aria-pressed={reviewing}
+                        onClick={onReview}
+                      >
+                        <ArrowLeftRight size={17} aria-hidden="true" />
+                        <span className="lt-navrow-label">{tr("打开方式变化", "Changes")}</span>
+                        <small className="lt-navrow-count">{changes}</small>
+                      </button>
+                    )}
+                    <h2 className="lt-nav-caption">{tr("文件类型", "File types")}</h2>
+                  </>
+                )}
+              </Fragment>
+            );
+          })}
 
+          {latchFilter !== null && (
+            <>
+              <hr className="lt-nav-sep" />
+              {(["latched", "free"] as const).map((filter) => {
+                const active = !reviewing && latchFilter === filter;
+                const holdsLens = lensKey === `filter:${filter}`;
+                const combined = active && !holdsLens;
+                const Icon = combined ? Check : filter === "latched" ? Bookmark : FolderHeart;
+                const label = filter === "latched" ? tr("已加入配置", "In profile") : tr("未加入配置", "Not in profile");
+                return (
+                  <button
+                    type="button"
+                    key={filter}
+                    className={`lt-navrow${holdsLens ? " chosen" : combined ? " sub-chosen" : ""}`}
+                    data-nav-scope={`filter:${filter}`}
+                    data-lens-active={holdsLens ? "true" : undefined}
+                    aria-label={label}
+                    aria-pressed={active}
+                    onClick={() => onLatchFilterChange(latchFilter === filter ? "all" : filter)}
+                  >
+                    <Icon size={17} aria-hidden="true" />
+                    <span className="lt-navrow-label">{label}</span>
+                    <small className="lt-navrow-count">{counts ? counts.get(filter) ?? 0 : "—"}</small>
+                  </button>
+                );
+              })}
+            </>
+          )}
+        </div>
+      </nav>
       <label className="lt-inline-switch" title={tr("同时显示 Windows 中已设置的其他格式", "Include other formats with Windows defaults")}>
         <span>{tr("全部后缀", "All extensions")}</span>
         <Switch
@@ -409,6 +410,6 @@ export function FormatNavigator({
           ariaLabel={tr("显示系统全部已配置后缀", "Show all user extensions")}
         />
       </label>
-    </nav>
+    </>
   );
 }

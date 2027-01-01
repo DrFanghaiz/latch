@@ -4,11 +4,11 @@
 }
 
 .lt-settings .das-setting-row {
-  padding: 15px 0;
+  padding: 12px 0;
 }
 
 .lt-settings .das-setting-text {
-  gap: 4px;
+  gap: 3px;
 }
 
 .lt-settings .das-setting-title {
@@ -46,8 +46,8 @@
 .lt-settings-directory {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 9px;
-  padding-block: 14px 16px;
+  gap: 8px;
+  padding-block: 12px;
   border-bottom: 1px solid var(--border-hairline);
 }
 
@@ -92,7 +92,7 @@
 }
 
 .lt-settings .lt-env-cell {
-  padding: 14px 0;
+  padding: 12px 0;
   border-right: 0;
 }
 

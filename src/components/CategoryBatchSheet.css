@@ -25,13 +25,13 @@
 .lt-category-panes {
   display: grid;
   grid-template-columns: 44% minmax(0, 1fr);
-  gap: 18px;
+  gap: 16px;
   --list-height: clamp(180px, 100vh - 250px, 450px);
 }
 
 .lt-category-apps {
   min-width: 0;
-  padding-right: 14px;
+  padding-right: 16px;
   border-right: 1px solid var(--border-hairline);
 }
 
@@ -61,7 +61,8 @@
 }
 
 .lt-category-apps .das-cand-list {
-  margin-inline: -7px 0;
+  margin-inline: -8px 0;
+  background: transparent;
   max-height: var(--list-height);
   overflow-y: auto;
   border: 0;
@@ -70,10 +71,11 @@
 
 .lt-category-apps .das-cand-item {
   flex: none;
-  gap: 7px;
+  gap: 8px;
   border: 0;
   border-radius: var(--radius-md);
-  padding: 8px 7px;
+  padding: 8px;
+  min-height: 38px;
 }
 
 .lt-category-apps .das-app-info {
@@ -102,7 +104,7 @@
 }
 
 .lt-category-apps .lt-category-head {
-  padding-right: 7px;
+  padding-right: 8px;
 }
 
 .lt-category-formats {
@@ -117,13 +119,25 @@
 .lt-category-formats .lt-category-head {
   position: sticky;
   top: 0;
-  background: var(--bg-surface);
+  background: var(--lg-panel, var(--bg-surface));
+  backdrop-filter: blur(12px);
 }
 
 .lt-category-current {
   margin: 0;
+}
+
+.lt-category-current > div {
   display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  align-items: baseline;
   gap: 12px;
+  min-height: 40px;
+  padding-block: 9px;
+}
+
+.lt-category-current > div + div {
+  border-top: 1px solid var(--border-hairline);
 }
 
 .lt-category-current dt {
@@ -133,10 +147,10 @@
 .lt-category-current dd,
 .lt-category-unsupported span {
   display: block;
-  margin: 3px 0 0;
-  font: 500 13px/1.6 var(--font-mono);
+  margin: 0;
+  font: 500 12.5px/1.6 var(--font-mono);
   overflow-wrap: anywhere;
-  word-spacing: 4px;
+  word-spacing: 2px;
   color: var(--text-primary);
 }
 
@@ -152,7 +166,7 @@
 }
 
 .lt-category-group + .lt-category-group {
-  margin-top: 18px;
+  margin-top: 16px;
 }
 
 .lt-category-group .das-ext-chip {

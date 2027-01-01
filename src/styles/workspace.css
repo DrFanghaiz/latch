@@ -4,12 +4,15 @@
    ========================================================================== */
 
 :root {
-  --title-height: 55px;
+  --title-height: 56px;
 }
 
 .lt-shell {
   --rail-width: clamp(190px, 19.5vw, 224px);
-  --page-inset: clamp(17px, 2.6vw, 38px);
+  --page-inset: max(clamp(20px, 2.2vw, 28px), (100% - 1080px) / 2);
+  --toolbar-top: 12px;
+  --row-inset: 16px;
+  --row-gap: 12px;
   position: relative;
   isolation: isolate;
 }
@@ -40,7 +43,7 @@
 }
 
 .lt-pane-heading {
-  gap: 7px;
+  gap: 8px;
   padding-left: 8px;
   min-width: 0;
   flex: 0 1 auto;
@@ -97,7 +100,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 2px 12px 9px;
+  padding: var(--toolbar-top) 12px 8px;
   overflow: hidden;
   min-height: 0;
 }
@@ -119,11 +122,11 @@
 .lt-nav .das-search {
   width: auto;
   flex: none;
-  margin: 0 2px;
+  margin: 0;
 }
 
 .lt-nav .das-search-input {
-  height: 31px;
+  height: 32px;
   background: var(--bg-hover);
   font-size: 13px;
   border-radius: 999px;
@@ -139,10 +142,9 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   margin: 0 -4px;
-  padding: 2px 4px 4px;
-  gap: 8px;
+  padding: 2px 4px;
   scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
+  scrollbar-color: color-mix(in srgb, var(--scroll-thumb) 60%, transparent) transparent;
 }
 
 .lt-nav .lt-filters:hover {
@@ -162,7 +164,7 @@
   left: 0;
   right: 0;
   top: 0;
-  height: 35px;
+  height: 34px;
   border-radius: 30px;
   pointer-events: none;
   z-index: 0;
@@ -175,8 +177,8 @@
   position: relative;
   z-index: 1;
   width: 100%;
-  height: 35px;
-  padding: 0 10px 0 11px;
+  height: 34px;
+  padding: 0 10px;
   gap: 10px;
   border-radius: 30px;
   border: 0;
@@ -247,14 +249,14 @@
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 600;
-  margin: 14px 10px 5px;
+  margin: 12px 10px 4px;
 }
 
 .lt-nav-sep {
   border: 0;
   height: 1px;
   background: var(--border-hairline);
-  margin: 10px 6px;
+  margin: 8px 6px;
 }
 
 .lt-nav .lt-inline-switch {
@@ -263,7 +265,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 10px 2px;
+  padding: 10px 10px 0;
   border-top: 1px solid var(--border-hairline);
   font-size: 12px;
   color: var(--text-secondary);
@@ -328,7 +330,7 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 1px;
+  gap: 2px;
 }
 
 .lt-profile-meta .lt-profile-name {
@@ -374,7 +376,10 @@
   height: auto;
   min-height: 50px;
   margin: 0;
-  padding: 12px var(--page-inset) 9px;
+  padding: var(--toolbar-top) var(--page-inset) 8px;
+  /* Reserve the same gutter as the list when it scrolls. */
+  overflow: hidden;
+  scrollbar-gutter: stable;
   background: transparent;
   display: flex;
   align-items: center;
@@ -417,10 +422,10 @@
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
   scroll-padding: 12px;
-  padding: 6px var(--page-inset) 32px;
+  padding: 4px var(--page-inset) 24px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 .lt-stream > * {
@@ -442,14 +447,14 @@
 }
 
 .lt-stream > .lt-sections {
-  gap: 22px;
+  gap: 20px;
 }
 
 /* Format Groups & Rows (By Category) */
 .lt-format-group h2 {
   font-size: 14px;
   font-weight: 600;
-  margin: 0 0 8px 3px;
+  margin: 0 0 8px;
   color: var(--text-primary);
 }
 
@@ -463,11 +468,11 @@
 
 .lt-format-row {
   position: relative;
-  min-height: 56px;
+  min-height: 52px;
   display: flex;
   align-items: center;
-  gap: 13px;
-  padding: 7px 15px;
+  gap: var(--row-gap);
+  padding: 6px var(--row-inset);
 }
 
 .lt-all-extensions .lt-format-row {
@@ -478,7 +483,7 @@
 .lt-format-row + .lt-format-row::before {
   content: "";
   position: absolute;
-  inset: 0 13px auto 56px;
+  inset: 0 var(--row-inset) auto calc(var(--row-inset) + 29px + var(--row-gap));
   height: 1px;
   background: var(--border-hairline);
 }
@@ -500,7 +505,7 @@
 .lt-format-info > div {
   display: flex;
   flex-wrap: wrap;
-  gap: 1px 7px;
+  gap: 2px 10px;
   align-items: center;
 }
 
@@ -547,8 +552,8 @@ button.lt-compare-app,
 .lt-app-pull {
   width: clamp(154px, 16.5vw, 192px);
   flex: none;
-  height: 29px;
-  padding: 0 5px 0 8px;
+  height: 30px;
+  padding: 0 6px 0 8px;
   border-radius: 10px;
   background: linear-gradient(transparent, var(--bg-hover)), var(--bg-surface);
   box-shadow: inset 0 0 0 1px var(--border-control), 0 1px 2px rgba(8, 22, 54, 0.06);
@@ -603,7 +608,7 @@ button.lt-compare-app,
 .lt-format-restore {
   gap: 5px;
   color: var(--accent-text);
-  max-width: 31%;
+  max-width: 36%;
   padding: 5px 6px;
   font-size: 12px;
   font-weight: 500;
@@ -624,7 +629,7 @@ button.lt-compare-app:hover {
 /* By-App View (Single-column Owner Rows inside Frosted Card) */
 .lt-section-head {
   border-bottom: 0;
-  padding: 0 0 8px 3px;
+  padding: 0 0 8px;
 }
 
 .lt-section-title {
@@ -644,8 +649,8 @@ button.lt-compare-app:hover {
 .lt-ledger.by-app .lt-app-cell {
   display: flex;
   align-items: center;
-  gap: 13px;
-  padding: 13px 14px;
+  gap: var(--row-gap);
+  padding: 10px var(--row-inset);
   border-top: 0;
 }
 
@@ -695,7 +700,7 @@ button.lt-compare-app:hover {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 6px;
+  gap: 6px;
 }
 
 .lt-ledger.by-app .lt-key {
@@ -769,7 +774,7 @@ button.lt-compare-app:hover {
 .das-modal.lt-choice-menu {
   position: fixed;
   z-index: 108;
-  padding: 7px;
+  padding: 8px;
   background: var(--bg-elevated);
   border-radius: 13px;
   outline: none;
@@ -779,7 +784,7 @@ button.lt-compare-app:hover {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 9px;
+  padding: 6px 8px 8px;
   font: 600 14px var(--font-mono);
 }
 
@@ -801,7 +806,7 @@ button.lt-compare-app:hover {
 }
 
 .lt-choice-menu .das-cand-item {
-  padding: 7px 9px;
+  padding: 8px;
   border-radius: 7px;
   border: 0;
 }
@@ -894,9 +899,14 @@ button.lt-compare-app:hover {
 
 /* Changes Review Page (Destination C) */
 .lt-review {
+  --action-width: 76px;
   width: min(100%, 832px);
   margin: 0 auto;
-  padding: clamp(24px, 4.5vw, 56px) 16px 20px;
+  padding: clamp(20px, 4vh, 40px) 16px 16px;
+}
+
+.lt-review:lang(en) {
+  --action-width: 88px;
 }
 
 .lt-review-intro,
@@ -917,8 +927,8 @@ button.lt-compare-app:hover {
 
 .lt-review-intro {
   justify-content: center;
-  gap: 22px;
-  margin-bottom: 26px;
+  gap: 20px;
+  margin-bottom: 24px;
 }
 
 .lt-review-intro h2,
@@ -1004,11 +1014,11 @@ button.lt-compare-app:hover {
 
 .lt-compare-row {
   display: grid;
-  grid-template-columns: 28px minmax(92px, 19%) minmax(0, 1fr) 24px minmax(0, 1fr) 82px;
+  grid-template-columns: 28px minmax(92px, 19%) minmax(0, 1fr) 24px minmax(0, 1fr) var(--action-width);
   align-items: center;
   gap: 6px;
   padding-inline: 14px 10px;
-  min-height: 60px;
+  min-height: 56px;
   border-top: 1px solid var(--border-hairline);
 }
 
@@ -1054,26 +1064,32 @@ button.lt-compare-app,
 
 .lt-compare-app small {
   display: block;
+  white-space: normal;
   font-size: 11.5px;
   color: var(--text-muted);
-  margin-top: 1px;
+  margin-top: 2px;
 }
 
 .lt-compare-action {
   justify-content: flex-end;
 }
 
+/* Keep Restore in one column when only some formats have a Settings shortcut. */
+.lt-review-table:has(.lt-compare-action .icon-only) .lt-compare-action {
+  justify-content: flex-start;
+}
+
 .lt-compare-action .das-btn.sm {
-  padding-inline: 7px;
+  padding-inline: 6px;
   color: var(--accent-text);
 }
 
 .lt-review-actions {
   position: sticky;
   bottom: 0;
-  margin-top: 14px;
-  padding: 13px 6px 10px;
-  gap: 10px;
+  margin-top: 12px;
+  padding: 12px 16px 12px 20px;
+  gap: 8px;
   flex-wrap: wrap;
   background: var(--bg-canvas);
   border-radius: 13px;
@@ -1134,9 +1150,9 @@ button.lt-compare-app,
 
 .lt-quick-input {
   flex: none;
-  gap: 14px;
-  min-height: 62px;
-  padding: 0 14px 0 22px;
+  gap: 12px;
+  min-height: 60px;
+  padding: 0 16px 0 20px;
   color: var(--text-secondary);
   border-bottom: 1px solid var(--border-hairline);
 }
@@ -1172,7 +1188,7 @@ button.lt-compare-app,
 }
 
 .lt-quick-list {
-  padding: 7px 8px 12px 10px;
+  padding: 10px 8px 12px 12px;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1197,23 +1213,23 @@ button.lt-compare-app,
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 600;
-  margin: 12px 10px 6px;
+  margin: 12px 8px 6px;
 }
 
 .lt-quick-list > div:first-child h3 {
-  margin-top: 3px;
+  margin-top: 0;
 }
 
 .lt-quick-list button {
-  gap: 12px;
-  padding: 0 12px;
+  gap: 10px;
+  padding: 0 10px;
   width: 100%;
   height: 47px;
   border-radius: 12px;
 }
 
 .lt-quick-list button > b {
-  min-width: 58px;
+  min-width: 64px;
   max-width: 48%;
   text-overflow: ellipsis;
   overflow: hidden;
@@ -1241,14 +1257,15 @@ button.lt-compare-app,
   flex-direction: column;
   justify-content: center;
   background: var(--bg-hover);
-  padding: 14px 12px;
+  padding: 16px;
+  --detail-width: min(216px, 100%);
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
 }
 
 .lt-quick-detail h2 {
-  margin: 11px 0 2px;
+  margin: 12px 0 4px;
   font-size: 18px;
   font-weight: 600;
   text-align: center;
@@ -1261,8 +1278,8 @@ button.lt-compare-app,
 }
 
 .lt-quick-pair {
-  gap: 7px;
-  width: min(192px, 100%);
+  gap: 8px;
+  width: var(--detail-width);
   min-height: 28px;
   font-size: 13px;
   justify-content: flex-start;
@@ -1270,8 +1287,13 @@ button.lt-compare-app,
 
 .lt-quick-pair > span:first-child {
   color: var(--text-secondary);
-  margin-right: 6px;
+  min-width: 2em;
+  margin-right: 4px;
   flex: none;
+}
+
+.lt-quick-pair:lang(en) > span:first-child {
+  min-width: 3.6em;
 }
 
 .lt-quick-pair.fine {
@@ -1286,8 +1308,8 @@ button.lt-compare-app,
 .lt-quick-actions {
   margin-top: 16px;
   display: grid;
-  width: min(192px, 100%);
-  gap: 4px;
+  width: var(--detail-width);
+  gap: 6px;
 }
 
 .lt-quick-actions .das-btn {
@@ -1301,8 +1323,8 @@ button.lt-compare-app,
 
 .lt-quick-foot {
   flex: none;
-  min-height: 38px;
-  padding: 6px 18px;
+  min-height: 40px;
+  padding: 8px 20px;
   gap: 14px;
   border-top: 1px solid var(--border-hairline);
   font-size: 12px;
@@ -1334,12 +1356,15 @@ button.lt-compare-app,
 
 @media (max-width: 970px) {
   :root {
-    --title-height: 47px;
+    --title-height: 48px;
   }
 
   .lt-shell {
     --rail-width: 174px;
-    --page-inset: 17px;
+    --page-inset: 16px;
+    --toolbar-top: 10px;
+    --row-inset: 12px;
+    --row-gap: 10px;
   }
 
   .lt-brand {
@@ -1367,18 +1392,17 @@ button.lt-compare-app,
   }
 
   .lt-shell .lt-nav {
-    padding: 0 9px 7px;
-    gap: 7px;
+    padding-inline: 10px;
+    gap: 8px;
   }
 
   .lt-nav .das-search-input {
-    height: 29px;
     font-size: 12.5px;
   }
 
   .lt-nav-group .lt-navrow,
   .lt-navrows .lt-lens {
-    height: 29px;
+    height: 30px;
   }
 
   .lt-nav-group .lt-navrow {
@@ -1407,17 +1431,12 @@ button.lt-compare-app,
 
   .lt-shell .lt-results-head {
     min-height: 44px;
-    padding: 10px var(--page-inset) 7px;
+    padding-bottom: 6px;
   }
 
   .lt-format-row {
-    gap: 10px;
-    min-height: 49px;
-    padding: 5px 12px;
-  }
-
-  .lt-format-row + .lt-format-row::before {
-    inset: 0 11px auto 50px;
+    min-height: 48px;
+    padding-block: 4px;
   }
 
   .lt-app-pull {
@@ -1431,12 +1450,11 @@ button.lt-compare-app,
   }
 
   .lt-ledger.by-app .lt-app-cell {
-    padding: 11px 12px;
-    gap: 10px;
+    padding-block: 8px;
   }
 
   .lt-review {
-    padding: 22px 10px 16px;
+    padding: 20px 8px 16px;
   }
 
   .lt-review-intro {
@@ -1449,7 +1467,7 @@ button.lt-compare-app,
   }
 
   .lt-compare-row {
-    grid-template-columns: 26px minmax(86px, 18%) minmax(0, 1fr) 20px minmax(0, 1fr) 74px;
+    grid-template-columns: 26px minmax(86px, 18%) minmax(0, 1fr) 20px minmax(0, 1fr) var(--action-width);
     padding-inline: 10px 7px;
     gap: 4px;
     min-height: 54px;
@@ -1457,6 +1475,10 @@ button.lt-compare-app,
 
   .lt-compare-head {
     min-height: 34px;
+  }
+
+  .lt-review-actions {
+    padding: 10px 12px 10px 16px;
   }
 
   .lt-compare-app,
@@ -1589,7 +1611,17 @@ button.lt-compare-app,
   }
 
   .lt-compare-row {
-    grid-template-columns: 24px minmax(80px, 18%) minmax(0, 1fr) 18px minmax(0, 1fr) 68px;
+    grid-template-columns: 24px 98px minmax(0, 0.9fr) 16px minmax(0, 1.1fr) var(--action-width);
+  }
+
+  .lt-compare-target {
+    gap: 5px;
+    padding-inline: 4px;
+  }
+
+  .lt-compare-app,
+  button.lt-compare-app {
+    padding-inline: 4px;
   }
 }
 
@@ -1603,9 +1635,13 @@ button.lt-compare-app,
   }
 }
 
-@media (max-height: 620px) {
+@media (max-height: 660px) {
   :root {
     --title-height: 46px;
+  }
+
+  .lt-shell {
+    --toolbar-top: 8px;
   }
 
   .lt-shell .lt-nav {
@@ -1622,12 +1658,16 @@ button.lt-compare-app,
     font-size: 13px;
   }
 
+  .lt-navrows {
+    gap: 1px;
+  }
+
   .lt-nav-caption {
-    margin: 7px 9px 3px;
+    margin: 6px 9px 2px;
   }
 
   .lt-nav-sep {
-    margin: 6px 6px;
+    margin: 5px 6px;
   }
 
   .lt-nav .lt-inline-switch {
@@ -1648,38 +1688,43 @@ button.lt-compare-app,
 
   .lt-shell .lt-results-head {
     min-height: 40px;
-    padding: 7px var(--page-inset) 6px;
+    padding-bottom: 4px;
   }
 
-  .lt-stream {
-    padding-bottom: 24px;
+  .lt-nav-group .lt-navrow,
+  .lt-navrows .lt-lens {
+    height: 26px;
+  }
+
+  .lt-nav-caption {
+    margin-block: 4px 2px;
+    line-height: 1.2;
+  }
+
+  .lt-nav-sep {
+    margin-block: 3px;
   }
 
   .lt-review {
-    padding: 14px 10px 14px;
+    padding: 12px 8px;
   }
 
   .lt-review-intro {
     margin-bottom: 14px;
-    gap: 14px;
+    gap: 22px;
   }
 
   .lt-review-intro h2 {
     font-size: 19px;
   }
 
-  .lt-file-stack {
-    width: 84px;
-    height: 62px;
-  }
-
-  .lt-compare-row {
+  .lt-compare-row:not(.lt-compare-head) {
     min-height: 48px;
   }
 
   .lt-review-actions {
     margin-top: 10px;
-    padding: 10px 6px 8px;
+    padding-block: 8px;
   }
 
   .das-modal.lt-quick {
@@ -1699,12 +1744,12 @@ button.lt-compare-app,
   }
 
   .lt-quick-detail {
-    justify-content: flex-start;
-    padding-block: 12px;
+    justify-content: safe center;
+    padding-block: 10px;
   }
 
   .lt-quick-detail h2 {
-    margin-top: 8px;
+    margin: 6px 0 2px;
     font-size: 16px;
   }
 
@@ -1713,11 +1758,13 @@ button.lt-compare-app,
   }
 
   .lt-quick-actions {
-    margin-top: 12px;
+    margin-top: 8px;
+    gap: 4px;
   }
 
   .lt-quick-foot {
     min-height: 34px;
+    padding-block: 6px;
   }
 }
 
