@@ -4,6 +4,13 @@ All notable changes to **Latch** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0](https://github.com/DrFanghaiz/latch/releases/tag/v0.11.0) - 2027-01-01
+
+- 按 Ctrl+K 查找格式或应用。右侧对比当前应用和配置中的应用，按回车执行主按钮上的操作。想换其他应用，可在搜索词末尾按右方向键。
+- 「打开方式变化」集中列出与配置不同的格式。逐项或勾选多项按配置改回，也可以保留当前应用并更新配置。
+- 使用同一应用的同类格式可在一行显示。点后缀单独设置，点右侧应用名一起更换。配置菜单移到了左下角。
+- 主窗口采用一体化标题栏和可折叠侧栏，支持 Windows 11 贴靠布局，并根据显示器缩放和可用空间调整窗口大小。保留原有玻璃或纯色偏好。
+
 ## [0.10.0](https://github.com/DrFanghaiz/latch/releases/tag/v0.10.0) - 2026-12-31
 
 本版合并了原计划在 v0.9.1 中完成的刷新与进度修复。

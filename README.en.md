@@ -10,23 +10,34 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-156a4d?style=flat-square" alt="GPLv3" /></a>
   </p>
   <p>
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.10.0/Latch_0.10.0_x64-setup.exe"><strong>Download the Windows installer</strong></a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.10.0/Latch-v0.10.0-x64-portable.exe">Portable EXE</a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.10.0/Latch_0.10.0_x64_en-US.msi">MSI</a> ·
-    <a href="https://github.com/DrFanghaiz/latch/releases/tag/v0.10.0">What’s new in v0.10.0</a>
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.11.0/Latch_0.11.0_x64-setup.exe"><strong>Download the Windows installer</strong></a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.11.0/Latch-v0.11.0-x64-portable.exe">Portable EXE</a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/download/v0.11.0/Latch_0.11.0_x64_en-US.msi">MSI</a> ·
+    <a href="https://github.com/DrFanghaiz/latch/releases/tag/v0.11.0">What’s new in v0.11.0</a>
   </p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/defaults-dark-en.png" />
-    <img src="docs/screenshots/defaults-light-en.png" width="960" alt="Compare defaults by app and restore DOCX and PPTX together from the WPS Office group" />
+    <img src="docs/screenshots/defaults-light-en.png" width="960" alt="Browse default apps by category, restore Word for DOCX, or change XLS and XLSX together" />
   </picture>
   <p><sub>Screenshots use sample data. The apps you see depend on what is installed.</sub></p>
 </div>
 
-## Start with a file
+## Did a document open in the wrong app?
 
-Did a Word document open in WPS Office? Drop the document into Latch, or press `Ctrl+K`, type `.docx` and press Enter. Choose Word. **You can change a default without creating a profile.** If Windows asks you to confirm, follow the prompt in Settings. Latch checks for changes when you return. Press `F5` for a full refresh.
+Drop it into Latch, or press `Ctrl+K` and search for `.docx`. The right pane shows the app Windows uses now and the one saved in your profile.
 
-- **Several defaults changed.** Choose **Check**, select the formats and apps you want, then **Review profile**. **Save only** keeps the active profile and Windows defaults intact. To apply the changes now, check the count and choose **Save, activate & apply**.
+- **Go back to Word.** If Word is the saved app, choose **Restore Word** or press `Enter`.
+- **Choose another app.** Select **Change app…** or press `→` with the cursor at the end of the search text. You can do this without a profile.
+
+<p align="center"><img src="docs/screenshots/quick-light-en.png" width="674" alt="Quick search compares WPS Office with Word for DOCX files" /></p>
+
+If Windows asks for confirmation, follow the prompt in Settings. Latch checks for changes when you return. Press `F5` for a full refresh.
+
+## Manage several formats at once
+
+**By category** groups related formats that share a default app. When `.xls` and `.xlsx` appear on the same row, click the app on the right to change both. Click an extension to change just that format.
+
+- **First time setting up?** Choose **Check**, select the formats and apps you want, then **Review profile**. **Save only** keeps the active profile and Windows defaults intact. To apply the changes now, check the count and choose **Save, activate & apply**.
 - **Your defaults are already right.** Choose **Save defaults…** and select formats to update your active profile or save a new one. **Skip changes** keeps existing choices where the defaults differ. New profiles created this way start in notification mode.
 - **You want one app for several formats.** Filter by category or app and choose **Batch**. Pick an app and review the formats it supports. If you opt to update your profile too, only verified changes are synced.
 - **Some changes still need confirmation.** Searching or switching categories keeps your batch progress. After restarting Latch, choose **Resume** to review the remaining items, including confirmed defaults you still need to save to your profile. **Dismiss** clears progress and leaves Windows defaults alone.
@@ -38,7 +49,7 @@ Did a Word document open in WPS Office? Drop the document into Latch, or press `
 
 ## Back up defaults before installing software
 
-1. Open the profile menu in the upper left and choose **Back up before installing**, or go to **History → Snapshots → Back up defaults**. No active profile is required. The backup covers common formats and other extensions and protocols with a user-selected default in Windows, regardless of the current filter.
+1. Open the profile menu in the lower left and choose **Back up before installing**, or go to **History → Snapshots → Back up defaults**. No active profile is required. The backup covers common formats and other extensions and protocols with a user-selected default in Windows, regardless of the current filter.
 2. After installing the software, open **History → Snapshots**. Find the **Before installation** backup by date and choose **See changes…**.
 3. The current app appears on the left and the previous app on the right. Check the formats you want to revert and choose **Restore from backup**. Only Windows defaults change. Your protection rules still apply.
 
@@ -49,14 +60,18 @@ Did a Word document open in WPS Office? Drop the document into Latch, or press `
 
 ## Change Windows or update the profile?
 
-Suppose your profile uses **PotPlayer** for `.mp4` files, but Windows now opens them in **QQ Music**.
+Open **Changes** in the sidebar. Compare the current app on the left with the saved app on the right. Latch preselects the formats it can restore. Check the selection before applying it.
+
+<p align="center">
+  <img src="docs/screenshots/changes-light-en.png" width="832" alt="DOCX and PDF are selected for restoration. MP4 is unchecked." /><br />
+  <sub>Restore selected (2) brings back Word for DOCX and Acrobat for PDF. Videos keep opening in Media Player.</sub>
+</p>
 
 | Goal | Action | Result |
 | --- | --- | --- |
-| Go back to PotPlayer | **Use PotPlayer** | Windows uses the saved app. The profile stays the same. |
-| Keep QQ Music | **Save current** | Latch updates the profile. Windows stays as it is. |
+| Restore PotPlayer for videos only | Choose **Restore** on the `.mp4` row | Windows uses the saved app. The profile stays the same. |
+| Keep Media Player | Select just `.mp4` and choose **Keep current…** | Latch updates the profile. Windows stays as it is. |
 | Try a player temporarily | Open `.mp4` → **Pause for 15 min**, then change apps | The rule stays in your profile. Other formats remain protected. |
-| Restore a few formats | Filter and choose **Restore…** or **Apply to group…** | Review the selection and confirm just the formats you want. |
 | Undo a recent edit | Press **Ctrl+Z** in the main window | Review the last undoable change in this window, or open History if none is available. |
 | Return to an earlier state | **History → Snapshots → Compare & restore…** | Pick a dated backup and restore only the formats you select. |
 
@@ -66,7 +81,7 @@ If you updated your profile along with Windows, the preview identifies rules tha
 
 ### What if Latch undid a change I made on purpose?
 
-Suppose you chose VLC for `.mp4` and Latch automatically restored PotPlayer. Choose **Undo & pause 15 min** in the main window to switch back to VLC temporarily. Other formats stay protected. To update your profile too, choose **Always use VLC**. If Windows asks for confirmation, select VLC in Windows Settings, then choose **Save current** in Latch.
+Suppose you chose VLC for `.mp4` and Latch automatically restored PotPlayer. Choose **Undo & pause 15 min** in the main window to switch back to VLC temporarily. Other formats stay protected. To update your profile too, choose **Always use VLC**. If Windows asks for confirmation, select VLC in Windows Settings, then open `.mp4` in Latch and choose **Save to profile**.
 
 Latch checks the saved rule when the pause ends and may restore the saved app again. Switching profiles or quitting Latch clears individual pauses and quick actions. You can review earlier backups in **History**.
 
@@ -75,7 +90,7 @@ If Latch has already tried three times in a minute to restore the same format, i
 ## A file stopped opening after you uninstalled an app
 
 - **Windows points to a missing program.** Choose **Missing apps** in the sidebar. Click an extension to change it, or click the app name to replace it for several formats.
-- **A saved app is missing.** Choose **Replace missing** in the differences list and review which profile rules to update.
+- **A saved app is missing.** Choose **Replace…** in **Changes** and review which profile rules to update.
 - **An old app still appears in Open with.** In **Settings → Storage & tools**, scan for broken entries. Latch backs them up before removal. Use **History → Cleanup** to undo a removal.
 
 Latch lists a missing program only when it can confirm its file is gone. An unset default or an unverifiable path does not count.
@@ -83,9 +98,10 @@ Latch lists a missing program only when it can confirm its file is gone. An unse
 ## Everyday use
 
 - **Protection.** Manage background protection under **Settings → Protection & alerts**. Open any format to choose **Notify**, **Auto-restore** or **Log only**. Some changes require confirmation in Windows.
-- **Profiles and portable apps.** Click the profile name in the upper left to manage rules, choose a preset, import or merge JSON, check profile health or add a portable app. You can also drop an `.exe` onto Latch.
+- **Profiles and portable apps.** Click the profile name in the lower left to manage rules, choose a preset, import or merge JSON, check profile health or add a portable app. You can also drop an `.exe` onto Latch.
 - **Change log.** When several formats in one profile switch to the same app within a minute, **History → Log** groups them together. Choose **Details** to inspect each format. For differences that still match the log, select which defaults to restore or keep. The log cannot identify who changed a default.
 - **Snapshots.** The retention policy also applies to backups made before installation. Pin important backups and preview what cleanup would remove.
+- **Window and filters.** Use the button next to the title to toggle the sidebar. With the sidebar open, press `/` to filter by format or app. On Windows 11 with Snap Layouts enabled, hover over the maximize button to choose a layout.
 - **Appearance.** Glass is the default unless you already saved a preference. To follow Windows transparency settings, choose **System** under **Settings → General → Appearance**. **Solid** is also available.
 
 <details>
@@ -101,13 +117,13 @@ Latch lists a missing program only when it can confirm its file is gone. An unse
 
 Latch runs on Windows 10 and 11 on x64. The **EXE installer** linked above installs for the current user. Run the portable EXE directly or choose the MSI for Windows Installer deployments.
 
-- To upgrade from v0.9.0, choose **Settings → Updates → Check for updates**. In v0.8.0, use **Settings → About & Updates**. Automatic checks are off by default. When enabled, they run at most once every 24 hours and skip silent tray startup at sign-in.
+- To upgrade from v0.10.0 or v0.9.0, choose **Settings → Updates → Check for updates**. In v0.8.0, use **Settings → About & Updates**. Automatic checks are off by default. When enabled, they run at most once every 24 hours and skip silent tray startup at sign-in.
 - The EXE installer and portable edition support in-app updates with SHA-256 verification. MSI users can download the new installer from Releases. Before upgrading manually, quit Latch from the tray. Keep the portable edition’s `data` folder.
 
-This release is unsigned. Download it from [GitHub Releases](https://github.com/DrFanghaiz/latch/releases/latest). To check your download, run this command in PowerShell from the download folder and compare the result with the matching line in [SHA256SUMS.txt](https://github.com/DrFanghaiz/latch/releases/download/v0.10.0/SHA256SUMS.txt).
+This release is unsigned. Download it from [GitHub Releases](https://github.com/DrFanghaiz/latch/releases/latest). To check your download, run this command in PowerShell from the download folder and compare the result with the matching line in [SHA256SUMS.txt](https://github.com/DrFanghaiz/latch/releases/download/v0.11.0/SHA256SUMS.txt).
 
 ```powershell
-Get-FileHash .\Latch_0.10.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Latch_0.11.0_x64-setup.exe -Algorithm SHA256
 ```
 
 ### Where does Latch store my data?
